@@ -214,27 +214,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/projects/{project_id}/masks/remove": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Remove Masks
-         * @description Stop masking the given targets over the whole clip, as a hand edit (F-42: a person clicked
-         *     a box in the player and removed it). Undo brings them back. 400 if a target isn't masked.
-         */
-        post: operations["remove_masks_api_projects__project_id__masks_remove_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/projects/{project_id}/tracks": {
         parameters: {
             query?: never;
@@ -311,13 +290,8 @@ export interface paths {
          * Analyse
          * @description Make sure the video has a vision analysis (F-10). 503 when this server can't provide one.
          *
-         *     A cached analysis is answered as it is. Otherwise the detectors in ``VIBE_VISION_DETECTORS``
-         *     run through F-08's backend: ``stub`` only replays the cache, ``local`` runs them here and
-         *     ``remote`` on the model server. Running them can take a while; the project is busy (409)
-         *     until it's done. A video that can't be analysed is 503, never an empty result.
-         *
-         *     When a model comparison left several track sets and none is the default, this runs (or
-         *     replays) the app's own detectors and makes that set the default, instead of guessing.
+         *     For now this only replays the shared cache: no detector is connected to the API yet, on any
+         *     backend, so a video nobody analysed gets 503 rather than an empty result.
          */
         post: operations["analyse_api_projects__project_id__analysis_post"];
         delete?: never;
@@ -367,7 +341,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/projects/{project_id}/trim": {
+    "/api/projects/{project_id}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Preview
+         * @description The edit waiting for a go-ahead, shown as the state it would make. 404 if none waits.
+         *
+         *     Worked out again from the current timeline each time, so it never shows a stale picture.
+         *     An edit that can't run any more (the timeline changed, or the saved plan is no good) is
+         *     still answered, with ``problem`` set, so it can be seen and discarded.
+         */
+        get: operations["get_preview_api_projects__project_id__preview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{project_id}/preview/accept": {
         parameters: {
             query?: never;
             header?: never;
@@ -377,13 +375,31 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Trim
-         * @description Keep only ``start``..``end`` of the source (the timeline's trim handles), as a hand edit:
-         *     ``keep_range`` through the toolbox, as the user, with its own request id, so undo takes it
-         *     back. 400 when the toolbox refuses (a range past the end, the whole video, or one earlier
-         *     cuts already removed).
+         * Accept Preview
+         * @description Apply the waiting edit. It is checked again against the timeline as it is now, so a
+         *     timeline that changed meanwhile can still refuse it (``not_applied``, nothing written).
          */
-        post: operations["trim_api_projects__project_id__trim_post"];
+        post: operations["accept_preview_api_projects__project_id__preview_accept_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{project_id}/preview/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reject Preview
+         * @description Throw the waiting edit away. Nothing is written.
+         */
+        post: operations["reject_preview_api_projects__project_id__preview_reject_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -436,9 +452,9 @@ export interface components {
             request_id: string;
             /**
              * Filter
-             * @enum {string}
+             * @constant
              */
-            filter: "denoise" | "isolate_voice";
+            filter: "denoise";
             /** Strength */
             strength?: number | null;
         };
@@ -460,7 +476,7 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "applied" | "clarify" | "not_applied";
+            status: "applied" | "clarify" | "not_applied" | "preview";
             /** Reply */
             reply: string;
             /** Steps */
@@ -480,10 +496,10 @@ export interface components {
             request_id: string;
             /**
              * Status
-             * @description applied: the plan ran and its ops are in the timeline. clarify: the reply is a question; nothing was written. not_applied: a tool refused, so nothing was written; the reply says why.
+             * @description applied: the plan ran and its ops are in the timeline. clarify: the reply is a question; nothing was written. not_applied: a tool refused, so nothing was written; the reply says why. preview: a cut or keep is proposed and waits for accept or reject (F-44); nothing was written yet.
              * @enum {string}
              */
-            status: "applied" | "clarify" | "not_applied";
+            status: "applied" | "clarify" | "not_applied" | "preview";
             /**
              * Reply
              * @description Shown to the user in the chat.
@@ -494,6 +510,8 @@ export interface components {
              * @description The tool calls that ran, in order, up to and including one that failed.
              */
             steps?: components["schemas"]["StepReport"][];
+            /** @description What a proposed edit does to the length. Only for `preview`. */
+            preview?: components["schemas"]["PreviewSummary"] | null;
         };
         /** ChatRequest */
         ChatRequest: {
@@ -658,6 +676,55 @@ export interface components {
              */
             speaker: string | null;
         };
+        /**
+         * PreviewReply
+         * @description A proposed edit waiting for accept or reject (``GET /api/projects/{id}/preview``).
+         */
+        PreviewReply: {
+            /** Request Id */
+            request_id: string;
+            /**
+             * Text
+             * @description What the user asked.
+             */
+            text: string;
+            /**
+             * Reply
+             * @description What the edit would do, in plain words.
+             */
+            reply: string;
+            /** Steps */
+            steps: components["schemas"]["StepReport"][];
+            /** @description The timeline as it would be if accepted. */
+            state: components["schemas"]["TimelineState"];
+            preview: components["schemas"]["PreviewSummary"];
+            /**
+             * Problem
+             * @description Set when the edit no longer applies to the timeline as it is now: why. The state is then the current one, and the edit can only be discarded.
+             */
+            problem?: string | null;
+        };
+        /**
+         * PreviewSummary
+         * @description What a proposed edit does to the video's length.
+         */
+        PreviewSummary: {
+            /**
+             * Duration Before
+             * @description Seconds the export lasts now.
+             */
+            duration_before: number;
+            /**
+             * Duration After
+             * @description Seconds it would last if the edit is accepted.
+             */
+            duration_after: number;
+            /**
+             * Removed
+             * @description The cuts the edit would add, in source time.
+             */
+            removed: components["schemas"]["TimeRange"][];
+        };
         /** ProjectDetail */
         ProjectDetail: {
             info: components["schemas"]["ProjectInfo"];
@@ -685,14 +752,6 @@ export interface components {
              */
             created_at: string;
             video: components["schemas"]["VideoRef"];
-        };
-        /** RemoveMasksBody */
-        RemoveMasksBody: {
-            /**
-             * Targets
-             * @description Track ids whose masks to remove over the whole clip.
-             */
-            targets: string[];
         };
         /** ReviewAction */
         ReviewAction: {
@@ -930,19 +989,6 @@ export interface components {
             language: string | null;
             /** Segments */
             segments: components["schemas"]["Segment"][];
-        };
-        /** TrimRequest */
-        TrimRequest: {
-            /**
-             * Start
-             * @description Source seconds where the kept part starts.
-             */
-            start: number;
-            /**
-             * End
-             * @description Source seconds where it ends.
-             */
-            end: number;
         };
         /** ValidationError */
         ValidationError: {
@@ -1344,41 +1390,6 @@ export interface operations {
             };
         };
     };
-    remove_masks_api_projects__project_id__masks_remove_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                project_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["RemoveMasksBody"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HistoryReply"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     get_tracks_api_projects__project_id__tracks_get: {
         parameters: {
             query?: never;
@@ -1571,7 +1582,7 @@ export interface operations {
             };
         };
     };
-    trim_api_projects__project_id__trim_post: {
+    get_preview_api_projects__project_id__preview_get: {
         parameters: {
             query?: never;
             header?: never;
@@ -1580,11 +1591,7 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["TrimRequest"];
-            };
-        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {
@@ -1592,7 +1599,69 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HistoryReply"];
+                    "application/json": components["schemas"]["PreviewReply"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    accept_preview_api_projects__project_id__preview_accept_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatReply"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reject_preview_api_projects__project_id__preview_reject_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatReply"];
                 };
             };
             /** @description Validation Error */
