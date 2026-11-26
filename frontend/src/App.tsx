@@ -157,6 +157,7 @@ function App({ api = defaultClient }: { api?: ApiClient }) {
           onTime={(seconds) => setPosition({ url: videoUrl, seconds })}
           onDuration={(seconds) => setMeasured({ url: videoUrl, seconds })}
           onRemoveMasks={(ids, label) => void commands.removeMasks(ids, label)}
+          onTarget={commands.target}
           editable={canEditByHand(session)}
         />
         <div className={styles.side}>
