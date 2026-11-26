@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ApiClient } from '../api'
 import { ApiError } from '../api/client'
-import type { PreviewReply, ReviewReply } from '../api/types'
+import type { PreviewReply, ReviewReply, TargetRequest } from '../api/types'
 import {
   initialSession,
   transition,
@@ -39,6 +39,8 @@ export interface SessionCommands {
   removeMasks(trackIds: string[], label: string): Promise<void>
   /** Keep only `start`..`end` of the source (the timeline's trim handles). */
   trim(start: number, end: number): Promise<void>
+  /** Mask the target clicked or boxed in the player (F-14). */
+  target(target: TargetRequest): Promise<void>
   /** Leave the open project and go back to the start screen. */
   close(): void
 }
@@ -225,6 +227,12 @@ export function useSession(api: ApiClient): { session: Session; commands: Sessio
         run({ type: 'reject_started' }, async (id) => {
           const reply = await api.rejectPreview(id)
           return { type: 'preview_settled', reply, sync: await sync(id) }
+        }),
+      target: (target) =>
+        run({ type: 'target_started' }, async (id) => {
+          const reply = await api.addTarget(id, target)
+          const [synced, { tracks }] = await Promise.all([sync(id), api.getTracks(id)])
+          return { type: 'target_settled', reply, sync: synced, tracks }
         }),
       close() {
         if (dispatch({ type: 'closed' })) window.history.replaceState(null, '', ' ')
