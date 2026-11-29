@@ -481,7 +481,7 @@ def test_a_dry_run_then_the_real_run_write_the_same_ops() -> None:
 
 
 def test_a_dry_run_still_refuses_what_the_toolbox_refuses() -> None:
-    done = run("cut 0:50 to 1:10", RecordingTimeline(), duration=60.0, commit=False)
+    done = run("cut 1:10 to 1:20", RecordingTimeline(), duration=60.0, commit=False)
 
     assert not done.ok
     assert done.ops == ()

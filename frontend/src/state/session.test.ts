@@ -85,7 +85,7 @@ const applied: ChatReply = {
   steps: [{ step_id: 's1', tool: 'mute', args: {}, result: { ops: 1 }, ok: true }],
 }
 
-const noReview = { review: null, reviewError: null, pending: null }
+const noReview = { review: null, reviewError: null, pending: null, pendingError: null }
 
 const afterMute: Sync = { timeline: muted, history: history('applied'), ...noReview }
 
@@ -561,6 +561,32 @@ describe('a cut waiting for a go-ahead (F-44)', () => {
     const session = opened({ pending })
     expect(project(session).pending).toEqual(pending)
     expect(canDecide(session)).toBe(true)
+  })
+
+  test('export, trim, mask removal and transcribing wait too', () => {
+    const session = waiting()
+    expect(canExport(session)).toBe(false)
+    expect(canEditByHand(session)).toBe(false)
+    for (const event of [
+      { type: 'export_started' },
+      { type: 'trim_started' },
+      { type: 'remove_started', label: 'face 1' },
+      { type: 'transcript_started' },
+      { type: 'analysis_started' },
+    ] as const) {
+      expect(transition(session, event)).toBe(session)
+    }
+  })
+
+  test('a preview that could not be read still opens: requests wait, only a discard is offered', () => {
+    const session = opened({ pending: null, pendingError: 'couldn’t read the video' })
+    expect(project(session).pendingError).toBe('couldn’t read the video')
+    expect(canSend(session)).toBe(false)
+    expect(canExport(session)).toBe(false)
+    expect(canDecide(session)).toBe(true)
+    expect(transition(session, { type: 'accept_started' })).toBe(session)
+    const discarding = transition(session, { type: 'reject_started' })
+    expect(project(discarding).activity.kind).toBe('rejecting')
   })
 
   test('a proposal the timeline no longer allows can only be discarded', () => {

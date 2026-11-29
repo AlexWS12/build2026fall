@@ -17,6 +17,9 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 
 const HASH_PREFIX = '#/p/'
 
+/** After an edit the server only allows while nothing waits (it answers 409 otherwise). */
+const NOTHING_WAITING: PendingData = { pending: null, pendingError: null }
+
 export interface SessionCommands {
   upload(file: File): Promise<void>
   open(projectId: string): Promise<void>
@@ -68,11 +71,13 @@ export function useSession(api: ApiClient): { session: Session; commands: Sessio
         (error: unknown) => ({ review: null, reviewError: errorText(error) }),
       )
 
-    /** The edit waiting for a go-ahead. Unlike the review queue it is never guessed: when it
-     * can't be read the action fails and says so, rather than showing a timeline without it. */
-    const pendingOf = async (id: string): Promise<PendingData> => ({
-      pending: (await api.getPreview(id)) satisfies PreviewReply | null,
-    })
+    /** The edit waiting for a go-ahead. When it can't be read the project still opens, but
+     * not as if nothing waits: the reason is kept, requests wait, and Discard stays offered. */
+    const pendingOf = (id: string): Promise<PendingData> =>
+      api.getPreview(id).then(
+        (pending: PreviewReply | null) => ({ pending, pendingError: null }),
+        (error: unknown) => ({ pending: null, pendingError: errorText(error) }),
+      )
 
     const sync = async (id: string): Promise<Sync> => {
       const [timeline, history, review, pending] = await Promise.all([
@@ -149,19 +154,19 @@ export function useSession(api: ApiClient): { session: Session; commands: Sessio
         run({ type: 'undo_started' }, async (id) => {
           const history = await api.undo(id)
           const [timeline, review] = await Promise.all([api.getState(id), reviewOf(id)])
-          return { type: 'history_settled', sync: { history, timeline, ...review, pending: null } }
+          return { type: 'history_settled', sync: { history, timeline, ...review, ...NOTHING_WAITING } }
         }),
       redo: () =>
         run({ type: 'redo_started' }, async (id) => {
           const history = await api.redo(id)
           const [timeline, review] = await Promise.all([api.getState(id), reviewOf(id)])
-          return { type: 'history_settled', sync: { history, timeline, ...review, pending: null } }
+          return { type: 'history_settled', sync: { history, timeline, ...review, ...NOTHING_WAITING } }
         }),
       removeMasks: (trackIds, label) =>
         run({ type: 'remove_started', label }, async (id) => {
           const history = await api.removeMasks(id, trackIds)
           const [timeline, review] = await Promise.all([api.getState(id), reviewOf(id)])
-          return { type: 'remove_settled', sync: { history, timeline, ...review } }
+          return { type: 'remove_settled', sync: { history, timeline, ...review, ...NOTHING_WAITING } }
         }),
       analyse: () =>
         run({ type: 'analysis_started' }, async (id) => {
@@ -186,7 +191,12 @@ export function useSession(api: ApiClient): { session: Session; commands: Sessio
         run({ type: 'trim_started' }, async (id) => {
           const history = await api.trim(id, start, end)
           const [timeline, review] = await Promise.all([api.getState(id), reviewOf(id)])
-          return { type: 'trim_settled', start, end, sync: { history, timeline, ...review } }
+          return {
+            type: 'trim_settled',
+            start,
+            end,
+            sync: { history, timeline, ...review, ...NOTHING_WAITING },
+          }
         }),
       review: (itemId, action) =>
         run({ type: 'review_started' }, async (id) => {
@@ -202,7 +212,7 @@ export function useSession(api: ApiClient): { session: Session; commands: Sessio
           const [timeline, history] = await Promise.all([api.getState(id), api.getHistory(id)])
           return {
             type: 'review_settled',
-            sync: { timeline, history, review, reviewError: null, pending: null },
+            sync: { timeline, history, review, reviewError: null, ...NOTHING_WAITING },
             gone: false,
           }
         }),

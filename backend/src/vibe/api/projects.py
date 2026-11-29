@@ -46,6 +46,7 @@ from pydantic import Field, ValidationError
 
 from vibe.agent import (
     Clarify,
+    Execution,
     LlmError,
     Plan,
     PlanError,
@@ -57,7 +58,13 @@ from vibe.agent import (
 )
 from vibe.agent.describe import clock, describe, explain_failure
 from vibe.agent.heavy import needs_preview
-from vibe.api.previews import PreviewReply, PreviewSummary, candidate_state, summarise
+from vibe.api.previews import (
+    PreviewReply,
+    PreviewSummary,
+    candidate_state,
+    comparable,
+    summarise,
+)
 from vibe.contract import Redo, TimelineState, Track, Undo, fold, new_id
 from vibe.contract.common import Model, Source
 from vibe.modules import ModuleError, NoAnalysis, run_analysis
@@ -434,7 +441,25 @@ def get_messages(project_id: str, storage: StorageDep) -> list[ChatMessage]:
     project = _open(storage, project_id)
     # A request that was proposed and then settled has two records: the latest one wins.
     latest = {record.request_id: record for record in project.chat()}
-    return [ChatMessage.model_validate(record.model_dump()) for record in latest.values()]
+    waiting = _waiting(project, clean_up=False)
+    waiting_id = waiting.request_id if waiting else None
+    return [
+        _lost_preview(record)
+        if record.status == "preview" and record.request_id != waiting_id
+        # A proposal whose pending file is gone or unreadable can never be applied.
+        else ChatMessage.model_validate(record.model_dump())
+        for record in latest.values()
+    ]
+
+
+def _lost_preview(record: ChatRecord) -> ChatMessage:
+    return ChatMessage.model_validate(
+        {
+            **record.model_dump(),
+            "status": "not_applied",
+            "reply": "This preview was lost before it was applied. Nothing was changed.",
+        }
+    )
 
 
 @router.get("/{project_id}/state")
@@ -452,6 +477,7 @@ def transcribe_project(project_id: str, storage: StorageDep) -> Transcript:
     """
     project = _open(storage, project_id)
     with _one_request_at_a_time(project.id):
+        _refuse_while_waiting(project, "before transcribing")
         try:
             return transcribe_video(storage, project.info.video)
         # F-08's errors: also the model server failing, or a corrupt cached transcript (the
@@ -493,6 +519,7 @@ def remove_masks(project_id: str, body: RemoveMasksBody, storage: StorageDep) ->
     """
     project = _open(storage, project_id)
     with _one_request_at_a_time(project.id):
+        _refuse_while_waiting(project, "before removing a mask")
         call = ToolCall(step_id="s1", tool="remove_mask", args={"targets": body.targets})
         try:
             done = execute_plan(
@@ -594,6 +621,7 @@ def analyse(project_id: str, storage: StorageDep) -> AnalysisReply:
     """
     project = _open(storage, project_id)
     with _one_request_at_a_time(project.id):
+        _refuse_while_waiting(project, "before analysing")
         sha = project.info.video.sha256
         try:
             needs_run = load_tracks(storage, sha) is None
@@ -635,6 +663,8 @@ def create_export(project_id: str, storage: StorageDep) -> ExportReply:
     when the timeline has an edit the renderer can't apply yet, or cuts that leave nothing."""
     project = _open(storage, project_id)
     with _one_request_at_a_time(project.id):
+        # The player shows the proposed edit; an export now would leave it out.
+        _refuse_while_waiting(project, "before exporting")
         _, tracks = _tracks(storage, project)
         name = f"{new_id('export')}.mp4"
         try:
@@ -690,7 +720,7 @@ def get_preview(project_id: str, storage: StorageDep) -> PreviewReply:
     still answered, with ``problem`` set, so it can be seen and discarded.
     """
     project = _open(storage, project_id)
-    pending = _pending_or_404(project)
+    pending = _pending_or_404(project, clean_up=False)  # a GET changes no files
     duration = _probe(storage, project).duration
     log = project.log()
     before = fold(log.ops)
@@ -700,6 +730,8 @@ def get_preview(project_id: str, storage: StorageDep) -> PreviewReply:
         return _problem_reply(pending, before, duration, str(e), [])
     if not done.ok:  # the timeline moved on: say why, show it as it is, allow only a discard
         why = explain_failure(plan, done)
+        return _problem_reply(pending, before, duration, why, list(done.steps))
+    if (why := _changed_since(pending, done)) is not None:
         return _problem_reply(pending, before, duration, why, list(done.steps))
     after = candidate_state(log, done.ops)
     return PreviewReply(
@@ -714,23 +746,64 @@ def get_preview(project_id: str, storage: StorageDep) -> PreviewReply:
 
 @router.post("/{project_id}/preview/accept")
 def accept_preview(project_id: str, storage: StorageDep) -> ChatReply:
-    """Apply the waiting edit. It is checked again against the timeline as it is now, so a
-    timeline that changed meanwhile can still refuse it (``not_applied``, nothing written)."""
+    """Apply the waiting edit: write the ops the preview showed, and nothing else.
+
+    The plan is dry-run again against the project as it is now. If the toolbox refuses it, or
+    it would now write something other than what was shown (the tracks or the transcript it
+    was planned on changed), it is ``not_applied`` and nothing is written.
+    """
     project = _open(storage, project_id)
     with _one_request_at_a_time(project.id):
         pending = _pending_or_404(project)
-        try:
-            plan = _plan_of(pending)
-        except PreviewProblem as e:  # the saved plan is no good: settle it, write nothing
-            reply = ChatReply(
-                request_id=pending.request_id,
-                status="not_applied",
-                reply=f"I couldn't apply this preview: {e} Nothing was changed.",
-            )
-        else:
-            reply = _run(storage, project, plan, pending.request_id)
+        reply = _accept(storage, project, pending)
         _settle(project, pending, reply)
         return reply
+
+
+def _accept(storage: Storage, project: Project, pending: PendingPreview) -> ChatReply:
+    def refused(text: str, steps: list[StepReport] | None = None) -> ChatReply:
+        return ChatReply(
+            request_id=pending.request_id, status="not_applied", reply=text, steps=steps or []
+        )
+
+    try:
+        done, plan = _dry_run(storage, project, pending)
+    except PreviewProblem as e:  # the saved plan is no good: settle it, write nothing
+        return refused(f"I couldn't apply this preview: {e} Nothing was changed.")
+    steps = list(done.steps)
+    if not done.ok:
+        return refused(explain_failure(plan, done), steps)
+    if (why := _changed_since(pending, done)) is not None:
+        return refused(f"{why} Nothing was changed.", steps)
+    if not done.ops:  # never report an edit that wrote nothing
+        return refused("That changes nothing, so nothing was written.", steps)
+    try:
+        project.append_many(done.ops)  # the very ops the dry run showed, as one batch
+    except (OSError, ValueError) as e:
+        logger.exception("applying the preview %s on %s failed", pending.request_id, project.id)
+        raise HTTPException(
+            status_code=500,
+            detail="couldn't apply this request: the project's files can't be read or written.",
+        ) from e
+    return ChatReply(
+        request_id=pending.request_id, status="applied", reply=describe(plan, done), steps=steps
+    )
+
+
+_CHANGED = (
+    "The video's analysis or transcript changed since this preview, so it would now change "
+    "something else. Discard it and ask again to see the new result."
+)
+
+
+def _changed_since(pending: PendingPreview, done: Execution) -> str | None:
+    """Why the dry run no longer matches what was shown, or None when it does. A preview saved
+    without its ops can't be checked, so it fails closed."""
+    if pending.ops is None:
+        return "This preview was saved by an older version and can't be checked. Discard it."
+    if comparable(done.ops) != pending.ops:
+        return _CHANGED
+    return None
 
 
 @router.post("/{project_id}/preview/reject")
@@ -830,23 +903,32 @@ class PreviewProblem(Exception):
     and not something to retry. The message says why, for the user."""
 
 
-def _waiting(project: Project) -> PendingPreview | None:
+def _waiting(project: Project, *, clean_up: bool = True) -> PendingPreview | None:
     """The preview waiting for a go-ahead, or None.
 
-    A saved preview whose request already wrote its ops was applied; only the cleanup after it
-    didn't finish (a crash, a full disk). It is not waiting, so it is cleared and never applied
-    a second time.
+    A saved preview that was already settled (its request wrote ops, or the chat has its
+    outcome: a reject writes no ops) is not waiting; only the cleanup after it didn't finish (a
+    crash, a full disk). It is never applied a second time. With ``clean_up`` its file is
+    removed; the read-only routes pass False, since they don't hold the project's lock.
     """
     pending = project.pending()
     if pending is None:
         return None
-    if any(op.request_id == pending.request_id for op in project.log()):
+    if not _settled(project, pending.request_id):
+        return pending
+    if clean_up:
         try:
             project.clear_pending()
         except OSError:
-            logger.exception("clearing the applied preview of project %s failed", project.id)
-        return None
-    return pending
+            logger.exception("clearing the settled preview of project %s failed", project.id)
+    return None
+
+
+def _settled(project: Project, request_id: str) -> bool:
+    if any(op.request_id == request_id for op in project.log()):
+        return True
+    outcomes = [record.status for record in project.chat() if record.request_id == request_id]
+    return bool(outcomes) and outcomes[-1] != "preview"
 
 
 def _refuse_while_waiting(project: Project, what: str) -> None:
@@ -857,8 +939,8 @@ def _refuse_while_waiting(project: Project, what: str) -> None:
         )
 
 
-def _pending_or_404(project: Project) -> PendingPreview:
-    pending = _waiting(project)
+def _pending_or_404(project: Project, *, clean_up: bool = True) -> PendingPreview:
+    pending = _waiting(project, clean_up=clean_up)
     if pending is None:
         raise HTTPException(status_code=404, detail="no preview is waiting")
     return pending
@@ -936,14 +1018,15 @@ def _propose(
             reply="That's already in place, so nothing would change. Nothing was changed.",
             steps=list(done.steps),
         )
+    # Everything that can fail comes before the save, so a failure never leaves one waiting.
+    summary = summarise(before, after, _probe(storage, project).duration)
     try:
-        project.set_pending(pending)
+        project.set_pending(pending.model_copy(update={"ops": comparable(done.ops)}))
     except OSError as e:
         logger.exception("saving the preview of project %s failed", project.id)
         raise HTTPException(
             status_code=500, detail="couldn't keep this preview. Nothing was changed."
         ) from e
-    summary = summarise(before, after, _probe(storage, project).duration)
     return ChatReply(
         request_id=request_id,
         status="preview",
@@ -1024,6 +1107,7 @@ def trim(project_id: str, body: TrimRequest, storage: StorageDep) -> HistoryRepl
         raise HTTPException(status_code=400, detail="the trim must end after it starts")
     project = _open(storage, project_id)
     with _one_request_at_a_time(project.id):
+        _refuse_while_waiting(project, "before trimming")
         index = _frame_index(storage, project)
         call = ToolCall(
             step_id="s1",

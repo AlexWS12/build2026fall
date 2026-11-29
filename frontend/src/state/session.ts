@@ -79,6 +79,9 @@ export interface ReviewData {
 /** The cut or keep waiting for a go-ahead, as the server holds it (F-44); null when none. */
 export interface PendingData {
   pending: PreviewReply | null
+  /** Reading it failed (anything but "none waiting"): the project still opens, requests wait
+   * as if one were waiting, and only a discard is offered. */
+  pendingError: string | null
 }
 
 /** What the server knows about a project, fetched together when it opens. */
@@ -188,7 +191,7 @@ function projectTransition(project: OpenProject, event: ProjectEvent): OpenProje
   const idle = activity.kind === 'idle'
   switch (event.type) {
     case 'request_started':
-      if (!idle || project.pending) return project
+      if (!idle || waiting(project)) return project
       return {
         ...project,
         activity: { kind: 'requesting', text: event.text },
@@ -217,10 +220,10 @@ function projectTransition(project: OpenProject, event: ProjectEvent): OpenProje
       )
     }
     case 'undo_started':
-      if (!idle || project.pending || !project.history.can_undo) return project
+      if (!idle || waiting(project) || !project.history.can_undo) return project
       return { ...project, activity: { kind: 'undoing' } }
     case 'redo_started':
-      if (!idle || project.pending || !project.history.can_redo) return project
+      if (!idle || waiting(project) || !project.history.can_redo) return project
       return { ...project, activity: { kind: 'redoing' } }
     case 'history_settled': {
       if (activity.kind !== 'undoing' && activity.kind !== 'redoing') return project
@@ -237,7 +240,7 @@ function projectTransition(project: OpenProject, event: ProjectEvent): OpenProje
       )
     }
     case 'remove_started':
-      if (!idle) return project
+      if (!idle || waiting(project)) return project
       return { ...project, activity: { kind: 'removing', label: event.label } }
     case 'remove_settled': {
       if (activity.kind !== 'removing') return project
@@ -252,7 +255,7 @@ function projectTransition(project: OpenProject, event: ProjectEvent): OpenProje
       )
     }
     case 'analysis_started':
-      if (!idle || project.pending) return project
+      if (!idle || waiting(project)) return project
       return { ...project, activity: { kind: 'analysing' } }
     case 'analysis_settled': {
       if (activity.kind !== 'analysing') return project
@@ -271,13 +274,14 @@ function projectTransition(project: OpenProject, event: ProjectEvent): OpenProje
       }
     }
     case 'transcript_started':
-      if (!idle) return project
+      if (!idle || waiting(project)) return project
       return { ...project, activity: { kind: 'transcribing' } }
     case 'transcript_settled':
       if (activity.kind !== 'transcribing') return project
       return { ...project, activity: IDLE, transcript: event.transcript }
     case 'export_started':
-      if (!idle) return project
+      // The player shows the proposed edit; an export now would leave it out.
+      if (!idle || waiting(project)) return project
       return { ...project, activity: { kind: 'exporting' } }
     case 'export_settled':
       if (activity.kind !== 'exporting') return project
@@ -287,7 +291,7 @@ function projectTransition(project: OpenProject, event: ProjectEvent): OpenProje
         export: { kind: 'ready', result: event.result, stale: false },
       }
     case 'trim_started':
-      if (!idle) return project
+      if (!idle || waiting(project)) return project
       return { ...project, activity: { kind: 'trimming' } }
     case 'trim_settled': {
       if (activity.kind !== 'trimming') return project
@@ -302,7 +306,7 @@ function projectTransition(project: OpenProject, event: ProjectEvent): OpenProje
       if (!idle || !project.pending || project.pending.problem) return project
       return { ...project, activity: { kind: 'accepting' } }
     case 'reject_started':
-      if (!idle || !project.pending) return project
+      if (!idle || !waiting(project)) return project
       return { ...project, activity: { kind: 'rejecting' } }
     case 'preview_settled': {
       if (activity.kind !== 'accepting' && activity.kind !== 'rejecting') return project
@@ -326,7 +330,7 @@ function projectTransition(project: OpenProject, event: ProjectEvent): OpenProje
       return synced({ ...project, activity: IDLE, chat }, event.sync)
     }
     case 'review_started':
-      if (!idle || project.pending) return project
+      if (!idle || waiting(project)) return project
       return { ...project, activity: { kind: 'reviewing' } }
     case 'review_settled':
       if (activity.kind !== 'reviewing') return project
@@ -387,6 +391,7 @@ function fromSnapshot(snapshot: Snapshot): OpenProject {
     review: snapshot.review,
     reviewError: snapshot.reviewError,
     pending: snapshot.pending,
+    pendingError: snapshot.pendingError,
     transcript: null,
     chat,
     activity: IDLE,
@@ -419,6 +424,7 @@ function synced(project: OpenProject, sync: Sync): OpenProject {
     review: sync.review,
     reviewError: sync.reviewError,
     pending: sync.pending,
+    pendingError: sync.pendingError,
     export: exported,
   }
 }
@@ -467,18 +473,25 @@ const idleProject = (session: Session): OpenProject | null =>
   session.status === 'open' && session.project.activity.kind === 'idle' ? session.project : null
 
 /** A new request, an undo or a redo waits while a cut or keep waits for its go-ahead (F-44). */
+/** Something waits for a go-ahead, or it couldn't be read whether something does. */
+const waiting = (project: OpenProject): boolean =>
+  project.pending !== null || project.pendingError !== null
+
 const idleAndSettled = (session: Session): OpenProject | null => {
   const project = idleProject(session)
-  return project && !project.pending ? project : null
+  return project && !waiting(project) ? project : null
 }
 
 export const canSend = (session: Session): boolean => idleAndSettled(session) !== null
 export const canUndo = (session: Session): boolean => !!idleAndSettled(session)?.history.can_undo
 export const canRedo = (session: Session): boolean => !!idleAndSettled(session)?.history.can_redo
 /** True when a waiting cut or keep can be accepted or discarded right now. */
-export const canDecide = (session: Session): boolean => !!idleProject(session)?.pending
-export const canExport = (session: Session): boolean => idleProject(session) !== null
-export const canEditByHand = (session: Session): boolean => idleProject(session) !== null
+export const canDecide = (session: Session): boolean => {
+  const project = idleProject(session)
+  return project !== null && waiting(project)
+}
+export const canExport = (session: Session): boolean => idleAndSettled(session) !== null
+export const canEditByHand = (session: Session): boolean => idleAndSettled(session) !== null
 export const canOpen = (session: Session): boolean => !isBusy(session)
 
 const ACTIVITY_LABEL: Record<Activity['kind'], string | null> = {

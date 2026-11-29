@@ -61,6 +61,7 @@ export function ChatPanel({
   focusedRequest,
   className,
   pending = null,
+  pendingError = null,
   deciding = false,
   onSend,
   onFocusRequest,
@@ -78,6 +79,8 @@ export function ChatPanel({
   className?: string
   /** A cut or keep waiting for a go-ahead: requests wait until it's applied or discarded. */
   pending?: PreviewReply | null
+  /** Set when whether something waits couldn't be read: requests wait, Discard stays. */
+  pendingError?: string | null
   /** True while applying or discarding it is in flight. */
   deciding?: boolean
   onSend: (text: string) => void
@@ -86,6 +89,7 @@ export function ChatPanel({
   onReject?: () => void
 }) {
   const [draft, setDraft] = useState('')
+  const waiting = !!pending || !!pendingError
   const input = useRef<HTMLInputElement>(null)
   const end = useRef<HTMLLIElement>(null)
 
@@ -122,15 +126,16 @@ export function ChatPanel({
           {busy && <li className={`${styles.agent} ${styles.pending}`}>{busy}</li>}
           <li ref={end} aria-hidden="true" />
         </ol>
-        {pending && (
+        {waiting && (
           <PreviewBar
             pending={pending}
+            error={pendingError}
             busy={deciding}
             onAccept={() => onAccept?.()}
             onReject={() => onReject?.()}
           />
         )}
-        {!disabled && !pending && (
+        {!disabled && !waiting && (
           <div className={styles.suggestions} aria-label="Examples">
             {SUGGESTIONS.map((text) => (
               <button
@@ -162,15 +167,15 @@ export function ChatPanel({
             placeholder={
               disabled
                 ? 'Upload a video first'
-                : pending
+                : waiting
                   ? 'Apply or discard the preview first'
                   : 'Tell the editor what to change'
             }
             value={draft}
-            disabled={disabled || !!pending}
+            disabled={disabled || waiting}
             onChange={(event) => setDraft(event.target.value)}
           />
-          <button type="submit" aria-label="Send" disabled={disabled || !!pending || !!busy || !draft.trim()}>
+          <button type="submit" aria-label="Send" disabled={disabled || waiting || !!busy || !draft.trim()}>
             <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
               <path d="M12 19V5" />
               <path d="m5 12 7-7 7 7" />

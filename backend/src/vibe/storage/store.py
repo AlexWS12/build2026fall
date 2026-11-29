@@ -85,6 +85,14 @@ class PendingPreview(Model):
     request_id: str
     text: str = Field(description="What the user asked.")
     plan: dict[str, Any]
+    ops: list[dict[str, Any]] | None = Field(
+        default=None,
+        description=(
+            "The ops the preview showed, without their ids and times. Accept writes only these: "
+            "a plan that would now write something else is refused. None in a file saved before "
+            "they were kept, which can then only be discarded."
+        ),
+    )
     at: datetime
 
 

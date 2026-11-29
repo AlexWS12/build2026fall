@@ -151,20 +151,20 @@ def test_accepting_checks_the_plan_again_and_a_refusal_writes_nothing(
     project_id: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The timeline can change while a preview waits, so accept runs the plan again for real
-    and a refusal then leaves the log as it was."""
+    """The timeline can change while a preview waits, so accept runs the plan again and a
+    refusal then leaves the log as it was."""
     from vibe.agent import execute_request as real
 
     raw_ask(client, project_id, "cut 0:02 to 0:04")
     before = log_bytes(storage, project_id)
 
-    def refuse_when_committing(*args, commit=True, **kwargs):
-        done = real(*args, commit=False, **kwargs)
-        if commit:
-            return done.model_copy(update={"ok": False, "ops": (), "error": "cut_range: changed"})
-        return done
+    def refuse(*args, **kwargs):
+        done = real(*args, **kwargs)
+        return done.model_copy(
+            update={"ok": False, "ops": (), "failed_step": "s1", "error": "cut_range: changed"}
+        )
 
-    monkeypatch.setattr(projects, "execute_request", refuse_when_committing)
+    monkeypatch.setattr(projects, "execute_request", refuse)  # from now on: after the proposal
 
     accepted = client.post(preview_route(project_id, "/accept"))
 
@@ -351,11 +351,19 @@ def test_a_review_action_waits_while_a_preview_waits(
 
 
 def test_a_cut_that_is_already_in_place_is_not_proposed(
-    client: TestClient, storage: Storage, project_id: str
+    client: TestClient, storage: Storage, project_id: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # Chat times are on-screen times, so from the chat a second "cut 0:02 to 0:04" cuts the
+    # next stretch. A plan in source time is the way to ask for footage already cut.
     raw_ask(client, project_id, "cut 0:02 to 0:04")
     client.post(preview_route(project_id, "/accept"))
     before = log_bytes(storage, project_id)
+    from vibe.agent import execute
+
+    real = execute.execute_plan
+    monkeypatch.setattr(
+        execute, "execute_plan", lambda *a, **kw: real(*a, **{**kw, "screen_time": False})
+    )
 
     body = raw_ask(client, project_id, "cut 0:02 to 0:04").json()
 
@@ -371,7 +379,9 @@ def test_a_cut_next_to_an_existing_one_reports_only_the_new_footage_as_removed(
     raw_ask(client, project_id, "cut 0:02 to 0:04")
     client.post(preview_route(project_id, "/accept"))
 
-    body = raw_ask(client, project_id, "cut 0:03 to 0:06").json()
+    # On screen 0:02 is where the cut ends (source 0:04): 0:02 to 0:04 on screen is source
+    # 0:04 to 0:06, which merges with the cut before it.
+    body = raw_ask(client, project_id, "cut 0:02 to 0:04").json()
 
     assert body["status"] == "preview"
     assert body["preview"]["removed"] == [{"start": 4, "end": 6}]
@@ -400,3 +410,174 @@ def test_a_proposal_that_cant_be_saved_is_an_error_with_nothing_pending_or_writt
     assert log_bytes(storage, project_id) == before
     monkeypatch.undo()
     assert client.get(preview_route(project_id)).status_code == 404
+
+
+# --- Review fixes (PR #43) --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("route", "body"),
+    [
+        ("/exports", None),
+        ("/trim", {"start": 1, "end": 6}),
+        ("/masks/remove", {"targets": ["t_any"]}),
+        ("/analysis", None),
+        ("/transcript", None),
+    ],
+)
+def test_every_other_action_waits_while_a_preview_waits(
+    client: TestClient, storage: Storage, project_id: str, route: str, body: dict | None
+) -> None:
+    """Export would render without the cut the player shows; the others change what the
+    preview was made on (the timeline, the tracks, the transcript)."""
+    raw_ask(client, project_id, "cut 0:02 to 0:04")
+    before = log_bytes(storage, project_id)
+
+    blocked = client.post(f"/api/projects/{project_id}{route}", json=body)
+
+    assert blocked.status_code == 409
+    assert "preview" in blocked.json()["detail"]
+    assert log_bytes(storage, project_id) == before
+    assert not list(storage.open_project(project_id).exports_dir.glob("*.mp4"))
+
+
+def _edit_saved_ops(storage: Storage, project_id: str, start: float) -> None:
+    """Make the saved preview disagree with what the plan does now, as if the tracks or the
+    transcript it was planned on had changed since."""
+    import json
+
+    project = storage.open_project(project_id)
+    stored = json.loads(project.pending_path.read_text())
+    stored["ops"][0]["time_range"]["start"] = start
+    project.pending_path.write_text(json.dumps(stored))
+
+
+def test_the_proposal_keeps_the_ops_it_showed(
+    client: TestClient, storage: Storage, project_id: str
+) -> None:
+    raw_ask(client, project_id, "cut 0:02 to 0:04")
+
+    saved = storage.open_project(project_id).pending()
+
+    assert saved is not None and saved.ops is not None
+    assert [(op["kind"], op["time_range"]) for op in saved.ops] == [
+        ("cut", {"start": 2.0, "end": 4.0})
+    ]
+
+
+def test_accept_refuses_when_the_plan_would_now_write_something_else(
+    client: TestClient, storage: Storage, project_id: str
+) -> None:
+    raw_ask(client, project_id, "cut 0:02 to 0:04")
+    _edit_saved_ops(storage, project_id, start=1)
+    before = log_bytes(storage, project_id)
+
+    shown = client.get(preview_route(project_id)).json()
+    accepted = client.post(preview_route(project_id, "/accept"))
+
+    assert "changed since" in shown["problem"]
+    assert empty(shown["state"])
+    assert accepted.status_code == 200
+    assert accepted.json()["status"] == "not_applied"
+    assert "changed since" in accepted.json()["reply"]
+    assert log_bytes(storage, project_id) == before
+    assert client.get(preview_route(project_id)).status_code == 404  # settled, not stuck
+
+
+def test_accept_writes_the_previewed_ops(
+    client: TestClient, storage: Storage, project_id: str
+) -> None:
+    proposed = raw_ask(client, project_id, "cut 0:02 to 0:04").json()
+    shown = get(client, project_id, "preview")
+
+    client.post(preview_route(project_id, "/accept"))
+
+    assert get(client, project_id, "state")["cuts"] == shown["state"]["cuts"]
+    ops = storage.open_project(project_id).log().ops
+    assert [(op.kind, op.request_id) for op in ops] == [("cut", proposed["request_id"])]
+
+
+def test_a_saved_preview_without_its_ops_can_only_be_discarded(
+    client: TestClient, storage: Storage, project_id: str
+) -> None:
+    import json
+
+    raw_ask(client, project_id, "cut 0:02 to 0:04")
+    project = storage.open_project(project_id)
+    stored = json.loads(project.pending_path.read_text())
+    del stored["ops"]
+    project.pending_path.write_text(json.dumps(stored))
+    before = log_bytes(storage, project_id)
+
+    assert client.get(preview_route(project_id)).json()["problem"]
+    assert client.post(preview_route(project_id, "/accept")).json()["status"] == "not_applied"
+    assert log_bytes(storage, project_id) == before
+
+
+def test_a_summary_that_fails_leaves_nothing_waiting(
+    client: TestClient, storage: Storage, project_id: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vibe.video import VideoError
+
+    def fail(*args: object, **kwargs: object) -> None:
+        raise VideoError("unreadable")
+
+    monkeypatch.setattr(projects, "probe", fail)
+
+    response = raw_ask(client, project_id, "cut 0:02 to 0:04")
+
+    assert response.status_code == 500
+    monkeypatch.undo()
+    assert client.get(preview_route(project_id)).status_code == 404
+    assert raw_ask(client, project_id, "mute 0:05 to 0:06").status_code == 200  # not blocked
+
+
+def test_a_settled_preview_whose_file_could_not_be_cleared_is_not_waiting(
+    client: TestClient, storage: Storage, project_id: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reject writes no ops, so only the chat says it was settled."""
+    from vibe.storage import Project
+
+    raw_ask(client, project_id, "cut 0:02 to 0:04")
+
+    def fail(self: Project) -> None:
+        raise OSError("disk gone")
+
+    monkeypatch.setattr(Project, "clear_pending", fail)
+    rejected = client.post(preview_route(project_id, "/reject"))
+    monkeypatch.undo()
+
+    assert rejected.json()["status"] == "not_applied"
+    assert client.get(preview_route(project_id)).status_code == 404
+    assert raw_ask(client, project_id, "mute 0:05 to 0:06").status_code == 200  # not blocked
+
+
+def test_a_preview_whose_file_is_lost_shows_as_not_applied_in_the_chat(
+    client: TestClient, storage: Storage, project_id: str
+) -> None:
+    proposed = raw_ask(client, project_id, "cut 0:02 to 0:04").json()
+    storage.open_project(project_id).pending_path.write_text("{not json")
+
+    messages = client.get(f"/api/projects/{project_id}/messages").json()
+
+    entry = next(m for m in messages if m["request_id"] == proposed["request_id"])
+    assert entry["status"] == "not_applied"
+    assert "Nothing was changed" in entry["reply"]
+
+
+def test_reading_the_preview_never_changes_files(
+    client: TestClient, storage: Storage, project_id: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A preview applied but not cleared is cleaned up by the write routes, not by a GET."""
+    from vibe.storage import Project
+
+    raw_ask(client, project_id, "cut 0:02 to 0:04")
+    monkeypatch.setattr(Project, "clear_pending", lambda self: None)
+    client.post(preview_route(project_id, "/accept"))
+    monkeypatch.undo()
+    pending_path = storage.open_project(project_id).pending_path
+
+    assert client.get(preview_route(project_id)).status_code == 404
+    assert pending_path.exists()
+    assert raw_ask(client, project_id, "mute 0:05 to 0:06").status_code == 200
+    assert not pending_path.exists()

@@ -641,4 +641,46 @@ describe('preview before apply (F-44)', () => {
     expect(screen.getByRole('button', { name: 'Discard' })).toBeEnabled()
     expect(screen.getByRole('alert')).toHaveTextContent('it changed')
   })
+
+  test('Export waits while a preview waits: it would leave out the cut the player shows', async () => {
+    render(<App api={proposing()} />)
+    await proposeCut()
+
+    expect(screen.getByRole('button', { name: /export/i })).toBeDisabled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: /export/i })).toBeEnabled())
+  })
+
+  test('a preview that fails to load still opens the project, and Discard clears it', async () => {
+    let broken = true
+    const api = proposing({
+      getPreview: () =>
+        broken ? Promise.reject(new Error('couldn’t read this project’s video')) : Promise.resolve(null),
+      rejectPreview: () => {
+        broken = false
+        return Promise.resolve({
+          request_id: 'r_cut',
+          status: 'not_applied' as const,
+          reply: 'Discarded the preview. Nothing was changed.',
+          steps: [],
+        })
+      },
+    })
+    render(<App api={api} />)
+    upload()
+
+    await screen.findByRole('group', { name: 'Preview of the proposed edit' })
+    expect(screen.getByRole('alert')).toHaveTextContent(/Couldn't read the waiting preview/)
+    expect(screen.getByRole('button', { name: 'Apply' })).toBeDisabled()
+    expect(screen.getByLabelText('Request')).toBeDisabled() // something may be waiting
+    expect(screen.getByRole('button', { name: /export/i })).toBeDisabled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Discard' }))
+
+    await waitFor(() =>
+      expect(screen.queryByRole('group', { name: 'Preview of the proposed edit' })).toBeNull(),
+    )
+    expect(screen.getByLabelText('Request')).toBeEnabled()
+  })
 })

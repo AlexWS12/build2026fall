@@ -6,6 +6,7 @@ and without the cuts says what the edit does.
 """
 
 from collections.abc import Sequence
+from typing import Any
 
 from pydantic import Field
 
@@ -42,8 +43,14 @@ class PreviewReply(Model):
 
 def exported_seconds(state: TimelineState, duration: float) -> float:
     """How long the export is: the source without its cuts (cuts in a state never overlap)."""
-    removed = sum(max(0.0, min(cut.end or duration, duration) - cut.start) for cut in state.cuts)
+    removed = sum(max(0.0, _ends(cut, duration) - cut.start) for cut in state.cuts)
     return max(0.0, duration - removed)
+
+
+def comparable(ops: Sequence[Op]) -> list[dict[str, Any]]:
+    """``ops`` as plain JSON without what changes from one run to the next (ids, times), so a
+    second dry run can be checked against the one a person looked at."""
+    return [op.model_dump(mode="json", exclude={"op_id", "created_at"}) for op in ops]
 
 
 def candidate_state(log: OpLog, ops: Sequence[Op]) -> TimelineState:

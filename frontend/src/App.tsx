@@ -166,6 +166,7 @@ function App({ api = defaultClient }: { api?: ApiClient }) {
             disabled={false}
             busy={canSend(session) || canDecide(session) ? null : (activity ?? opening)}
             pending={project.pending}
+            pendingError={project.pendingError}
             deciding={deciding}
             onAccept={commands.accept}
             onReject={commands.reject}
