@@ -122,6 +122,41 @@ def cue_at(cues: Sequence[Cue], t: float) -> Cue | None:
     return None
 
 
+def to_srt(cues: Sequence[Cue]) -> str:
+    """The cues as a SubRip (.srt) file: numbered blocks split by a blank line."""
+    blocks = []
+    for number, cue in enumerate(cues, start=1):
+        start, end = _clock(cue, ",")
+        blocks.append(f"{number}\n{start} --> {end}\n" + "\n".join(cue.lines) + "\n")
+    return "\n".join(blocks)
+
+
+def to_vtt(cues: Sequence[Cue]) -> str:
+    """The cues as a WebVTT (.vtt) file. ``&``, ``<`` and ``>`` are escaped, which also keeps a
+    ``-->`` in the text from reading as a timing line."""
+    blocks = ["WEBVTT\n"]
+    for cue in cues:
+        start, end = _clock(cue, ".")
+        text = "\n".join(cue.lines).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        blocks.append(f"{start} --> {end}\n{text}\n")
+    return "\n".join(blocks)
+
+
+def _clock(cue: Cue, point: str) -> tuple[str, str]:
+    """``HH:MM:SS<point>mmm`` for the start and end, rounded to the millisecond. A cue that
+    rounds to nothing gets one millisecond."""
+    start = round(cue.start * 1000)
+    end = max(round(cue.end * 1000), start + 1)
+    return _stamp(start, point), _stamp(end, point)
+
+
+def _stamp(ms: int, point: str) -> str:
+    seconds, ms = divmod(ms, 1000)
+    minutes, seconds = divmod(seconds, 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours:02}:{minutes:02}:{seconds:02}{point}{ms:03}"
+
+
 def _language(transcript: Transcript) -> str:
     return (transcript.language or "").split("-")[0].lower()
 

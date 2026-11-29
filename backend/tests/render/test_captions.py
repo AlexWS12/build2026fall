@@ -4,7 +4,7 @@ import pytest
 
 from vibe.contract import Cut, Mute, OpLog, TimelineState, TimeRange
 from vibe.modules.transcribe import Segment, Transcript, Word
-from vibe.render import CaptionLimits, Cue, cue_at, make_cues
+from vibe.render import CaptionLimits, Cue, cue_at, make_cues, to_srt, to_vtt
 
 
 def word(text: str, start: float, end: float) -> Word:
@@ -277,3 +277,53 @@ def test_no_cue_runs_past_the_output_duration():
     short = make_cues(say([("hi", 0.0, 0.2)]), TimelineState(), duration=0.5)
     assert times(short) == pytest.approx([0.0, 0.5])
     assert make_cues(FIVE, TimelineState(), duration=0.0) == []
+
+
+# --- SRT and WebVTT -------------------------------------------------------------------------
+
+CUES = [
+    Cue(start=1.0, end=2.5, lines=("Hello there,", "friend.")),
+    Cue(start=3.0, end=4.0, lines=("Bye.",)),
+]
+
+
+def test_srt_has_numbered_blocks_with_a_blank_line_between():
+    assert to_srt(CUES) == (
+        "1\n00:00:01,000 --> 00:00:02,500\nHello there,\nfriend.\n\n"
+        "2\n00:00:03,000 --> 00:00:04,000\nBye.\n"
+    )
+
+
+def test_vtt_has_a_header_and_dots_in_the_times():
+    assert to_vtt(CUES) == (
+        "WEBVTT\n\n"
+        "00:00:01.000 --> 00:00:02.500\nHello there,\nfriend.\n\n"
+        "00:00:03.000 --> 00:00:04.000\nBye.\n"
+    )
+
+
+def test_no_cues_give_an_empty_srt_and_a_bare_vtt_header():
+    assert to_srt([]) == ""
+    assert to_vtt([]) == "WEBVTT\n"
+
+
+def test_vtt_escapes_markup_and_arrows():
+    cue = Cue(start=0.0, end=1.0, lines=("a & b <i>", "x --> y"))
+    assert to_vtt([cue]).endswith("a &amp; b &lt;i&gt;\nx --&gt; y\n")
+
+
+def test_times_past_an_hour_roll_over():
+    cue = Cue(start=3600 + 61.5, end=7 * 3600 + 59 * 60 + 59.999, lines=("late",))
+    assert to_srt([cue]).splitlines()[1] == "01:01:01,500 --> 07:59:59,999"
+    assert to_vtt([cue]).splitlines()[2] == "01:01:01.500 --> 07:59:59.999"
+
+
+def test_times_are_rounded_to_the_millisecond():
+    cue = Cue(start=0.0004, end=1.0006, lines=("x",))
+    assert to_srt([cue]).splitlines()[1] == "00:00:00,000 --> 00:00:01,001"
+
+
+def test_rounding_never_makes_a_cue_zero_length():
+    cue = Cue(start=2.0001, end=2.0003, lines=("x",))
+    assert to_srt([cue]).splitlines()[1] == "00:00:02,000 --> 00:00:02,001"
+    assert to_vtt([cue]).splitlines()[2] == "00:00:02.000 --> 00:00:02.001"

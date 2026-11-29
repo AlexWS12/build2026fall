@@ -5,11 +5,11 @@
 ``export`` renders a whole clip into an MP4.
 ``audit_masks`` says how far to trust each mask's box, with or without a render.
 ``review_queue`` lists the stretches of it a person should check (F-41).
-``make_cues`` cuts a transcript into caption cues (F-61).
+``make_cues`` cuts a transcript into caption cues, ``to_srt`` / ``to_vtt`` write them (F-61).
 """
 
 from vibe.render.audio import apply_audio_edits, check_audio, render_audio
-from vibe.render.captions import CaptionLimits, Cue, cue_at, make_cues
+from vibe.render.captions import CaptionLimits, Cue, cue_at, make_cues, to_srt, to_vtt
 from vibe.render.errors import NothingToRender, RenderError, UnsupportedEdit
 from vibe.render.export import RenderResult, export
 from vibe.render.frame import FrameRenderer, RenderIssue, check_video, render_frame
@@ -38,4 +38,6 @@ __all__ = [
     "render_audio",
     "render_frame",
     "review_queue",
+    "to_srt",
+    "to_vtt",
 ]
