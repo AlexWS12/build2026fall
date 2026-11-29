@@ -139,6 +139,23 @@ test('with subtitles the player has a track and a CC toggle that flips', () => {
   expect(cc).toHaveAttribute('title', 'Hide subtitles')
 })
 
+test('CC is hidden in Original mode and its choice holds when Preview comes back', () => {
+  render(
+    <Player
+      src="blob:video"
+      state={state}
+      tracks={tracks}
+      captionsSrc="/c.vtt"
+      onDuration={() => {}}
+    />,
+  )
+  fireEvent.click(screen.getByRole('button', { name: 'CC' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Original' }))
+  expect(screen.queryByRole('button', { name: 'CC' })).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Preview' }))
+  expect(screen.getByRole('button', { name: 'CC' })).toHaveAttribute('aria-pressed', 'true')
+})
+
 test('without subtitles there is no track and no CC button', () => {
   render(<Player src="blob:video" onDuration={() => {}} />)
   expect(document.querySelector('track')).toBeNull()

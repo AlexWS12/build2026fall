@@ -115,17 +115,17 @@ export function Player({
     return () => cancelAnimationFrame(frame)
   }, [playing])
 
-  // The CC button decides whether the subtitle track shows. A new file (after an edit) loads
-  // into the same track, so the choice is applied again whenever the file changes or loads.
-  function applyCaptions() {
-    const track = video.current?.textTracks?.[0]
-    if (track) track.mode = captionsOn ? 'showing' : 'hidden'
-  }
-  const applyCaptionsRef = useRef(applyCaptions)
+  // The CC button decides whether the subtitles show. They follow the edits, so they show over
+  // the edited preview only. A new file after an edit is a new <track> (keyed by its URL), so the
+  // choice is applied again when it loads.
+  const showCaptions = captionsOn && mode === 'preview'
+  const showCaptionsRef = useRef(showCaptions)
   useEffect(() => {
-    applyCaptionsRef.current = applyCaptions
-    applyCaptions()
-  }, [captionsOn, captionsSrc])
+    showCaptionsRef.current = showCaptions
+  })
+  useEffect(() => {
+    setTrackMode(video.current, showCaptions)
+  }, [showCaptions, captionsSrc])
 
   // Switching mode, or an edit landing, takes effect on the frame being shown.
   useEffect(() => {
@@ -183,7 +183,8 @@ export function Player({
   const ratio = aspect || measuredAspect
   const output = state && duration ? outputDuration(state, duration) : null
 
-  const cc = src && captionsSrc && (
+  // Original mode plays the unedited video, which the subtitles don't match, so CC is preview-only.
+  const cc = src && captionsSrc && (!state || mode === 'preview') && (
     <button
       type="button"
       className={styles.cc}
@@ -246,7 +247,7 @@ export function Player({
                     src={captionsSrc}
                     srcLang={captionsLang ?? 'en'}
                     label="Subtitles"
-                    onLoad={() => applyCaptionsRef.current()}
+                    onLoad={() => setTrackMode(video.current, showCaptionsRef.current)}
                   />
                 )}
               </video>
@@ -327,3 +328,9 @@ function maskStyle({ box }: PreviewMask): CSSProperties {
 }
 
 const area = ({ box }: PreviewMask): number => (box ? (box[2] - box[0]) * (box[3] - box[1]) : 1)
+
+/** Shows or hides the subtitle track (F-61) of a player. */
+function setTrackMode(el: HTMLVideoElement | null, show: boolean) {
+  const track = el?.textTracks?.[0]
+  if (track) track.mode = show ? 'showing' : 'hidden'
+}
