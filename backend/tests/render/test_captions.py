@@ -2,6 +2,7 @@
 
 import pytest
 
+from vibe.contract import Cut, Mute, OpLog, TimelineState, TimeRange
 from vibe.modules.transcribe import Segment, Transcript, Word
 from vibe.render import CaptionLimits, Cue, cue_at, make_cues
 
@@ -148,3 +149,131 @@ def test_a_long_segment_without_words_is_shared_out_by_characters():
     cues = make_cues(Transcript(model="stub", language="en", segments=[segment]), limits=limits)
     assert [c.lines for c in cues] == [("aaaa bbbb",), ("cccc dddd",)]
     assert [(c.start, c.end) for c in cues] == [(0.0, 5.0), (5.0, 10.0)]
+
+
+# --- Edits ----------------------------------------------------------------------------------
+
+
+def state_of(*ops: Cut | Mute) -> TimelineState:
+    log = OpLog()
+    for op in ops:
+        log.append(op)
+    return log.state()
+
+
+def cut(start: float, end: float | None, n: int = 1) -> Cut:
+    return Cut(request_id=f"r_{n}", source="agent", time_range=TimeRange(start=start, end=end))
+
+
+def mute(start: float, end: float | None, speaker: str | None = None, n: int = 1) -> Mute:
+    return Mute(
+        request_id=f"m_{n}",
+        source="agent",
+        speaker=speaker,
+        time_range=TimeRange(start=start, end=end),
+    )
+
+
+def times(cues: list[Cue]) -> list[float]:
+    return [t for c in cues for t in (c.start, c.end)]
+
+
+# Five words, one second each: a 0-1, b 1-2, c 2-3, d 3-4, e 4-5.
+FIVE = say([(w, float(i), i + 1.0) for i, w in enumerate("abcde")])
+
+
+def test_no_edits_leave_the_cues_alone():
+    assert make_cues(FIVE, TimelineState()) == make_cues(FIVE)
+
+
+def test_a_word_inside_a_cut_is_dropped():
+    cues = make_cues(FIVE, state_of(cut(1.0, 2.0)))
+    assert " ".join(line for c in cues for line in c.lines) == "a c d e"
+
+
+def test_a_cue_is_split_at_a_cut_and_shifted_left():
+    cues = make_cues(FIVE, state_of(cut(1.0, 2.0)))
+    assert [c.lines for c in cues] == [("a",), ("c d e",)]
+    # "c d e" was at 2..5 in the source, so it starts at 1 in the output.
+    assert times(cues) == pytest.approx([0.0, 1.0, 1.0, 4.0])
+
+
+def test_a_cut_to_the_end_drops_the_rest():
+    cues = make_cues(FIVE, state_of(cut(3.0, None)))
+    assert [c.lines for c in cues] == [("a b c",)]
+    assert times(cues) == pytest.approx([0.0, 3.0])
+
+
+def test_a_word_straddling_a_cut_keeps_its_larger_piece():
+    transcript = say([("a", 0.0, 1.0), ("long", 1.0, 3.0), ("z", 3.0, 4.0)])
+    # The cut takes 1.0-1.5 of "long": 1.5 s of it is left, so it stays, shifted to 1.0-2.5.
+    cues = make_cues(transcript, state_of(cut(0.9, 1.5)))
+    assert [c.lines for c in cues] == [("a",), ("long z",)]
+    assert times(cues) == pytest.approx([0.0, 0.9, 0.9, 3.4])
+    # The cut takes 1.4-2.5: of "long" 0.4 s and 0.5 s are left, so it keeps 2.5-3.0.
+    other = make_cues(transcript, state_of(cut(1.4, 2.5)))
+    assert [c.lines for c in other] == [("a",), ("long z",)]
+    assert other[1].start == pytest.approx(1.4)
+    # A word wholly inside the cut goes.
+    gone = make_cues(transcript, state_of(cut(0.5, 3.5)))
+    assert [c.lines for c in gone] == [("a",), ("z",)]
+
+
+def test_two_adjacent_cuts_work_as_one():
+    cues = make_cues(FIVE, state_of(cut(1.0, 2.0, 1), cut(2.0, 3.0, 2)))
+    assert [c.lines for c in cues] == [("a",), ("d e",)]
+    assert times(cues) == pytest.approx([0.0, 1.0, 1.0, 3.0])
+
+
+def test_the_minimum_duration_never_reaches_into_a_cut():
+    transcript = say([("hi", 0.0, 0.2), ("there", 5.0, 5.2)])
+    cues = make_cues(transcript, state_of(cut(0.5, 4.0)))
+    assert times(cues) == pytest.approx([0.0, 0.5, 1.5, 2.3])
+
+
+def test_source_timing_keeps_source_times_but_drops_cut_words():
+    cues = make_cues(FIVE, state_of(cut(1.0, 2.0)), timing="source")
+    assert [c.lines for c in cues] == [("a",), ("c d e",)]
+    assert times(cues) == pytest.approx([0.0, 1.0, 2.0, 5.0])
+
+
+def test_an_all_audio_mute_drops_the_words_it_touches():
+    cues = make_cues(FIVE, state_of(mute(1.5, 2.1)))
+    assert " ".join(line for c in cues for line in c.lines) == "a d e"
+
+
+def test_a_mute_touching_a_word_by_a_little_still_drops_it():
+    cues = make_cues(FIVE, state_of(mute(1.99, 2.01)))
+    assert "b" not in " ".join(line for c in cues for line in c.lines)
+    assert "c" not in " ".join(line for c in cues for line in c.lines)
+    assert "d" in " ".join(line for c in cues for line in c.lines)
+
+
+def test_a_per_speaker_mute_drops_words_too():
+    cues = make_cues(FIVE, state_of(mute(3.0, None, speaker="spk_1")))
+    assert [c.lines for c in cues] == [("a b c",)]
+
+
+def test_muted_words_become_one_placeholder_per_run():
+    state = state_of(mute(1.0, 3.0))
+    cues = make_cues(FIVE, state, muted_placeholder="[muted]")
+    assert [c.lines for c in cues] == [("a [muted] d e",)]
+    assert times(cues) == pytest.approx([0.0, 5.0])
+
+
+def test_a_placeholder_is_clipped_to_kept_time():
+    state = state_of(mute(1.0, 3.0, n=1), cut(2.0, 3.0, n=2))
+    cues = make_cues(FIVE, state, muted_placeholder="[muted]")
+    assert [c.lines for c in cues] == [("a [muted]",), ("d e",)]
+    assert times(cues) == pytest.approx([0.0, 2.0, 2.0, 4.0])
+
+
+def test_no_cue_runs_past_the_output_duration():
+    state = state_of(cut(1.0, 2.0))
+    cues = make_cues(FIVE, state, duration=4.0)
+    assert times(cues) == pytest.approx([0.0, 1.0, 1.0, 3.0])
+    source = make_cues(FIVE, state, timing="source", duration=4.0)
+    assert source[-1].end == 4.0
+    short = make_cues(say([("hi", 0.0, 0.2)]), TimelineState(), duration=0.5)
+    assert times(short) == pytest.approx([0.0, 0.5])
+    assert make_cues(FIVE, TimelineState(), duration=0.0) == []

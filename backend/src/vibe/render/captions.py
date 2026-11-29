@@ -1,8 +1,12 @@
 """Captions (F-61): subtitle cues cut from the word-timestamped transcript.
 
 Captions are derived, not an op: nothing is stored, so there is nothing to undo. The cues come
-from the transcript alone (and, later, the timeline state), the way ``review_queue`` comes from
-the op log. Times are seconds.
+from the transcript and the timeline state, the way ``review_queue`` comes from the op log.
+Times are seconds.
+
+The edits shape the captions: words inside a cut are dropped, no cue spans a cut, and in output
+timing the times shift to match the cut video. Words that overlap a mute are dropped too (a
+caption must not show what the audio hides; unsure means hidden).
 
 The limits in ``CaptionLimits`` are common subtitling guidelines (about 42 characters a line, two
 lines, 0.8 to 6 seconds on screen). They are not measured on our videos.
@@ -10,10 +14,13 @@ lines, 0.8 to 6 seconds on screen). They are not measured on our videos.
 Pure: no files, no video and no network. ``cue_at`` is the lookup a per-frame burn-in would use.
 """
 
+import math
 from bisect import bisect_right
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, replace
+from typing import Literal
 
+from vibe.contract import TimelineState
 from vibe.modules.transcribe import Transcript
 
 _NO_SPACE_LANGUAGES = frozenset({"zh", "ja", "th", "lo", "km", "my"})
@@ -50,22 +57,59 @@ class _Word:
     end: float
     text: str
     new_cue: bool = False
-    """True when this word must start a cue (it starts a transcript segment)."""
+    """True when this word must start a cue (it starts a segment, or a cut comes before it)."""
 
 
-def make_cues(transcript: Transcript, *, limits: CaptionLimits = DEFAULT_LIMITS) -> list[Cue]:
-    """Cut the transcript into cues, in order. The same input always gives the same cues."""
+def make_cues(
+    transcript: Transcript,
+    state: TimelineState | None = None,
+    *,
+    timing: Literal["output", "source"] = "output",
+    duration: float | None = None,
+    limits: CaptionLimits = DEFAULT_LIMITS,
+    muted_placeholder: str | None = None,
+) -> list[Cue]:
+    """Cut the transcript into cues, in order. The same input always gives the same cues.
+
+    With a ``state``, cut words are dropped and cues break at cuts. ``timing="output"`` gives
+    times in the cut video, ``"source"`` keeps source times (for captions over the original).
+    ``duration`` is the source length: no cue runs past it. Words overlapping a mute are dropped,
+    or with ``muted_placeholder`` each run of them becomes one cue word with that text.
+    """
     sep = "" if _language(transcript) in _NO_SPACE_LANGUAGES else " "
-    groups = _group(_words(transcript, sep), sep, limits)
-    cues = []
+    words = _words(transcript, sep)
+    cuts = []
+    if state is not None:
+        cuts = [(c.start, _until(c.end)) for c in state.cuts]
+        words = _remove_cuts(_hide_muted(words, state, muted_placeholder), cuts)
+    groups = _group(words, sep, limits)
+    spans = []
     for i, group in enumerate(groups):
         start = group[0].start
         end = max(group[-1].end, start + limits.min_duration)
+        # Reaching for the minimum duration must not run into the next cue or a cut.
         if i + 1 < len(groups):
-            # Reaching for the minimum duration must not run into the next cue.
-            end = max(group[-1].end, min(end, groups[i + 1][0].start))
-        lines = _lines([w.text for w in group], sep, limits)
-        cues.append(Cue(start=start, end=end, lines=lines))
+            end = min(end, groups[i + 1][0].start)
+        end = min([end, *(a for a, _ in cuts if a >= group[-1].end)])
+        spans.append((start, max(group[-1].end, end), _lines([w.text for w in group], sep, limits)))
+    return _place(spans, state if timing == "output" else None, duration)
+
+
+def _place(
+    spans: list[tuple[float, float, tuple[str, ...]]],
+    state: TimelineState | None,
+    duration: float | None,
+) -> list[Cue]:
+    """Move source-time cues to output time (when ``state`` is given) and stop them at the end."""
+    to_time: Callable[[float], float] = state.source_to_output if state else (lambda t: t)
+    last = None if duration is None else to_time(duration)
+    cues = []
+    for start, end, lines in spans:
+        start, end = to_time(start), to_time(end)
+        if last is not None:
+            start, end = min(start, last), min(end, last)
+        if end > start:
+            cues.append(Cue(start=start, end=end, lines=lines))
     return cues
 
 
@@ -94,6 +138,60 @@ def _words(transcript: Transcript, sep: str) -> list[_Word]:
         if len(words) > first:
             words[first] = _Word(words[first].start, words[first].end, words[first].text, True)
     return words
+
+
+def _hide_muted(words: list[_Word], state: TimelineState, placeholder: str | None) -> list[_Word]:
+    """Drop the words that overlap a mute, even by a little. With a ``placeholder``, a run of
+    them is replaced by one word with that text."""
+    mutes = [(m.start, _until(m.end)) for m in state.mutes]
+    kept: list[_Word] = []
+    carry = False  # a dropped word began a segment, so the next kept word does
+    in_run = False
+    for word in words:
+        if not any(word.start < b and word.end > a for a, b in mutes):
+            kept.append(replace(word, new_cue=word.new_cue or carry))
+            carry = in_run = False
+        elif placeholder is None:
+            carry = carry or word.new_cue
+        elif in_run and not word.new_cue:
+            kept[-1] = replace(kept[-1], end=word.end)
+        else:
+            kept.append(_Word(word.start, word.end, placeholder, word.new_cue or carry))
+            carry, in_run = False, True
+    return kept
+
+
+def _remove_cuts(words: list[_Word], cuts: list[tuple[float, float]]) -> list[_Word]:
+    """Drop the words inside a cut, clip the ones at a cut's edge, and break the cue at a cut."""
+    kept: list[_Word] = []
+    carry = False
+    for word in words:
+        piece = _largest_kept(word.start, word.end, cuts)
+        if piece is None:
+            carry = carry or word.new_cue
+            continue
+        start, end = piece
+        cut_before = bool(kept) and any(a < start and b > kept[-1].end for a, b in cuts)
+        kept.append(_Word(start, end, word.text, word.new_cue or carry or cut_before))
+        carry = False
+    return kept
+
+
+def _largest_kept(
+    start: float, end: float, cuts: list[tuple[float, float]]
+) -> tuple[float, float] | None:
+    """The longest part of ``start``..``end`` that no cut covers, or None if there is none."""
+    if end <= start:
+        return None if any(a <= start < b for a, b in cuts) else (start, end)
+    pieces = [(start, end)]
+    for a, b in cuts:
+        halves = [(s, min(e, a)) for s, e in pieces] + [(max(s, b), e) for s, e in pieces]
+        pieces = [(s, e) for s, e in halves if e > s]
+    return max(pieces, key=lambda p: p[1] - p[0], default=None)
+
+
+def _until(end: float | None) -> float:
+    return math.inf if end is None else end
 
 
 def _guess_words(start: float, end: float, text: str, sep: str) -> list[_Word]:
