@@ -157,6 +157,31 @@ describe('App shell', () => {
     }
   })
 
+  test('subtitle downloads show only with a transcript and links', () => {
+    const at = (start: number) => ({ start, end: start + 1, text: 'hi', words: [] })
+    const transcript = { model: 'test', language: 'en', segments: [at(1)] }
+    const captions = { srt: '/c?format=srt', vtt: '/c?format=vtt' }
+    const panel = (t: typeof transcript | null, c: typeof captions | null) => (
+      <TranscriptPanel
+        transcript={t}
+        disabled={false}
+        busy={false}
+        error={null}
+        captions={c}
+        onTranscribe={() => {}}
+      />
+    )
+    const { rerender } = render(panel(transcript, captions))
+    expect(screen.getByRole('link', { name: 'Download .srt' })).toHaveAttribute('href', captions.srt)
+    expect(screen.getByRole('link', { name: 'Download .vtt' })).toHaveAttribute('href', captions.vtt)
+    rerender(panel(null, captions))
+    expect(screen.queryByRole('link', { name: 'Download .srt' })).toBeNull()
+    rerender(panel(transcript, { srt: '', vtt: '' }))
+    expect(screen.queryByRole('link', { name: 'Download .vtt' })).toBeNull()
+    rerender(panel({ ...transcript, segments: [] }, captions))
+    expect(screen.queryByRole('link', { name: 'Download .srt' })).toBeNull()
+  })
+
   test('sending a request shows it and the reply', async () => {
     render(<App api={mock()} />)
     upload()

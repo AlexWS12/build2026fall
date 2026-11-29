@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { defaultClient, type ApiClient } from './api'
-import type { ProjectInfo } from './api/types'
+import type { ProjectInfo, TimelineState } from './api/types'
 import styles from './App.module.css'
 import { ChatPanel } from './components/ChatPanel'
 import { Landing } from './components/Landing'
@@ -87,6 +87,12 @@ function App({ api = defaultClient }: { api?: ApiClient }) {
   const targets = project.tracks.length
   // A waiting cut or keep is shown as if applied, in the player and on the timeline (F-44).
   const shown = project.pending?.state ?? project.timeline
+  // Subtitle links change after a cut or mute, so a cached copy is never reused (F-61).
+  const captionKey = editKey(project.timeline)
+  const captionsFor = (format: 'srt' | 'vtt', timing: 'output' | 'source') => {
+    const url = api.captionsUrl(info.project_id, format, timing)
+    return url ? `${url}&v=${captionKey}` : ''
+  }
   const deciding = project.activity.kind === 'accepting' || project.activity.kind === 'rejecting'
 
   return (
@@ -189,6 +195,10 @@ function App({ api = defaultClient }: { api?: ApiClient }) {
             disabled={!canSend(session)}
             busy={project.activity.kind === 'transcribing'}
             error={null}
+            captions={{
+              srt: captionsFor('srt', 'output'),
+              vtt: captionsFor('vtt', 'output'),
+            }}
             onTranscribe={commands.transcribe}
           />
         </div>
@@ -207,6 +217,14 @@ function App({ api = defaultClient }: { api?: ApiClient }) {
       </main>
     </div>
   )
+}
+
+/** A short key for the cuts and mutes in a timeline: it changes whenever they do. */
+function editKey({ cuts, mutes }: TimelineState): string {
+  const text = JSON.stringify([cuts, mutes])
+  let hash = 0
+  for (let i = 0; i < text.length; i++) hash = (Math.imul(hash, 31) + text.charCodeAt(i)) | 0
+  return (hash >>> 0).toString(36)
 }
 
 export default App
