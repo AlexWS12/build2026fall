@@ -4,7 +4,7 @@ date: 2026-11-29
 branch: paulallain/f61-captions
 features: [F-61]
 base: main @ e54d7da
-head: e3e81cf
+head: fca6738
 status: ready for review
 ---
 
@@ -16,7 +16,7 @@ status: ready for review
 - **Caption module** (`backend/src/vibe/render/captions.py`): `make_cues` cuts the cached transcript into cues (at most 2 lines of 42 characters, 0.8 to 6 s on screen, breaking at pauses, sentence ends and cuts). Words inside a cut are dropped, no cue spans a cut, and words that overlap a mute are dropped too. `timing` is `output` (times shifted for the cut video) or `source`. `to_srt` and `to_vtt` write the files; `cue_at` is the per-frame lookup a future burn-in would use. Pure: no files, no network.
 - **Route:** `GET /api/projects/{id}/captions?format=srt|vtt&timing=output|source`. Read-only: it never transcribes, takes no lock, and returns 404 until the video has a transcript (503 when the cached one is unreadable). It does not refuse while an F-44 preview waits; captions follow the applied timeline.
 - **Frontend downloads:** the Transcript panel has SRT and VTT download buttons (`TranscriptPanel.tsx`).
-- **CC toggle:** the Player has a CC button (`Player.tsx`). It loads a source-timed VTT as a text track, so cue times match the player's clock. The URL carries a `&v=` key, so the track reloads after an edit.
+- **CC toggle:** the Player has a CC button (`Player.tsx`). It loads a source-timed VTT as a text track, so cue times match the player's clock. The URL carries a `&v=` key, so the track reloads after an edit. CC shows over the edited preview only (hidden in Original mode, which plays the unedited video).
 
 ## How to check it
 ```bash
