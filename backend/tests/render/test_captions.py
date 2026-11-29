@@ -1,5 +1,7 @@
 """F-61: caption cues from a transcript. No video, GPU or ffmpeg."""
 
+import random
+
 import pytest
 
 from vibe.contract import Cut, Mute, OpLog, TimelineState, TimeRange
@@ -80,7 +82,7 @@ def test_max_duration_starts_a_new_cue():
 def test_an_overlong_word_gets_its_own_line_and_is_not_split():
     limits = CaptionLimits(max_chars_per_line=10)
     cues = make_cues(say(run("hi extraordinarily ok")), limits=limits)
-    assert "extraordinarily" in cues[0].lines
+    assert ("extraordinarily",) in [c.lines for c in cues]
     words = [w for c in cues for line in c.lines for w in line.split()]
     assert words == ["hi", "extraordinarily", "ok"]
     assert all(len(c.lines) <= 2 for c in cues)
@@ -327,3 +329,42 @@ def test_rounding_never_makes_a_cue_zero_length():
     cue = Cue(start=2.0001, end=2.0003, lines=("x",))
     assert to_srt([cue]).splitlines()[1] == "00:00:02,000 --> 00:00:02,001"
     assert to_vtt([cue]).splitlines()[2] == "00:00:02.000 --> 00:00:02.001"
+
+
+def test_a_line_never_overflows_when_no_word_is_overlong():
+    words = [("a" * 10, 0.0, 0.1), ("b" * 40, 0.1, 0.2), ("c" * 30, 0.2, 0.3)]
+    cues = make_cues(say(words))
+    assert len(cues) == 2
+    assert all(len(line) <= 42 for c in cues for line in c.lines)
+
+
+def test_lines_fit_and_cues_have_at_most_max_lines_for_random_text():
+    rng = random.Random(0)
+    for max_lines in (1, 2, 3):
+        limits = CaptionLimits(max_chars_per_line=20, max_lines=max_lines, pause_gap=60)
+        for _ in range(20):
+            texts = ["x" * rng.randint(1, 24) for _ in range(rng.randint(1, 15))]
+            words = [(t, i * 0.1, (i + 1) * 0.1) for i, t in enumerate(texts)]
+            cues = make_cues(say(words), limits=limits)
+            assert " ".join(" ".join(c.lines) for c in cues) == " ".join(texts)
+            for cue in cues:
+                assert len(cue.lines) <= max_lines
+                for line in cue.lines:
+                    assert len(line) <= 20 or " " not in line
+
+
+def test_overlapping_word_times_never_make_overlapping_cues():
+    words = [("one", 0.0, 2.0), ("two", 1.0, 1.5), ("three", 1.2, 1.4), ("four", 1.3, 3.0)]
+    one = say(words[:2])
+    two = say(words[2:])
+    cues = make_cues(Transcript(model="stub", language="en", segments=one.segments + two.segments))
+    assert " ".join(" ".join(c.lines) for c in cues) == "one two three four"
+    for a, b in zip(cues, cues[1:], strict=False):
+        assert a.end <= b.start
+    assert all(c.end > c.start for c in cues)
+
+
+def test_whitespace_in_a_no_space_segment_without_words_is_not_a_word():
+    segment = Segment(start=0.0, end=2.0, text="你好 世界", words=[])
+    cues = make_cues(Transcript(model="stub", language="zh", segments=[segment]))
+    assert [c.lines for c in cues] == [("你好世界",)]

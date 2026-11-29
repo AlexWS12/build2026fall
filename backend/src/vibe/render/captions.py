@@ -92,7 +92,24 @@ def make_cues(
             end = min(end, groups[i + 1][0].start)
         end = min([end, *(a for a, _ in cuts if a >= group[-1].end)])
         spans.append((start, max(group[-1].end, end), _lines([w.text for w in group], sep, limits)))
-    return _place(spans, state if timing == "output" else None, duration)
+    return _place(_no_overlap(spans), state if timing == "output" else None, duration)
+
+
+def _no_overlap(
+    spans: list[tuple[float, float, tuple[str, ...]]],
+) -> list[tuple[float, float, tuple[str, ...]]]:
+    """Make the cues follow each other. Word times from the transcript can overlap, so a cue may
+    end after the next one starts: its end is pulled back to that start (never below one
+    millisecond of length), and if that still runs into the next cue, the next cue starts later.
+    No cue is dropped."""
+    out = [list(span) for span in spans]
+    for cur, nxt in zip(out, out[1:], strict=False):
+        if cur[1] > nxt[0]:
+            cur[1] = max(nxt[0], cur[0] + 0.001)
+            if nxt[0] < cur[1]:
+                nxt[0] = cur[1]
+                nxt[1] = max(nxt[1], nxt[0] + 0.001)
+    return [(a, b, lines) for a, b, lines in out]
 
 
 def _place(
@@ -231,7 +248,7 @@ def _until(end: float | None) -> float:
 
 def _guess_words(start: float, end: float, text: str, sep: str) -> list[_Word]:
     """Words for a segment that has no word times: its time shared out by characters."""
-    tokens = text.split() if sep else list(text)
+    tokens = text.split() if sep else [c for c in text if not c.isspace()]
     if not tokens:
         return []
     total = sum(len(t) for t in tokens)
@@ -247,29 +264,44 @@ def _guess_words(start: float, end: float, text: str, sep: str) -> list[_Word]:
 def _group(words: list[_Word], sep: str, limits: CaptionLimits) -> list[list[_Word]]:
     groups: list[list[_Word]] = []
     current: list[_Word] = []
-    length = 0
     for word in words:
-        if current and _starts_new_cue(current, length, word, sep, limits):
+        if current and _starts_new_cue(current, word, sep, limits):
             groups.append(current)
-            current, length = [], 0
-        length += len(word.text) + (len(sep) if current else 0)
+            current = []
         current.append(word)
     if current:
         groups.append(current)
     return groups
 
 
-def _starts_new_cue(
-    current: list[_Word], length: int, word: _Word, sep: str, limits: CaptionLimits
-) -> bool:
+def _starts_new_cue(current: list[_Word], word: _Word, sep: str, limits: CaptionLimits) -> bool:
     previous = current[-1]
     return (
         word.new_cue
         or word.start - previous.end >= limits.pause_gap
-        or length + len(sep) + len(word.text) > limits.max_lines * limits.max_chars_per_line
+        or not _fits([*(w.text for w in current), word.text], sep, limits)
         or word.end - current[0].start > limits.max_duration
-        or (previous.text.endswith(_SENTENCE_END) and length >= _MIN_SENTENCE_CHARS)
+        or (
+            previous.text.endswith(_SENTENCE_END)
+            and len(sep.join(w.text for w in current)) >= _MIN_SENTENCE_CHARS
+        )
     )
+
+
+def _fits(texts: Sequence[str], sep: str, limits: CaptionLimits) -> bool:
+    """Whether the words fit in ``max_lines`` lines of ``max_chars_per_line``, filled left to
+    right. A word wider than a line fits only when it is the cue's only word."""
+    width = limits.max_chars_per_line
+    if len(texts) == 1:
+        return True
+    lines, used = 1, -len(sep)
+    for text in texts:
+        if len(text) > width:
+            return False
+        if used + len(sep) + len(text) > width:
+            lines, used = lines + 1, -len(sep)
+        used += len(sep) + len(text)
+    return lines <= limits.max_lines
 
 
 def _lines(texts: list[str], sep: str, limits: CaptionLimits) -> tuple[str, ...]:
