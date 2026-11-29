@@ -402,8 +402,11 @@ export interface paths {
         put?: never;
         /**
          * Accept Preview
-         * @description Apply the waiting edit. It is checked again against the timeline as it is now, so a
-         *     timeline that changed meanwhile can still refuse it (``not_applied``, nothing written).
+         * @description Apply the waiting edit: write the ops the preview showed, and nothing else.
+         *
+         *     The plan is dry-run again against the project as it is now. If the toolbox refuses it, or
+         *     it would now write something other than what was shown (the tracks or the transcript it
+         *     was planned on changed), it is ``not_applied`` and nothing is written.
          */
         post: operations["accept_preview_api_projects__project_id__preview_accept_post"];
         delete?: never;
