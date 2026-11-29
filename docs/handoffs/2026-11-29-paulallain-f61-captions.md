@@ -36,7 +36,17 @@ Results, run on the branch at e3e81cf:
 - Frontend: `npm --prefix frontend test`: 150 passed (8 files).
 - Machine: Windows 11, no GPU.
 - `tests/benchmark` can't be collected on Windows (it imports the Unix-only `resource` module; this predates F-61). Two Windows-only failures also predate F-61: `tests/toolbox/test_toolbox_cli.py::test_writing_keeps_the_timeline_permissions` and `tests/test_storage.py::test_a_pending_file_that_cant_be_written_raises_and_leaves_the_old_one`.
-- Manual UI check: not done yet.
+
+Manual UI check, done on 2026-11-29 at `f8efad0` against the real backend (stub mode, a separate data folder), in Chromium (the app's browser pane). Steps:
+- Uploaded a 12 s generated clip and seeded the transcript cache with three sentences (0.5-2.55 s, 3.5-6.65 s, 8.0-10.35 s), then pressed Transcribe (it reads the cache).
+
+What happened:
+- The Transcript panel showed "Download .srt" and "Download .vtt"; the SRT had the three cues at those times.
+- CC turned the subtitles on over the video; at 0:04 it showed "Today we show how captions / follow every edit." on two lines.
+- "cut the first 5 seconds", then Apply: the track reloaded (new `&v=` key) with CC still on. The cue that straddled the cut now starts at 5.0 s ("captions follow every edit."), and the downloaded SRT starts at 00:00:00,000 (times shifted by 5 s).
+- "mute 0:03 to 0:04" (output time, so source 8-9 s): the last cue lost "This part will" and reads "be cut later on.".
+- Original mode hid the CC button and the subtitles; back to Preview, CC was still on.
+- No console errors from this feature (the only errors are the existing 404s from `/preview` when no preview waits).
 
 Tests written for this branch: `backend/tests/render/test_captions.py` (cue rules, cuts, mutes, output and source timing, SRT and VTT writers, line and overlap limits) and `backend/tests/test_api_captions.py` (the route: formats, timing, 404 and 503, read-only), plus `frontend/src/components/Player.test.tsx`, `frontend/src/api/index.test.ts` and `frontend/src/App.test.tsx`.
 
@@ -51,7 +61,6 @@ Tests written for this branch: `backend/tests/render/test_captions.py` (cue rule
 - Burn-in: needs an op and Pillow or a similar rasteriser (shared files, a decision in D-024's follow-up).
 - Write the sidecar beside each export, so it matches that export's timing.
 - The panel only knows a transcript after Transcribe is pressed in the session. Reopening a project needs a press, which reads the cache.
-- Manual UI check of the downloads and the CC toggle in a browser.
 
 ## Gotchas
 - Downloads follow the current timeline, so a file may not match an older export.
