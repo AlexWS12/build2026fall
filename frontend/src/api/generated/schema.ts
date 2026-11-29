@@ -131,6 +131,33 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/projects/{project_id}/captions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Captions
+         * @description Subtitles (F-61) made from the cached transcript and the timeline as it is now.
+         *
+         *     ``timing=output`` (default) times the cues for the cut video, so they fit an export;
+         *     ``source`` keeps the original video's times. Cut words are dropped and muted words are
+         *     hidden. Read-only, like ``/state``: it never transcribes (404 until the video has a
+         *     transcript; 503 when the cached one is unreadable), takes no lock, and it does not refuse
+         *     while a preview is waiting: captions follow the timeline that has been applied, not the
+         *     proposal.
+         */
+        get: operations["get_captions_api_projects__project_id__captions_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/projects/{project_id}/transcript": {
         parameters: {
             query?: never;
@@ -1326,6 +1353,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TimelineState"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_captions_api_projects__project_id__captions_get: {
+        parameters: {
+            query?: {
+                format?: "srt" | "vtt";
+                timing?: "output" | "source";
+            };
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The captions file. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/x-subrip": string;
+                    "text/vtt": string;
                 };
             };
             /** @description Validation Error */

@@ -296,6 +296,82 @@
         }
       }
     },
+    "/api/projects/{project_id}/captions": {
+      "get": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Get Captions",
+        "description": "Subtitles (F-61) made from the cached transcript and the timeline as it is now.\n\n``timing=output`` (default) times the cues for the cut video, so they fit an export;\n``source`` keeps the original video's times. Cut words are dropped and muted words are\nhidden. Read-only, like ``/state``: it never transcribes (404 until the video has a\ntranscript; 503 when the cached one is unreadable), takes no lock, and it does not refuse\nwhile a preview is waiting: captions follow the timeline that has been applied, not the\nproposal.",
+        "operationId": "get_captions_api_projects__project_id__captions_get",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "srt",
+                "vtt"
+              ],
+              "type": "string",
+              "default": "vtt",
+              "title": "Format"
+            }
+          },
+          {
+            "name": "timing",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "output",
+                "source"
+              ],
+              "type": "string",
+              "default": "output",
+              "title": "Timing"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The captions file.",
+            "content": {
+              "application/x-subrip": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "text/vtt": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/projects/{project_id}/transcript": {
       "post": {
         "tags": [
