@@ -240,6 +240,8 @@ export function Player({
               >
                 {captionsSrc && (
                   <track
+                    // A new file is a new track, so every browser loads it after an edit.
+                    key={captionsSrc}
                     kind="subtitles"
                     src={captionsSrc}
                     srcLang={captionsLang ?? 'en'}
