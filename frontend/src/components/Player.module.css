@@ -176,3 +176,21 @@
   background: var(--sunken);
   color: var(--muted);
 }
+
+/* F-61: the subtitles toggle, styled like the mode buttons. */
+.cc {
+  margin-right: 8px;
+  padding: 3px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: none;
+  color: var(--muted);
+  font-size: 0.83rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.cc[aria-pressed='true'] {
+  background: var(--border);
+  color: var(--text);
+}

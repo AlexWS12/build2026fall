@@ -29,6 +29,8 @@ export function Player({
   onDuration,
   onRemoveMasks,
   editable = false,
+  captionsSrc,
+  captionsLang,
 }: {
   src: string | null
   /** Width over height of the picture, when the server knows it. */
@@ -45,6 +47,10 @@ export function Player({
   onRemoveMasks?: (trackIds: string[], label: string) => void
   /** Whether a hand edit can start now (nothing else in flight). */
   editable?: boolean
+  /** Subtitles (F-61) as WebVTT timed to the source video; the player skips cuts itself. */
+  captionsSrc?: string | null
+  /** Language of the subtitles, e.g. 'en'. */
+  captionsLang?: string
 }) {
   const video = useRef<HTMLVideoElement>(null)
   const [mode, setMode] = useState<Mode>('preview')
@@ -53,6 +59,7 @@ export function Player({
   /** True while the preview, not the viewer, is holding the sound off. */
   const forcedMute = useRef(false)
 
+  const [captionsOn, setCaptionsOn] = useState(false)
   const previewing = mode === 'preview' && !!state
 
   useImperativeHandle(handle, () => ({
@@ -107,6 +114,18 @@ export function Player({
     })
     return () => cancelAnimationFrame(frame)
   }, [playing])
+
+  // The CC button decides whether the subtitle track shows. A new file (after an edit) loads
+  // into the same track, so the choice is applied again whenever the file changes or loads.
+  function applyCaptions() {
+    const track = video.current?.textTracks?.[0]
+    if (track) track.mode = captionsOn ? 'showing' : 'hidden'
+  }
+  const applyCaptionsRef = useRef(applyCaptions)
+  useEffect(() => {
+    applyCaptionsRef.current = applyCaptions
+    applyCaptions()
+  }, [captionsOn, captionsSrc])
 
   // Switching mode, or an edit landing, takes effect on the frame being shown.
   useEffect(() => {
@@ -164,6 +183,17 @@ export function Player({
   const ratio = aspect || measuredAspect
   const output = state && duration ? outputDuration(state, duration) : null
 
+  const cc = src && captionsSrc && (
+    <button
+      type="button"
+      className={styles.cc}
+      aria-pressed={captionsOn}
+      title={captionsOn ? 'Hide subtitles' : 'Show subtitles'}
+      onClick={() => setCaptionsOn((on) => !on)}
+    >
+      CC
+    </button>
+  )
   const modes = src && state && (
     <div className={styles.modes} role="group" aria-label="What the player shows">
       <button type="button" aria-pressed={mode === 'preview'} onClick={() => setMode('preview')}>
@@ -176,7 +206,18 @@ export function Player({
   )
 
   return (
-    <Panel title="Player" actions={modes} className={className}>
+    <Panel
+      title="Player"
+      actions={
+        cc || modes ? (
+          <>
+            {cc}
+            {modes}
+          </>
+        ) : undefined
+      }
+      className={className}
+    >
       {src ? (
         <div className={styles.player}>
           <div className={styles.well}>
@@ -196,7 +237,17 @@ export function Player({
                 onEnded={() => setPlaying(false)}
                 onTimeUpdate={tick}
                 onSeeked={tick}
-              />
+              >
+                {captionsSrc && (
+                  <track
+                    kind="subtitles"
+                    src={captionsSrc}
+                    srcLang={captionsLang ?? 'en'}
+                    label="Subtitles"
+                    onLoad={() => applyCaptionsRef.current()}
+                  />
+                )}
+              </video>
               <div className={styles.overlay} aria-hidden={clickable ? undefined : true}>
                 {masks.map((mask) =>
                   clickable ? (

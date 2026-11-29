@@ -121,3 +121,26 @@ test('Delete while typing in a text box removes nothing', () => {
   expect(onRemoveMasks).not.toHaveBeenCalled()
   box.remove()
 })
+
+// F-61: a subtitle track and a CC toggle, only when there are subtitles.
+
+test('with subtitles the player has a track and a CC toggle that flips', () => {
+  render(<Player src="blob:video" captionsSrc="/c.vtt" captionsLang="fr" onDuration={() => {}} />)
+  const video = document.querySelector('video')
+  const track = video?.querySelector('track')
+  expect(track).toHaveAttribute('src', '/c.vtt')
+  expect(track).toHaveAttribute('kind', 'subtitles')
+  expect(track).toHaveAttribute('srclang', 'fr')
+  const cc = screen.getByRole('button', { name: 'CC' })
+  expect(cc).toHaveAttribute('aria-pressed', 'false')
+  expect(cc).toHaveAttribute('title', 'Show subtitles')
+  fireEvent.click(cc)
+  expect(cc).toHaveAttribute('aria-pressed', 'true')
+  expect(cc).toHaveAttribute('title', 'Hide subtitles')
+})
+
+test('without subtitles there is no track and no CC button', () => {
+  render(<Player src="blob:video" onDuration={() => {}} />)
+  expect(document.querySelector('track')).toBeNull()
+  expect(screen.queryByRole('button', { name: 'CC' })).toBeNull()
+})

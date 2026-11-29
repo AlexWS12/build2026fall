@@ -164,6 +164,10 @@ function App({ api = defaultClient }: { api?: ApiClient }) {
           onDuration={(seconds) => setMeasured({ url: videoUrl, seconds })}
           onRemoveMasks={(ids, label) => void commands.removeMasks(ids, label)}
           editable={canEditByHand(session)}
+          captionsSrc={
+            project.transcript?.segments.length ? captionsFor('vtt', 'source') || null : null
+          }
+          captionsLang={project.transcript?.language ?? undefined}
         />
         <div className={styles.side}>
           <ChatPanel
