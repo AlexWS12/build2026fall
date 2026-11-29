@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ApiClient } from '../api'
 import { ApiError } from '../api/client'
-import type { ReviewReply } from '../api/types'
+import type { PreviewReply, ReviewReply } from '../api/types'
 import {
   initialSession,
   transition,
+  type PendingData,
   type ReviewData,
   type Session,
   type SessionEvent,
@@ -16,6 +17,9 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 
 const HASH_PREFIX = '#/p/'
 
+/** After an edit the server only allows while nothing waits (it answers 409 otherwise). */
+const NOTHING_WAITING: PendingData = { pending: null, pendingError: null }
+
 export interface SessionCommands {
   upload(file: File): Promise<void>
   open(projectId: string): Promise<void>
@@ -25,6 +29,10 @@ export interface SessionCommands {
   analyse(): Promise<void>
   exportVideo(): Promise<void>
   transcribe(): Promise<void>
+  /** Apply the cut or keep that is waiting for a go-ahead. */
+  accept(): Promise<void>
+  /** Discard it; nothing is changed. */
+  reject(): Promise<void>
   /** Confirm a stretch of the review queue as it is, or cut it out. */
   review(itemId: string, action: 'confirm' | 'cut'): Promise<void>
   /** Stop masking these tracks over the whole clip (a hand edit: clicked in the player). */
@@ -63,23 +71,33 @@ export function useSession(api: ApiClient): { session: Session; commands: Sessio
         (error: unknown) => ({ review: null, reviewError: errorText(error) }),
       )
 
+    /** The edit waiting for a go-ahead. When it can't be read the project still opens, but
+     * not as if nothing waits: the reason is kept, requests wait, and Discard stays offered. */
+    const pendingOf = (id: string): Promise<PendingData> =>
+      api.getPreview(id).then(
+        (pending: PreviewReply | null) => ({ pending, pendingError: null }),
+        (error: unknown) => ({ pending: null, pendingError: errorText(error) }),
+      )
+
     const sync = async (id: string): Promise<Sync> => {
-      const [timeline, history, review] = await Promise.all([
+      const [timeline, history, review, pending] = await Promise.all([
         api.getState(id),
         api.getHistory(id),
         reviewOf(id),
+        pendingOf(id),
       ])
-      return { timeline, history, ...review }
+      return { timeline, history, ...review, ...pending }
     }
 
     const snapshot = async (id: string, videoUrl: () => string): Promise<Snapshot> => {
-      const [detail, timeline, history, messages, tracks, review] = await Promise.all([
+      const [detail, timeline, history, messages, tracks, review, pending] = await Promise.all([
         api.getProject(id),
         api.getState(id),
         api.getHistory(id),
         api.getMessages(id),
         api.getTracks(id),
         reviewOf(id),
+        pendingOf(id),
       ])
       return {
         detail,
@@ -89,6 +107,7 @@ export function useSession(api: ApiClient): { session: Session; commands: Sessio
         tracks: tracks.tracks,
         analysed: tracks.analysed,
         ...review,
+        ...pending,
         videoUrl: videoUrl(),
       }
     }
@@ -135,19 +154,19 @@ export function useSession(api: ApiClient): { session: Session; commands: Sessio
         run({ type: 'undo_started' }, async (id) => {
           const history = await api.undo(id)
           const [timeline, review] = await Promise.all([api.getState(id), reviewOf(id)])
-          return { type: 'history_settled', sync: { history, timeline, ...review } }
+          return { type: 'history_settled', sync: { history, timeline, ...review, ...NOTHING_WAITING } }
         }),
       redo: () =>
         run({ type: 'redo_started' }, async (id) => {
           const history = await api.redo(id)
           const [timeline, review] = await Promise.all([api.getState(id), reviewOf(id)])
-          return { type: 'history_settled', sync: { history, timeline, ...review } }
+          return { type: 'history_settled', sync: { history, timeline, ...review, ...NOTHING_WAITING } }
         }),
       removeMasks: (trackIds, label) =>
         run({ type: 'remove_started', label }, async (id) => {
           const history = await api.removeMasks(id, trackIds)
           const [timeline, review] = await Promise.all([api.getState(id), reviewOf(id)])
-          return { type: 'remove_settled', sync: { history, timeline, ...review } }
+          return { type: 'remove_settled', sync: { history, timeline, ...review, ...NOTHING_WAITING } }
         }),
       analyse: () =>
         run({ type: 'analysis_started' }, async (id) => {
@@ -172,7 +191,12 @@ export function useSession(api: ApiClient): { session: Session; commands: Sessio
         run({ type: 'trim_started' }, async (id) => {
           const history = await api.trim(id, start, end)
           const [timeline, review] = await Promise.all([api.getState(id), reviewOf(id)])
-          return { type: 'trim_settled', start, end, sync: { history, timeline, ...review } }
+          return {
+            type: 'trim_settled',
+            start,
+            end,
+            sync: { history, timeline, ...review, ...NOTHING_WAITING },
+          }
         }),
       review: (itemId, action) =>
         run({ type: 'review_started' }, async (id) => {
@@ -188,9 +212,19 @@ export function useSession(api: ApiClient): { session: Session; commands: Sessio
           const [timeline, history] = await Promise.all([api.getState(id), api.getHistory(id)])
           return {
             type: 'review_settled',
-            sync: { timeline, history, review, reviewError: null },
+            sync: { timeline, history, review, reviewError: null, ...NOTHING_WAITING },
             gone: false,
           }
+        }),
+      accept: () =>
+        run({ type: 'accept_started' }, async (id) => {
+          const reply = await api.acceptPreview(id)
+          return { type: 'preview_settled', reply, sync: await sync(id) }
+        }),
+      reject: () =>
+        run({ type: 'reject_started' }, async (id) => {
+          const reply = await api.rejectPreview(id)
+          return { type: 'preview_settled', reply, sync: await sync(id) }
         }),
       close() {
         if (dispatch({ type: 'closed' })) window.history.replaceState(null, '', ' ')
