@@ -85,6 +85,7 @@ def test_an_empty_summary_has_no_numbers_and_no_nan():
         "stages": {},
         "latency": {"p50_ms": None, "p95_ms": None, "max_ms": None},
         "frames_out": 0,
+        "flushed": 0,
         "dropped": 0,
         "output_fps": None,
         "wall_s": None,
@@ -142,3 +143,34 @@ def test_dropped_counts_add_up_when_recorded_from_several_threads():
         thread.join(timeout=30)
     assert metrics.dropped == 4000
     assert metrics.summary()["dropped"] == 4000
+
+
+def test_flushed_frames_count_in_totals_but_not_in_the_output_rate():
+    clock = FakeClock()
+    metrics = LiveMetrics(clock)
+    for now in (1.0, 2.0, 3.0):  # paced by the stream, one per second: 1 fps
+        clock.now = now
+        metrics.frame_out(0.010)
+    for _ in range(5):  # the end-of-stream flush writes these together, at once
+        clock.now = 3.0
+        metrics.frame_out(0.500, flushed=True)
+
+    summary = metrics.summary()
+    assert summary["frames_out"] == 8
+    assert summary["flushed"] == 5
+    assert summary["output_fps"] == pytest.approx(1.0)  # not inflated by the flush
+    assert summary["wall_s"] == pytest.approx(2.0)
+    assert summary["latency"]["max_ms"] == pytest.approx(500.0)
+
+
+def test_flushed_frames_alone_give_no_rate():
+    clock = FakeClock()
+    metrics = LiveMetrics(clock)
+    for now in (1.0, 1.0, 1.0):
+        clock.now = now
+        metrics.frame_out(0.1, flushed=True)
+    summary = metrics.summary()
+    assert summary["frames_out"] == 3
+    assert summary["flushed"] == 3
+    assert summary["output_fps"] is None
+    assert summary["wall_s"] is None

@@ -9,13 +9,14 @@ errors). ``--detectors`` is required and repeatable: each is a detector spec, th
 
 ``--sink file`` (the default) writes an H.264 MP4 to ``-o``; ``--sink null`` keeps nothing and only
 counts. For a file, the run goes as fast as it can unless ``--realtime`` plays it at its own frame
-rate. An offline run uses a queue of ``OFFLINE_QUEUE_SIZE`` frames so nothing is dropped, which
-means it holds up to that many decoded frames in memory. ``--max-seconds`` stops a run after that
-much wall time (for webcams and ``--loop``). Prints a summary; ``--metrics-json`` also writes the
-numbers and the hardware they came from as JSON.
+rate. An offline run waits for the pipeline rather than dropping frames, so nothing is dropped.
+``--max-seconds`` stops a run after that much wall time; ``--loop`` needs it, since a looping file
+never ends. Prints a summary; ``--metrics-json`` also writes the numbers and the hardware they came
+from as JSON.
 
 Exit codes: 0 on a finished run, 2 for bad input (an unknown detector, a rule no detector can
-find, an unreadable log, a missing ``-o``), with the reason on stderr.
+find, an unreadable log, a missing ``-o``, ``--loop`` without ``--max-seconds``, a ``--delay`` too
+short for ``--every`` and ``--hold``), with the reason on stderr.
 """
 
 import argparse
@@ -43,9 +44,6 @@ from vibe.video import VideoError
 WEBCAM_PREFIX = "webcam:"
 DEFAULT_QUEUE_SIZE = 8
 """Captured frames that may wait for the main thread (see ``run_realtime``)."""
-OFFLINE_QUEUE_SIZE = 10_000
-"""Queue size for a file that is not played in real time: the main thread is slower than the
-decoder, so a small queue would drop frames. Holds up to this many decoded frames in memory."""
 
 
 class CliError(Exception):
@@ -108,6 +106,10 @@ def _load_state(path: Path) -> TimelineState:
 
 
 def _check_args(args: argparse.Namespace) -> None:
+    if args.loop and args.max_seconds is None:
+        raise CliError(
+            "--loop needs --max-seconds: a looping file never ends, so the run would never stop"
+        )
     if not args.detectors:
         raise CliError(
             "pass at least one detector with --detectors, e.g. --detectors stub:color=red "
@@ -142,9 +144,10 @@ def _open_sink(args: argparse.Namespace, source: FrameSource) -> Any:
     return FileSink(args.output, fps=source.fps, size=source.size)
 
 
-def _queue_size(args: argparse.Namespace, source: FrameSource) -> int:
-    offline_file = isinstance(source, FileSource) and not args.realtime
-    return OFFLINE_QUEUE_SIZE if offline_file else DEFAULT_QUEUE_SIZE
+def _is_offline_file(args: argparse.Namespace, source: FrameSource) -> bool:
+    """True for a file not played in real time. It runs as fast as it can, so the capture thread
+    must wait for room rather than drop frames; a webcam or a real-time file drops instead."""
+    return isinstance(source, FileSource) and not args.realtime
 
 
 def _stats_dict(stats: PipelineStats) -> dict[str, Any]:
@@ -182,10 +185,13 @@ def _format_summary(
         f"max {_format_ms(latency['max_ms'])}"
     )
     fps = summary["output_fps"]
-    lines.append(
+    rate = (
         "output fps: n/a (fewer than two frames)"
         if fps is None
         else f"output fps: {fps:.2f} over {summary['wall_s']:.2f} s"
+    )
+    lines.append(
+        f"{rate}; {summary['flushed']} frames flushed at end of stream (not counted in the fps)"
     )
     return "\n".join(lines)
 
@@ -197,10 +203,14 @@ def _run(args: argparse.Namespace) -> None:
         args.detectors, tracker=args.tracker, every=args.every, keep=args.keep
     )
     check_live_rules(state, analyzer.labels)
-    pipeline = LivePipeline(rule_masker(state), analyzer, delay=args.delay, hold=args.hold)
 
     source = _open_source(args)
     try:
+        # Built after the source opens, because the delay is checked against its frame rate. Both
+        # this and the sink refuse before any output file is created.
+        pipeline = LivePipeline(
+            rule_masker(state), analyzer, delay=args.delay, hold=args.hold, fps=source.fps
+        )
         sink = _open_sink(args, source)
     except BaseException:
         source.close()
@@ -219,8 +229,9 @@ def _run(args: argparse.Namespace) -> None:
             pipeline,
             sink,
             metrics=metrics,
-            queue_size=_queue_size(args, source),
+            queue_size=DEFAULT_QUEUE_SIZE,
             stop=stop,
+            drop_when_full=not _is_offline_file(args, source),
         )  # closes the sink and the source itself
     finally:
         if timer is not None:

@@ -4,9 +4,11 @@
 ``(frame, captured_at)`` into a bounded queue. The main thread takes frames from the queue, pushes
 them through the ``LivePipeline``, and writes each frame that leaves it to the sink.
 
-The driver never falls further behind than the queue. When the queue is full, the oldest queued
-frame is dropped and counted in ``LiveMetrics.dropped``. Order is kept, so the pipeline still
-sees increasing stream time.
+The driver never falls further behind than the queue. By default, when the queue is full, the
+oldest queued frame is dropped and counted in ``LiveMetrics.dropped``. Order is kept, so the
+pipeline still sees increasing stream time. An offline file (not played in real time) passes
+``drop_when_full=False`` instead: the capture thread waits for room, so nothing is dropped and
+memory stays at ``queue_size`` frames.
 
 Detection runs inline on the main thread, inside ``pipeline.push``. A slow detector therefore
 slows the main thread and makes the driver drop frames. Moving detection to its own thread is a
@@ -41,7 +43,10 @@ _END = object()
 
 
 class _Capture:
-    """The capture thread. It reads the source and puts frames on the queue, never blocking."""
+    """The capture thread. It reads the source and puts frames on the queue.
+
+    With ``drop_when_full`` it never waits on the queue. Otherwise it waits for room, but gives up
+    as soon as ``halt`` is set, so a stop cannot deadlock on a full queue."""
 
     def __init__(
         self,
@@ -49,11 +54,14 @@ class _Capture:
         out: "queue.Queue[Any]",
         metrics: LiveMetrics,
         clock: Callable[[], float],
+        *,
+        drop_when_full: bool = True,
     ) -> None:
         self._source = source
         self._queue = out
         self._metrics = metrics
         self._clock = clock
+        self._drop_when_full = drop_when_full
         self._halt = threading.Event()
         self._thread = threading.Thread(target=self._run, name="live-capture", daemon=True)
         self.error: BaseException | None = None
@@ -91,7 +99,19 @@ class _Capture:
             self._put(_END)
 
     def _put(self, item: Any) -> None:
-        """Put ``item`` on the queue. If the queue is full, drop its oldest item to make room."""
+        """Put ``item`` on the queue. If the queue is full, either drop its oldest item to make
+        room, or (``drop_when_full`` off) wait for room, checking ``halt`` between short waits. A
+        frame given up on because of a halt is counted as dropped."""
+        if not self._drop_when_full:
+            while not self._halt.is_set():
+                try:
+                    self._queue.put(item, timeout=QUEUE_POLL_S)
+                    return
+                except queue.Full:
+                    continue
+            if item is not _END:
+                self._metrics.record_dropped()
+            return
         while True:
             try:
                 self._queue.put_nowait(item)
@@ -114,6 +134,7 @@ def run_realtime(
     queue_size: int = 8,
     stop: threading.Event | None = None,
     clock: Callable[[], float] = time.monotonic,
+    drop_when_full: bool = True,
 ) -> LiveMetrics:
     """Run ``source`` through ``pipeline`` into ``sink`` in real time, and return the metrics.
 
@@ -130,12 +151,16 @@ def run_realtime(
 
     ``queue_size`` is how many captured frames may wait for the main thread. ``clock`` times the
     capture of each frame (``captured_at``); it is not the same as the metrics clock.
+
+    ``drop_when_full`` chooses what a full queue does: True (live input) drops the oldest frame;
+    False (an offline file) makes the capture thread wait, so nothing is dropped. A stop or an
+    error still ends the run, since the waiting thread gives up within ``QUEUE_POLL_S``.
     """
     if queue_size < 1:
         raise ValueError(f"queue_size must be at least 1, got {queue_size}")
     metrics = metrics if metrics is not None else LiveMetrics()
     frames: queue.Queue[Any] = queue.Queue(queue_size)
-    capture = _Capture(source, frames, metrics, clock)
+    capture = _Capture(source, frames, metrics, clock, drop_when_full=drop_when_full)
     captured_at: dict[int, float] = {}
 
     capture.start()
@@ -199,7 +224,7 @@ def _finish(
     """End of stream: write every frame the pipeline still holds."""
     with metrics.time("pipeline"):
         outs = pipeline.finish()
-    _write(outs, sink, metrics, clock, captured_at)
+    _write(outs, sink, metrics, clock, captured_at, flushed=True)
 
 
 def _write(
@@ -208,13 +233,17 @@ def _write(
     metrics: LiveMetrics,
     clock: Callable[[], float],
     captured_at: dict[int, float],
+    *,
+    flushed: bool = False,
 ) -> None:
+    """Write each frame to the sink and record its latency. ``flushed`` marks frames that left
+    in the end-of-stream flush (see ``LiveMetrics.frame_out``)."""
     for out in outs:
         with metrics.time("write"):
             sink.write(out.image, out.t)
         taken_at = captured_at.pop(out.index, None)
         if taken_at is not None:
-            metrics.frame_out(clock() - taken_at)
+            metrics.frame_out(clock() - taken_at, flushed=flushed)
 
 
 def _count_leftovers(frames: "queue.Queue[Any]", metrics: LiveMetrics) -> None:

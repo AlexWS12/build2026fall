@@ -265,3 +265,48 @@ def test_a_capture_read_that_never_returns_does_not_hang_the_run(caplog):
     while capture_threads_alive() and time.monotonic() < deadline:
         time.sleep(0.01)
     assert not capture_threads_alive()
+
+
+def test_without_dropping_a_slow_main_thread_gets_every_frame_in_order():
+    frames = make_frames(60)
+    source, sink = ListSource(frames), SlowSink()
+    metrics = run_realtime(
+        source, make_pipeline(delay=0.01), sink, queue_size=2, drop_when_full=False
+    )
+
+    assert metrics.dropped == 0
+    assert [t for t, _ in sink.frames] == [f.t for f in frames]
+    assert metrics.summary()["frames_out"] == len(frames)
+    assert source.closed and sink.closed
+    assert not capture_threads_alive()
+
+
+def test_a_stop_while_the_capture_thread_waits_on_a_full_queue_does_not_hang():
+    stop = threading.Event()
+    source = EndlessSource()
+    sink = StopAfterSink(stop, count=5)
+    result: dict[str, object] = {}
+
+    def run() -> None:
+        result["metrics"] = run_realtime(
+            source,
+            make_pipeline(),
+            sink,
+            stop=stop,
+            queue_size=2,
+            drop_when_full=False,
+        )
+
+    # The endless source fills the queue, so after the stop the capture thread waits for room
+    # that never comes. The run must still end: the thread is joined with a bounded wait.
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(timeout=10.0)
+
+    assert not worker.is_alive(), "run_realtime hung on a full queue after the stop"
+    metrics = result["metrics"]
+    assert metrics.dropped >= 1  # the frame the capture thread was holding was given up
+    assert len(sink.frames) == metrics.summary()["frames_out"]
+    assert strictly_increasing([t for t, _ in sink.frames])
+    assert source.closed and sink.closed
+    assert not capture_threads_alive()

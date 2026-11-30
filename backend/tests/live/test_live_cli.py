@@ -179,3 +179,33 @@ def test_a_looping_realtime_run_ends_at_max_seconds(
     )
     assert code == 0
     assert "frames in " in capsys.readouterr().out
+
+
+def test_loop_without_max_seconds_is_exit_2(
+    square_clip: Path, tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    code = main([str(square_clip), "--detectors", "stub:color=red", "--sink", "null", "--loop"])
+    assert code == 2
+    assert "--max-seconds" in capsys.readouterr().err
+
+
+def test_a_delay_too_short_for_the_every_and_hold_is_exit_2_and_writes_nothing(
+    square_clip: Path, tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    out = tmp_path / "out.mp4"
+    code = main(
+        [
+            str(square_clip),
+            "--detectors",
+            "stub:color=red",
+            "--every",
+            "10",
+            "--delay",
+            "0.2",
+            "-o",
+            str(out),
+        ]
+    )
+    assert code == 2
+    assert "--delay" in capsys.readouterr().err
+    assert not out.exists()

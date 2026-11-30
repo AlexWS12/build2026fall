@@ -14,6 +14,9 @@ from vibe.contract import TimelineState, Track
 from vibe.live.pipeline import Masker
 from vibe.render import FrameRenderer, UnsupportedEdit
 
+ISSUE_LIMIT = 1000
+"""Renderer issues kept before the masker starts a fresh renderer (see ``rule_masker``)."""
+
 
 def rule_masker(state: TimelineState) -> Masker:
     """A masker that draws ``state``'s standing rules, using the analyser's current tracks.
@@ -24,11 +27,21 @@ def rule_masker(state: TimelineState) -> Masker:
     live mode: seconds since the stream started, not a position in a recording.
 
     Unknown identity is masked: a track with no identity is never excused by ``except_identities``.
+
+    The renderer records an issue each time a track is lost or unknown, and a long stream would
+    grow that list without end. Live mode never reads ``renderer.issues``, so once it passes
+    ``ISSUE_LIMIT`` the masker builds a new renderer. That only clears the bookkeeping: a renderer
+    keeps no other state between frames here (live sets no explicit masks, and the tracks come in
+    with each frame), so the masks drawn are the same.
     """
     renderer = FrameRenderer(state, [], analysed=True)
 
     def draw(image: np.ndarray, t: float, tracks: list[Track]) -> np.ndarray:
-        return renderer.render(image, t, tracks=tracks)
+        nonlocal renderer
+        out = renderer.render(image, t, tracks=tracks)
+        if len(renderer.issues) > ISSUE_LIMIT:
+            renderer = FrameRenderer(state, [], analysed=True)
+        return out
 
     return draw
 

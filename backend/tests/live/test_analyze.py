@@ -194,3 +194,10 @@ def test_from_specs_rejects_an_unknown_tracker():
 def test_from_specs_needs_a_spec():
     with pytest.raises(ValueError, match="at least one detector"):
         LiveAnalyzer.from_specs([])
+
+
+def test_every_is_the_detection_interval_and_is_read_only():
+    analyzer = LiveAnalyzer([make_detector("stub:color=red")], IouTracker(), every=7)
+    assert analyzer.every == 7
+    with pytest.raises(AttributeError):
+        analyzer.every = 3  # type: ignore[misc]

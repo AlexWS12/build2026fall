@@ -115,6 +115,11 @@ class LiveAnalyzer:
         return frozenset(found)
 
     @property
+    def every(self) -> int:
+        """Detectors run on every this-many-th frame the analyser sees."""
+        return self._every
+
+    @property
     def keep(self) -> float:
         """How many seconds of keyframes the tracker keeps behind the newest detection."""
         return self._keep

@@ -233,3 +233,24 @@ def test_a_live_track_with_no_keyframes_left_keeps_its_id_and_label(Tracker):
     feed(tracker, [(0.2, [Detection("face", box_at(0.1), 0.9)])])
     assert ids_and_counts(tracker) == [("trk_1", 1)]
     assert [track.label for track in tracker.tracks()] == ["face"]
+
+
+def test_bytetrack_keeps_an_id_for_its_whole_lost_buffer_across_a_forget():
+    # max_gap of 0.01 s is under one frame, so ByteTrack's lost-track buffer is one frame: 1/30 s
+    # (the library counts it in frames at 30 per second). The object is re-found 0.02 s after it
+    # was last returned, longer than max_gap but still inside that buffer, so it keeps trk_1. A
+    # forget in between must not drop the id, or the re-found object would get a new one.
+    tracker = ByteTracker(TrackerSettings(max_gap=0.01))
+    feed(
+        tracker,
+        [
+            (0.00, [Detection("person", box_at(0.1), 0.9)]),
+            (0.01, [Detection("person", box_at(0.1), 0.9)]),
+            (0.02, []),
+            (0.025, []),
+        ],
+    )
+    tracker.forget(0.005)  # drops the first keyframe only; the id itself must survive
+    feed(tracker, [(0.03, [Detection("person", box_at(0.1), 0.9)])])
+    assert [track.track_id for track in tracker.tracks()] == ["trk_1"]
+    assert [k.t for k in tracker.tracks()[0].keyframes] == pytest.approx([0.01, 0.03])

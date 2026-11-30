@@ -32,9 +32,11 @@ class LiveMetrics:
     """Wall-clock timings per stage for a live run (F-53).
 
     ``time(stage)`` records how long one call of a stage took, in ms. ``frame_out`` records the
-    end-to-end latency of one output frame, from capture to leaving the driver. ``dropped`` counts
-    frames the driver dropped to keep up; use ``record_dropped`` to add to it, since the capture
-    thread and the main thread both touch metrics. Recording is thread-safe.
+    end-to-end latency of one output frame, from capture to leaving the driver. Frames that leave
+    only when the stream ends (``flushed=True``) count in the latency and the totals, but not in
+    the output rate: the end-of-stream flush writes many frames at once, which would inflate it.
+    ``dropped`` counts frames the driver dropped to keep up; use ``record_dropped`` to add to it,
+    since the capture thread and the main thread both touch metrics. Recording is thread-safe.
 
     ``clock`` is read at the start and end of each timed call and at each ``frame_out``.
     """
@@ -54,6 +56,9 @@ class LiveMetrics:
         self._stage_counts: dict[str, int] = {}
         self._latency: deque[float] = deque(maxlen=sample_limit)
         self._frames_out = 0
+        self._flushed = 0
+        self._paced_out = 0
+        """Output frames that left during the stream, not in the end-of-stream flush."""
         self._first_out: float | None = None
         self._last_out: float | None = None
         self._dropped = 0
@@ -77,12 +82,20 @@ class LiveMetrics:
             samples.append(ms)
             self._stage_counts[stage] += 1
 
-    def frame_out(self, latency_s: float) -> None:
-        """One output frame left the driver, ``latency_s`` seconds after it was captured."""
+    def frame_out(self, latency_s: float, *, flushed: bool = False) -> None:
+        """One output frame left the driver, ``latency_s`` seconds after it was captured.
+
+        ``flushed`` marks a frame that left in the end-of-stream flush. It counts toward latency
+        and ``frames_out``, but not toward the output rate, which is measured on the frames paced
+        by the stream."""
         now = self._clock()
         with self._lock:
             self._latency.append(latency_s * 1000.0)
             self._frames_out += 1
+            if flushed:
+                self._flushed += 1
+                return
+            self._paced_out += 1
             if self._first_out is None:
                 self._first_out = now
             self._last_out = now
@@ -102,9 +115,11 @@ class LiveMetrics:
         """Everything recorded so far, as plain numbers.
 
         ``count`` in each stage is the number of calls, and the percentiles are over the most
-        recent samples. ``wall_s`` spans the first to the last ``frame_out``, and ``output_fps`` is
-        the rate over those gaps: ``(frames_out - 1) / wall_s``, since N frames make N - 1 gaps.
-        Both are None when that span is zero or there was no output. Missing numbers are None.
+        recent samples. ``frames_out`` counts every output frame, and ``flushed`` the ones that
+        left in the end-of-stream flush. ``wall_s`` spans the first to the last paced (not
+        flushed) ``frame_out``, and ``output_fps`` is the rate over those gaps:
+        ``(paced - 1) / wall_s``, since N frames make N - 1 gaps. Both are None when that span is
+        zero or there are no paced frames. Missing numbers are None.
         """
         with self._lock:
             stages = {
@@ -112,6 +127,8 @@ class LiveMetrics:
                 for name, samples in self._stage_samples.items()
             }
             frames_out = self._frames_out
+            flushed = self._flushed
+            paced = self._paced_out
             first, last = self._first_out, self._last_out
             dropped = self._dropped
             latency = _percentiles(self._latency)
@@ -120,11 +137,12 @@ class LiveMetrics:
             output_fps = None
         else:
             wall_s = last - first
-            output_fps = (frames_out - 1) / wall_s
+            output_fps = (paced - 1) / wall_s
         return {
             "stages": stages,
             "latency": {key: latency[key] for key in ("p50_ms", "p95_ms", "max_ms")},
             "frames_out": frames_out,
+            "flushed": flushed,
             "dropped": dropped,
             "output_fps": output_fps,
             "wall_s": wall_s,

@@ -6,7 +6,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from vibe.contract import Effect, MaskSpan, OpLog, Rule, TimelineState
+import vibe.live.rules as rules_module
+from vibe.contract import Effect, Keyframe, MaskSpan, OpLog, Rule, TimelineState, Track
 from vibe.live.analyze import LiveAnalyzer
 from vibe.live.pipeline import LivePipeline, OutputFrame
 from vibe.live.rules import check_live_rules, rule_masker
@@ -153,3 +154,41 @@ def test_the_example_log_masks_the_person_and_refuses_the_plate_rule() -> None:
     full = OpLog.from_jsonl(EXAMPLE.read_text(encoding="utf-8")).state()
     with pytest.raises(UnsupportedEdit, match="license plate"):
         check_live_rules(full, frozenset({"person"}))
+
+
+def test_the_renderer_is_rebuilt_past_the_issue_limit_and_the_masks_still_apply(
+    monkeypatch,
+) -> None:
+    # Each frame here has a new track with two keyframes 2 s apart (a gap longer than
+    # MAX_GAP_SECONDS), rendered in the middle of the gap, where the box is held 1 s and so lost.
+    # Every frame adds one issue. Past ISSUE_LIMIT the masker starts a new renderer, and the box
+    # must still be drawn on every frame, including after the rebuild.
+    built = []
+
+    class RecordingRenderer(rules_module.FrameRenderer):
+        def __init__(self, *args, **kwargs) -> None:
+            super().__init__(*args, **kwargs)
+            built.append(self)
+
+    monkeypatch.setattr(rules_module, "FrameRenderer", RecordingRenderer)
+    masker = rule_masker(person_rule("box"))
+    box = (0.1, 0.2, 0.4, 0.6)  # covers pixels around rows 24-72, columns 16-64
+    image = np.full((HEIGHT, WIDTH, 3), GRAY, dtype=np.uint8)
+    count = rules_module.ISSUE_LIMIT + 50
+    for i in range(count):
+        start = 1.0 + i * 0.1
+        t = start + 1.0
+        track = Track(
+            track_id=f"trk_{i + 1}",
+            label="person",
+            source="detector",
+            keyframes=[
+                Keyframe(t=start, box=box, conf=0.9, state="detected"),
+                Keyframe(t=start + 2.0, box=box, conf=0.9, state="detected"),
+            ],
+        )
+        out = masker(image.copy(), t, [track])
+        assert not out[48, 40].any(), f"the box is not drawn on frame {i}"
+
+    assert len(built) >= 2, "the renderer was never rebuilt"
+    assert all(len(r.issues) <= rules_module.ISSUE_LIMIT + 1 for r in built)

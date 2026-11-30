@@ -273,3 +273,30 @@ def test_the_default_keep_covers_the_default_delay_and_hold():
     assert analyzer.keep == 5.0
     LivePipeline(blackout_masker, analyzer, delay=1.0, hold=0.5)  # does not raise
     LivePipeline(blackout_masker, analyzer_with(), delay=1.0, hold=0.5)  # nor here
+
+
+def test_a_delay_shorter_than_every_over_fps_plus_hold_is_refused_when_fps_is_known():
+    # Detection every 10 frames at 30 fps waits up to 10/30 s, plus the 0.5 s hold: 0.833 s.
+    with pytest.raises(ValueError, match="delay") as info:
+        LivePipeline(blackout_masker, analyzer_with(every=10), delay=0.2, fps=30.0)
+    message = str(info.value)
+    assert "0.833" in message
+    assert "--delay" in message and "--every" in message and "--hold" in message
+
+
+def test_the_default_delay_is_enough_for_the_default_detection_interval():
+    LivePipeline(blackout_masker, analyzer_with(), delay=1.0, hold=0.5, fps=30.0)  # no raise
+
+
+def test_a_delay_exactly_at_the_minimum_is_accepted():
+    # every 3 at 30 fps is 0.1 s, plus a 0.5 s hold: 0.6 s is the least delay that is enough.
+    LivePipeline(blackout_masker, analyzer_with(every=3), delay=0.6, hold=0.5, fps=30.0)
+
+
+def test_without_fps_the_detection_interval_is_not_checked():
+    LivePipeline(blackout_masker, analyzer_with(every=10), delay=0.2)  # no raise
+
+
+def test_fps_must_be_positive():
+    with pytest.raises(ValueError, match="fps"):
+        LivePipeline(blackout_masker, analyzer_with(), delay=1.0, fps=0.0)

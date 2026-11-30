@@ -25,8 +25,10 @@ plain-English ``reason``) when, checked in this order at the moment it leaves:
 - ``"render failed"``: the masker raised, or returned something that is not a uint8 array of the
   input's shape.
 
-The recommended ``delay`` is at least ``every / fps + detector time + hold`` seconds. That is
-not measured yet; the CLI defaults to 1.0 s.
+``delay`` must be at least ``every / fps + hold`` seconds when the frame rate ``fps`` is given:
+a person who enters between two detection frames then still gets a detection, and so a mask, before
+they leave the buffer. The check leaves out the detectors' own run time, which is not measured yet.
+The CLI defaults to a delay of 1.0 s.
 
 The pipeline is single-threaded and has no clock of its own: times are stream times
 (``LiveFrame.t``). A realtime driver in a later commit calls ``push`` from one thread.
@@ -70,6 +72,23 @@ from before t - hold as well as the ones up to t + delay. If the analyser forgot
 unmasked. The margin covers the detection interval and float noise."""
 
 
+def _check_delay_for_detection_interval(delay: float, hold: float, every: int, fps: float) -> None:
+    """Refuse a delay too short to cover the wait for the next detection frame plus the hold.
+
+    Detection runs on every ``every``-th frame, so a new person can wait up to ``every / fps``
+    seconds for one. ``hold`` then covers that detection until the frame leaves."""
+    if not fps > 0:
+        raise ValueError(f"fps must be greater than 0, got {fps}")
+    minimum = every / fps + hold
+    if delay < minimum - _EPSILON:
+        raise ValueError(
+            f"delay={delay} s is too short: with every={every} at {fps:g} fps and hold={hold} s, "
+            f"a person who enters between detection frames needs at least {minimum:.3f} s of "
+            f"delay to be masked on their first frame; raise the delay (--delay) to at least "
+            f"{minimum:.3f}, or lower every (--every) or hold (--hold)"
+        )
+
+
 @dataclass(frozen=True)
 class OutputFrame:
     """A frame that has left the pipeline. Whole-frame masks are all black and give a ``reason``."""
@@ -111,6 +130,10 @@ class LivePipeline:
 
     The analyser's ``keep`` must be at least ``delay + hold + KEEP_MARGIN`` seconds, or
     ``ValueError`` is raised: otherwise keyframes the renderer still needs could be forgotten.
+
+    If ``fps`` (the stream's frame rate) is given, ``delay`` must also be at least
+    ``analyzer.every / fps + hold`` seconds, or ``ValueError`` is raised. Without that lookahead a
+    person who enters between two detection frames could go out unmasked.
     """
 
     def __init__(
@@ -121,10 +144,13 @@ class LivePipeline:
         delay: float = 1.0,
         hold: float = 0.5,
         max_frames: int | None = None,
+        fps: float | None = None,
     ) -> None:
         if not hold > 0:
             raise ValueError(f"hold must be greater than 0 seconds, got {hold}")
         self._buffer = DelayBuffer(delay, max_frames)  # validates delay and max_frames
+        if fps is not None:
+            _check_delay_for_detection_interval(delay, hold, analyzer.every, fps)
         needed = delay + hold + KEEP_MARGIN
         if analyzer.keep < needed:
             raise ValueError(

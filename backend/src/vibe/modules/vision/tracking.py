@@ -292,6 +292,10 @@ class ByteTracker:
         # lost_track_buffer / 30 s (trackers 2.7). So max_gap seconds = max_gap * 30, whatever
         # the stride, and the Kalman step is the real elapsed time.
         buffer = max(1, round(self.settings.max_gap * 30))
+        self._lost_buffer_s = buffer / 30.0
+        """ByteTrack's lost-track buffer in seconds: ``buffer`` frames at the 30 per second the
+        library counts in. It is a little longer than ``max_gap`` when the rounding goes up, or
+        when ``max_gap`` is under one frame, so ``forget`` keeps ids for the longer of the two."""
         self._make = lambda: ByteTrackTracker(lost_track_buffer=buffer)
         self._builder = _TrackBuilder(self.settings)
         self._linker = _Linker(self.settings, self._builder)
@@ -363,11 +367,13 @@ class ByteTracker:
 
     def forget(self, before: float) -> None:
         """Live mode (F-53): drop keyframes older than ``before``. A track that continues keeps
-        its id: the ids ByteTrack still holds (returned within ``max_gap`` seconds, its lost-track
-        buffer) stay in ``_keys``, and so do the live stand-ins. Ids it has lost for longer are
-        dropped from ``_keys``, and so are the labels of tracks left with no keyframes."""
+        its id: the ids ByteTrack still holds (returned within its lost-track buffer) stay in
+        ``_keys``, and so do the live stand-ins. Ids it has lost for longer are dropped from
+        ``_keys``, and so are the labels of tracks left with no keyframes."""
         if self._last_t is not None:
-            gone_before = self._last_t - self.settings.max_gap
+            # Keep an id as long as ByteTrack might still re-find it: the longer of max_gap and
+            # its lost-track buffer, so a re-found id never gets a new key.
+            gone_before = self._last_t - max(self.settings.max_gap, self._lost_buffer_s)
             for pair, seen in list(self._seen.items()):
                 if seen < gone_before:
                     del self._seen[pair]
