@@ -20,6 +20,7 @@ from test_api_projects import (  # noqa: F401
 
 from vibe.api import projects, targets
 from vibe.contract import Keyframe
+from vibe.modules.vision.follow import FollowSettings
 from vibe.storage import Storage
 
 W, H, FPS, SECONDS = 160, 96, 20, 3
@@ -243,6 +244,26 @@ def test_a_target_that_leaves_is_masked_on_and_sent_to_review(
     assert "review queue" in reply["reply"]
     [span] = get(client, project_id, "state")["masks"][reply["track_id"]]
     assert span["end"] is None  # fail closed: still masked after it was lost
+    kinds = {i["kind"] for i in get(client, project_id, "review")["items"]}
+    assert "lost" in kinds
+
+
+def test_a_long_follow_stops_at_the_limit_says_so_and_stays_masked(
+    client: TestClient, storage: Storage, target_clip: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # #50 review: the project is busy while a box is followed, so the follow is capped.
+    monkeypatch.setattr(targets, "_FOLLOW", FollowSettings(max_seconds=0.5))
+    project_id = upload(client, target_clip)["project_id"]
+
+    reply = target(client, project_id, t=1.5, box=at(30)).json()
+
+    assert reply["lost_before"] == pytest.approx(1.0)
+    assert reply["lost_after"] == pytest.approx(2.0)
+    assert "I stopped following it before 0:01 and after 0:02, so the mask stays" in reply["reply"]
+    assert "I follow a box at most 0:00.5 each way." in reply["reply"]
+    [span] = get(client, project_id, "state")["masks"][reply["track_id"]]
+    assert span["end"] is None  # masked over the whole clip, past the limit too
+    # Held for more than HOLD_SECONDS past the limit: the review queue lists it, like a loss.
     kinds = {i["kind"] for i in get(client, project_id, "review")["items"]}
     assert "lost" in kinds
 

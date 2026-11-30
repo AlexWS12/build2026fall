@@ -994,12 +994,12 @@ export interface components {
             followed?: components["schemas"]["TimeRange"] | null;
             /**
              * Lost Before
-             * @description Followed box: lost going back, at this time; null = never.
+             * @description Followed box: following back stopped here (lost, or the follow limit); null = it reached the clip's start.
              */
             lost_before?: number | null;
             /**
              * Lost After
-             * @description Followed box: lost going forward, at this time; null = never.
+             * @description Followed box: following forward stopped here (lost, or the follow limit); null = it reached the clip's end.
              */
             lost_after?: number | null;
             /**

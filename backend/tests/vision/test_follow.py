@@ -284,6 +284,7 @@ def test_follow_box_covers_the_clip_both_ways_from_the_drawn_frame(tmp_path: Pat
     assert isinstance(track, Track)
     assert (track.track_id, track.label, track.source) == ("usr_test", "person", "user")
     assert followed.lost_before is None and followed.lost_after is None
+    assert not followed.capped_before and not followed.capped_after  # 3 s is under the limit
     drawn = [k for k in track.keyframes if k.state == "user"]
     assert len(drawn) == 1 and drawn[0].t == pytest.approx(drawn_at) and drawn[0].conf == 1.0
     # 10 frames a second are looked at (every 2nd frame at 20 fps), both ways to the clip's ends.
@@ -315,3 +316,20 @@ def test_follow_box_says_where_it_lost_the_target(tmp_path: Path) -> None:
     assert followed.lost_after == pytest.approx(38 / FPS, abs=0.11)
     assert followed.track.keyframes[0].t == followed.lost_before
     assert followed.track.keyframes[-1].t == followed.lost_after
+
+
+def test_follow_box_stops_at_max_seconds_each_way_and_says_so(tmp_path: Path) -> None:
+    # #50 review: following holds the project, so it goes at most max_seconds each way.
+    clip = _write(tmp_path / "pan.mp4", _clip_frames(60, lambda i: (10 + 2 * i, 30)))
+    drawn_at = 30 / FPS  # 1.5 s, with the target in sight for the whole 3 s clip
+
+    followed = follow_box(
+        clip, drawn_at, _cbox(70, 30), track_id="usr_cap", settings=FollowSettings(max_seconds=0.5)
+    )
+
+    times = [k.t for k in followed.track.keyframes]
+    assert times[0] == pytest.approx(1.0) and times[-1] == pytest.approx(2.0)
+    assert (followed.capped_before, followed.capped_after) == (True, True)
+    # Reported like a loss, so the renderer holds the box and the review queue lists the rest.
+    assert (followed.lost_before, followed.lost_after) == (times[0], times[-1])
+    assert all(k.state in ("tracked", "user") for k in followed.track.keyframes)

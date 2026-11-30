@@ -2114,7 +2114,7 @@
               }
             ],
             "title": "Lost Before",
-            "description": "Followed box: lost going back, at this time; null = never."
+            "description": "Followed box: following back stopped here (lost, or the follow limit); null = it reached the clip's start."
           },
           "lost_after": {
             "anyOf": [
@@ -2126,7 +2126,7 @@
               }
             ],
             "title": "Lost After",
-            "description": "Followed box: lost going forward, at this time; null = never."
+            "description": "Followed box: following forward stopped here (lost, or the follow limit); null = it reached the clip's end."
           },
           "reply": {
             "type": "string",

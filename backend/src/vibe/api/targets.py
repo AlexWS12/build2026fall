@@ -9,7 +9,8 @@ Three ways a request ends up masking a track, said in the reply's ``how``:
 - ``matched``: a drawn ``box`` that an already followed target fills (IoU ``MATCH_IOU`` or
   more). That track is masked, so drawing over a detected person doesn't add a copy of it.
 - ``followed``: anything else drawn. The box is followed through the clip on CPU
-  (``vibe.modules.vision.follow``) and saved as a hand-drawn track in ``tracks.user.json``.
+  (``vibe.modules.vision.follow``), at most ``FollowSettings.max_seconds`` each way because the
+  project is busy meanwhile, and saved as a hand-drawn track in ``tracks.user.json``.
 
 The mask is a hand edit like the review queue's: one ``mask_targets`` (``add_mask`` with
 literal track ids, in ``HAND_TOOLS``) through the toolbox with source ``user`` and its own
@@ -42,7 +43,7 @@ from vibe.api.projects import (
 from vibe.contract import Track, new_id
 from vibe.contract.common import EffectType, Model, TimeRange
 from vibe.modules.vision.detection import iou
-from vibe.modules.vision.follow import follow_box
+from vibe.modules.vision.follow import FollowSettings, follow_box
 from vibe.render.geometry import TrackPath
 from vibe.storage import Project, Storage
 from vibe.toolbox import UI_TOOLS
@@ -61,6 +62,9 @@ MIN_BOX = 0.005
 Box = tuple[float, float, float, float]
 
 _EFFECT_WORDS = {"blur": "Blurred", "pixelate": "Pixelated", "box": "Covered"}
+
+_FOLLOW = FollowSettings()
+"""How a drawn box is followed. ``max_seconds`` limits how long the project stays busy."""
 
 
 class TargetRequest(Model):
@@ -121,10 +125,14 @@ class TargetReply(Model):
         default=None, description="For a followed box: from its first keyframe to its last."
     )
     lost_before: float | None = Field(
-        default=None, description="Followed box: lost going back, at this time; null = never."
+        default=None,
+        description="Followed box: following back stopped here (lost, or the follow limit); "
+        "null = it reached the clip's start.",
     )
     lost_after: float | None = Field(
-        default=None, description="Followed box: lost going forward, at this time; null = never."
+        default=None,
+        description="Followed box: following forward stopped here (lost, or the follow limit); "
+        "null = it reached the clip's end.",
     )
     reply: str = Field(description="What happened, in plain words.")
 
@@ -208,6 +216,7 @@ def _follow_and_mask(
             body.box,
             track_id=new_id("usr"),
             label=body.label,
+            settings=_FOLLOW,
             index=index,
         )
     except ValidationError as e:  # a ValueError too: caught first, it isn't about the video
@@ -235,6 +244,7 @@ def _follow_and_mask(
             "followed",
             body,
             lost=(followed.lost_before, followed.lost_after),
+            capped=(followed.capped_before, followed.capped_after),
         )
     except Exception:
         # The mask wasn't written: don't leave a track nothing uses behind.
@@ -253,6 +263,7 @@ def _mask(
     how: How,
     body: TargetRequest,
     lost: tuple[float | None, float | None] = (None, None),
+    capped: tuple[bool, bool] = (False, False),
 ) -> TargetReply:
     args: dict[str, object] = {"targets": [track.track_id], "effect": {"type": body.effect}}
     if how != "followed":
@@ -288,11 +299,17 @@ def _mask(
         followed=TimeRange(start=first, end=last) if how == "followed" else None,
         lost_before=lost[0],
         lost_after=lost[1],
-        reply=_say(how, track, body.effect, lost),
+        reply=_say(how, track, body.effect, lost, capped),
     )
 
 
-def _say(how: How, track: Track, effect: str, lost: tuple[float | None, float | None]) -> str:
+def _say(
+    how: How,
+    track: Track,
+    effect: str,
+    lost: tuple[float | None, float | None],
+    capped: tuple[bool, bool] = (False, False),
+) -> str:
     done = _EFFECT_WORDS.get(effect, "Masked")
     article = "with a black box " if effect == "box" else ""
     if how == "picked":
@@ -301,14 +318,17 @@ def _say(how: How, track: Track, effect: str, lost: tuple[float | None, float | 
         return f"{done} the {track.label} in your box {article}while it's on screen."
     first, last = track.keyframes[0].t, track.keyframes[-1].t
     text = f"{done} your box {article}and followed it from {clock(first)} to {clock(last)}."
-    gaps = []
-    if lost[0] is not None:
-        gaps.append(f"before {clock(lost[0])}")
-    if lost[1] is not None:
-        gaps.append(f"after {clock(lost[1])}")
-    if gaps:
-        text += (
-            f" I lost it {' and '.join(gaps)}, so the mask stays where it was last seen there. "
-            "Check those stretches in the review queue, or draw a box there too."
-        )
+    sides = (("before", lost[0], capped[0]), ("after", lost[1], capped[1]))
+    limited = [f"{side} {clock(at)}" for side, at, limit in sides if at is not None and limit]
+    gone = [f"{side} {clock(at)}" for side, at, limit in sides if at is not None and not limit]
+    stops = []
+    if limited:
+        stops.append(f"stopped following it {' and '.join(limited)}")
+    if gone:
+        stops.append(f"lost it {' and '.join(gone)}")
+    if stops:
+        text += f" I {' and '.join(stops)}, so the mask stays where it was last seen there."
+        if any(capped):
+            text += f" I follow a box at most {clock(_FOLLOW.max_seconds)} each way."
+        text += " Check those stretches in the review queue, or draw a box there too."
     return text

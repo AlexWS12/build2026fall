@@ -15,7 +15,11 @@ Privacy fails closed here too:
 - once the match has been too weak for ``lost_after`` seconds, or the box has mostly left the
   frame, the follower stops in that direction and says where (``Followed.lost_before`` /
   ``lost_after``). Past a track's ends the renderer holds the last box and marks it ``lost``,
-  so a mask over the whole clip still covers that stretch and the review queue lists it.
+  so a mask over the whole clip still covers that stretch and the review queue lists it;
+- following holds the project (no chat, undo or review meanwhile), so it goes at most
+  ``max_seconds`` each way from the drawn frame. Stopping there is reported like a loss, so the
+  rest of the clip gets the same held box and review items (``capped_before`` / ``capped_after``
+  say it was the limit).
 
 The settings are starting points, not tuned values: nothing here is measured on labelled clips.
 """
@@ -94,6 +98,12 @@ class FollowSettings(Model):
         description="The share of the box that must stay in the frame; under it, the target "
         "has left and the follower stops.",
     )
+    max_seconds: float = Field(
+        default=60.0,
+        gt=0,
+        description="The most seconds followed each way from the drawn frame. The project is "
+        "busy while a box is followed, so a long clip stops here, and the rest counts as lost.",
+    )
 
 
 @dataclass(frozen=True)
@@ -101,10 +111,15 @@ class Followed:
     track: Track
     lost_before: float | None
     """Source time of the first keyframe when following backwards stopped before the clip's
-    start (lost, or left the frame); ``None`` if it reached the first frame."""
+    start (lost, left the frame, or reached ``max_seconds``); ``None`` if it reached the first
+    frame."""
     lost_after: float | None
     """Source time of the last keyframe when following forwards stopped before the clip's end;
     ``None`` if it reached the last frame."""
+    capped_before: bool = False
+    """Following backwards stopped at ``max_seconds``, with the target still in sight."""
+    capped_after: bool = False
+    """Following forwards stopped at ``max_seconds``, with the target still in sight."""
 
 
 # --- Matching -------------------------------------------------------------------------------
@@ -379,19 +394,27 @@ def follow_box(
         i0 = index.frame_at(t)
         first = reader.read(i0)
         start = (first.time, to_grey(first.image))
+        # The project is busy while this runs: at most max_seconds each way.
+        until, since = first.time + settings.max_seconds, first.time - settings.max_seconds
+        stop = len(index) if until >= index.end else index.frame_at(until) + 1
+        earliest = 0 if since <= 0 else index.frame_at(since)
         forward, lost_fwd = follow_frames(
-            start, box, _grey_frames(reader, range(i0 + step, len(index), step)), settings
+            start, box, _grey_frames(reader, range(i0 + step, stop, step)), settings
         )
         backward, lost_back = follow_frames(
-            start, box, _grey_frames_backwards(reader, i0, step), settings
+            start, box, _grey_frames_backwards(reader, i0, step, earliest), settings
         )
+    capped_fwd = not lost_fwd and stop < len(index)
+    capped_back = not lost_back and earliest > 0
     drawn = Keyframe(t=first.time, box=box, conf=1.0, state="user")
     keyframes = [*reversed(backward), drawn, *forward]
     track = Track(track_id=track_id, label=label, source="user", keyframes=keyframes)
     return Followed(
         track=track,
-        lost_before=keyframes[0].t if lost_back else None,
-        lost_after=keyframes[-1].t if lost_fwd else None,
+        lost_before=keyframes[0].t if lost_back or capped_back else None,
+        lost_after=keyframes[-1].t if lost_fwd or capped_fwd else None,
+        capped_before=capped_back,
+        capped_after=capped_fwd,
     )
 
 
@@ -407,10 +430,11 @@ reverse would seek back to a keyframe for every frame; a chunk decodes straight 
 
 
 def _grey_frames_backwards(
-    reader: VideoReader, i0: int, step: int
+    reader: VideoReader, i0: int, step: int, earliest: int = 0
 ) -> Iterator[tuple[float, np.ndarray]]:
-    """Every ``step``-th frame before ``i0``, latest first, decoded a chunk at a time."""
-    indices = list(range(i0 - step, -1, -step))
+    """Every ``step``-th frame before ``i0`` and from ``earliest`` on, latest first, decoded a
+    chunk at a time."""
+    indices = list(range(i0 - step, earliest - 1, -step))
     for at in range(0, len(indices), _BACK_CHUNK):
         chunk = indices[at : at + _BACK_CHUNK]
         frames = list(_grey_frames(reader, reversed(chunk)))  # in time order: no seek per frame
