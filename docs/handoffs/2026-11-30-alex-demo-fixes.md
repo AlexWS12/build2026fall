@@ -20,6 +20,7 @@ Fixes bugs 1, 2 and 5 of [2026-11-30-alex-demo-dry-run.md](2026-11-30-alex-demo-
 - **Bug 7 (alex/demo-polish):** undo/redo notes for hand edits say "Undid: a mask" (and so on for every op kind) instead of "add_mask". The history menu's "Hand edit: add mask" labels are unchanged.
 - **Bug 9:** a failure note gets a full stop before "Nothing was changed." when the server's message has none (`ChatPanel.tsx`).
 - **Bug 8 (alex/export-issue-names):** the export's "spots to check" name the track as the timeline does ("face 3: lost, …") instead of its id; the frontend rewrites the id prefix, so the API's `issues` strings are unchanged.
+- **Bug 11 (alex/except-wording):** "everyone except …" replies say who was left visible ("Blurred 1 person, leaving the person in red visible (the whole video)."), and with no people in the video the failure says "I found no people", not "no targets" (`agent/describe.py` now reads the label from `find_by_description` as well as `find_objects`).
 - **Bug 10:** while an F-44 preview waits, the Target bar says "Apply or discard the preview first." instead of "Working on it…" (`TargetLayer.tsx`, new `previewWaiting` prop on the Player).
 
 ## How to check it
