@@ -65,6 +65,12 @@ class Tracker(Protocol):
 
     def tracks(self) -> list[Track]: ...
 
+    def forget(self, before: float) -> None:
+        """Drop keyframes older than ``before`` seconds (live mode, F-53), so a long stream
+        doesn't keep every keyframe it ever saw. Linking carries on from the live state, so
+        tracks keep their ids and can continue after a forget. Optional for the batch path."""
+        ...
+
 
 class _TrackBuilder:
     """Collects keyframes per track and numbers tracks ``trk_1``, ``trk_2``... by first sighting,
@@ -85,6 +91,18 @@ class _TrackBuilder:
             Keyframe(t=t, box=d.box, conf=round(d.conf, 4), state=self._settings.state(d.conf))
         )
 
+    def forget(self, before: float) -> None:
+        """Drop keyframes with ``t < before`` from every track (live mode, F-53). Ids are never
+        reused: ``_labels`` keeps every track, so ``new`` keeps counting past forgotten ones.
+        A track left with no keyframes is left out of ``tracks()`` (a ``Track`` needs at least
+        one keyframe) until its next keyframe comes in under the same id."""
+        for key in list(self._keyframes):
+            kept = [k for k in self._keyframes[key] if k.t >= before]
+            if kept:
+                self._keyframes[key] = kept
+            else:
+                del self._keyframes[key]
+
     def tracks(self) -> list[Track]:
         return [
             Track(
@@ -94,6 +112,7 @@ class _TrackBuilder:
                 keyframes=self._keyframes[key],
             )
             for key, label in self._labels.items()
+            if self._keyframes.get(key)
         ]
 
 
@@ -204,6 +223,11 @@ class IouTracker:
 
     def tracks(self) -> list[Track]:
         return self._builder.tracks()
+
+    def forget(self, before: float) -> None:
+        """Live mode (F-53): drop keyframes older than ``before``. Linking uses the live state
+        (last box, velocity), not these keyframes, so tracks keep going after a forget."""
+        self._builder.forget(before)
 
 
 class ByteTracker:
@@ -316,6 +340,11 @@ class ByteTracker:
 
     def tracks(self) -> list[Track]:
         return self._builder.tracks()
+
+    def forget(self, before: float) -> None:
+        """Live mode (F-53): drop keyframes older than ``before``. The ids in ``_keys`` and the
+        live stand-ins are kept, so a track that continues keeps its id."""
+        self._builder.forget(before)
 
 
 TRACKERS: dict[str, type[IouTracker] | type[ByteTracker]] = {
