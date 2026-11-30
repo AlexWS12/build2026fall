@@ -1,0 +1,241 @@
+"""The live pipeline core (F-53): analyse each frame as it arrives, hold it, then draw its masks.
+
+Every frame goes through three steps:
+
+1. Analyse. ``LiveAnalyzer.observe`` runs the detectors and the tracker on the frame. If that
+   raises, the failure is logged, counted, and its stream time is remembered. The frame still
+   goes on to the next step.
+2. Hold. The frame waits in a ``DelayBuffer`` for ``delay`` seconds of stream time (D2). Tracks
+   therefore look ahead: by the time a frame leaves, detections up to about ``t + delay`` have
+   been seen, so someone who comes into view between two detection frames is already masked on
+   the first frame they appear in.
+3. Draw. When the frame leaves, the masker gets a copy of it, its stream time and the tracks as
+   they stand, and returns the masked image.
+
+Fail closed: a raw frame never leaves this pipeline. A frame is masked whole (all black, with a
+plain-English ``reason``) when, checked in this order at the moment it leaves:
+
+- ``"no detection yet"``: the analyser has not finished a detection at all;
+- ``"detection stalled"``: the newest detection is more than ``hold`` seconds behind the frame,
+  so nothing covers it;
+- ``"analysis failed"``: an analysis failure happened within ``hold`` seconds of the frame;
+- ``"released early"``: the buffer had to release the frame before it had its full ``delay`` of
+  lookahead (the ``max_frames`` memory guard). Frames flushed by ``finish`` are not early: no more
+  frames are coming, so their lookahead is complete;
+- ``"render failed"``: the masker raised, or returned something that is not a uint8 array of the
+  input's shape.
+
+The recommended ``delay`` is at least ``every / fps + detector time + hold`` seconds. That is
+not measured yet; the CLI defaults to 1.0 s.
+
+The pipeline is single-threaded and has no clock of its own: times are stream times
+(``LiveFrame.t``). A realtime driver in a later commit calls ``push`` from one thread.
+"""
+
+import logging
+import math
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
+
+import numpy as np
+
+from vibe.contract import Track
+from vibe.live.analyze import LiveAnalyzer
+from vibe.live.buffer import DelayBuffer
+from vibe.live.errors import LiveError
+from vibe.live.source import LiveFrame
+
+logger = logging.getLogger(__name__)
+
+Masker = Callable[[np.ndarray, float, list[Track]], np.ndarray]
+"""Draws the masks for stream time t given the current tracks; returns a new image.
+
+The standing-rule renderer (F-51's FrameRenderer) plugs in here once it is on main; tests use a
+fake."""
+
+REASON_NO_DETECTION = "no detection yet"
+REASON_STALLED = "detection stalled"
+REASON_ANALYSIS_FAILED = "analysis failed"
+REASON_RELEASED_EARLY = "released early"
+REASON_RENDER_FAILED = "render failed"
+
+# Float noise allowance when comparing stream times.
+_EPSILON = 1e-9
+
+
+@dataclass(frozen=True)
+class OutputFrame:
+    """A frame that has left the pipeline. Whole-frame masks are all black and give a ``reason``."""
+
+    index: int
+    t: float
+    image: np.ndarray
+    masked_whole: bool
+    reason: str | None
+
+
+@dataclass
+class PipelineStats:
+    """Counts for a run. ``masked_whole`` counts whole-frame masks by reason."""
+
+    frames_in: int = 0
+    frames_out: int = 0
+    analysis_errors: int = 0
+    masked_whole: dict[str, int] = field(default_factory=dict)
+
+    @property
+    def masked_whole_total(self) -> int:
+        """How many frames were masked whole, for any reason."""
+        return sum(self.masked_whole.values())
+
+
+class LivePipeline:
+    """Analyses, holds and draws live frames, failing closed (F-53, D2).
+
+    ``push`` takes the next frame and returns the frames that left the pipeline because of it, in
+    order; ``finish`` ends the stream and returns the rest. Together they return exactly as many
+    frames as were pushed, with the same indices and times. ``push`` raises ``LiveError`` after
+    ``finish``.
+
+    ``delay`` is the lookahead in seconds of stream time; ``hold`` is how long a detection or an
+    analysis failure still covers a frame, in seconds. ``max_frames`` caps how many frames the
+    buffer holds (see ``DelayBuffer``). ``set_masker`` swaps what is drawn for frames that leave
+    after the call.
+    """
+
+    def __init__(
+        self,
+        masker: Masker,
+        analyzer: LiveAnalyzer,
+        *,
+        delay: float = 1.0,
+        hold: float = 0.5,
+        max_frames: int | None = None,
+    ) -> None:
+        if not hold > 0:
+            raise ValueError(f"hold must be greater than 0 seconds, got {hold}")
+        self._buffer = DelayBuffer(delay, max_frames)  # validates delay and max_frames
+        self._delay = delay
+        self._hold = hold
+        self._masker = masker
+        self._analyzer = analyzer
+        self._failures: list[float] = []  # stream times of frames whose analysis raised
+        self._stats = PipelineStats()
+        self._finished = False
+
+    @property
+    def stats(self) -> PipelineStats:
+        """A snapshot of the counts so far."""
+        return replace(self._stats, masked_whole=dict(self._stats.masked_whole))
+
+    def set_masker(self, masker: Masker) -> None:
+        """Use ``masker`` for frames that leave from now on."""
+        self._masker = masker
+
+    def push(self, frame: LiveFrame) -> list[OutputFrame]:
+        """Take the next frame and return the frames that have now left, oldest first."""
+        if self._finished:
+            raise LiveError("push() was called after finish(); a finished pipeline takes no frames")
+        if not math.isfinite(frame.t):
+            raise LiveError(f"frame {frame.index} has a stream time of {frame.t}, not a number")
+        newest = self._buffer.newest_t
+        if newest is not None and not frame.t > newest:
+            raise LiveError(
+                f"frame {frame.index} has t={frame.t}, which is not after the newest frame's "
+                f"t={newest}; frames must arrive in increasing stream time"
+            )
+        self._stats.frames_in += 1
+        self._analyse(frame)
+
+        out: list[OutputFrame] = []
+        for released in self._buffer.push(frame):
+            early = frame.t - released.t < self._delay - _EPSILON
+            out.append(self._render(released, early=early))
+        return out
+
+    def finish(self) -> list[OutputFrame]:
+        """End of stream: return every frame still held. No more frames are coming, so these
+        have their full lookahead and are drawn normally."""
+        self._finished = True
+        return [self._render(frame, early=False) for frame in self._buffer.drain()]
+
+    def _analyse(self, frame: LiveFrame) -> None:
+        try:
+            self._analyzer.observe(frame)
+        except Exception as exc:
+            self._stats.analysis_errors += 1
+            self._failures.append(frame.t)
+            logger.warning(
+                "live analysis failed on frame %d (t=%.3f s); frames near it will be masked "
+                "whole: %s",
+                frame.index,
+                frame.t,
+                exc,
+                exc_info=True,
+            )
+
+    def _render(self, frame: LiveFrame, *, early: bool) -> OutputFrame:
+        self._forget_old_failures(frame.t)
+        reason = self._whole_frame_reason(frame, early)
+        if reason is None:
+            drawn = self._draw(frame)
+            if drawn is not None:
+                self._stats.frames_out += 1
+                return OutputFrame(frame.index, frame.t, drawn, masked_whole=False, reason=None)
+            reason = REASON_RENDER_FAILED
+        self._stats.masked_whole[reason] = self._stats.masked_whole.get(reason, 0) + 1
+        self._stats.frames_out += 1
+        return OutputFrame(
+            frame.index,
+            frame.t,
+            np.zeros_like(frame.image),
+            masked_whole=True,
+            reason=reason,
+        )
+
+    def _whole_frame_reason(self, frame: LiveFrame, early: bool) -> str | None:
+        """Why this frame must be masked whole, or None when the masker may draw it."""
+        last = self._analyzer.last_detection_t
+        if last is None:
+            return REASON_NO_DETECTION
+        if frame.t - last > self._hold + _EPSILON:
+            return REASON_STALLED
+        if any(abs(failed - frame.t) <= self._hold + _EPSILON for failed in self._failures):
+            return REASON_ANALYSIS_FAILED
+        if early:
+            return REASON_RELEASED_EARLY
+        return None
+
+    def _forget_old_failures(self, t: float) -> None:
+        # Frames leave in time order, so no later frame is within hold of a failure older than
+        # this frame's t - hold. Forget those.
+        cutoff = t - self._hold - _EPSILON
+        self._failures = [failed for failed in self._failures if failed >= cutoff]
+
+    def _draw(self, frame: LiveFrame) -> np.ndarray | None:
+        """The masker's image for this frame, or None if it raised or returned a bad image."""
+        try:
+            image = self._masker(frame.image.copy(), frame.t, self._analyzer.tracks())
+        except Exception as exc:
+            logger.warning(
+                "live render failed on frame %d (t=%.3f s); the frame is masked whole: %s",
+                frame.index,
+                frame.t,
+                exc,
+                exc_info=True,
+            )
+            return None
+        if (
+            not isinstance(image, np.ndarray)
+            or image.dtype != np.uint8
+            or image.shape != frame.image.shape
+        ):
+            logger.warning(
+                "live masker returned something other than a uint8 image of shape %s for frame "
+                "%d (t=%.3f s); the frame is masked whole",
+                frame.image.shape,
+                frame.index,
+                frame.t,
+            )
+            return None
+        return image
