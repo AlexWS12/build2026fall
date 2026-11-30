@@ -136,3 +136,29 @@ def test_a_reply_only_covers_the_edit_steps_that_ran() -> None:
 
     assert [s.tool for s in done.steps] == ["find_objects", "resolve_time", "add_mask"]
     assert describe(plan, done).count(".") == 1  # one sentence: the query steps aren't edits
+
+
+class _Describer:
+    """Says yes for the tracks in ``matching``: the F-13 judge without a model."""
+
+    def __init__(self, matching: set[str]) -> None:
+        self.matching = matching
+
+    def ask(self, tracks, description, scene=None):
+        return {t.track_id: "yes" if t.track_id in self.matching else "no" for t in tracks}
+
+
+def test_everyone_except_says_who_was_left_visible() -> None:
+    ok, reply = said("blur everyone except the person in red", describer=_Describer({"trk_1"}))
+    assert ok, reply
+    assert reply == "Blurred 1 person, leaving the person in red visible (the whole video)."
+
+
+def test_everyone_except_with_no_people_says_people() -> None:
+    ok, reply = said(
+        "blur everyone except the person in red",
+        tracks=[track("trk_3", "face")],
+        describer=_Describer(set()),
+    )
+    assert not ok
+    assert reply.startswith("I found no people in this video")
