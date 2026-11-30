@@ -143,6 +143,7 @@ function App({ api = defaultClient }: { api?: ApiClient }) {
             exporting={project.activity.kind === 'exporting'}
             exported={project.export}
             history={project.history}
+            tracks={project.tracks}
             onUndo={commands.undo}
             onRedo={commands.redo}
             onExport={commands.exportVideo}
