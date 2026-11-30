@@ -130,6 +130,30 @@ _TOOLS = (
         ref_args={"time_range": "time_range"},
     ),
     ToolSpec(
+        name="add_rule",
+        kind="edit",
+        description=(
+            "A standing rule (F-51): mask every track with a detector label on every frame, "
+            "from now on ('always blur every face'). Nobody is excepted yet (that needs identity "
+            "enrollment, F-52). Refused if the video wasn't analysed or nothing with that label "
+            "was detected."
+        ),
+        args=tools.AddRuleArgs,
+        result=tools.EditResult,
+        returns="none",
+        run=tools.add_rule,
+        ref_args={"time_range": "time_range"},
+    ),
+    ToolSpec(
+        name="remove_rule",
+        kind="edit",
+        description="Remove every standing rule for a detector label ('stop blurring faces').",
+        args=tools.RemoveRuleArgs,
+        result=tools.RemoveRuleResult,
+        returns="none",
+        run=tools.remove_rule,
+    ),
+    ToolSpec(
         name="undo",
         kind="edit",
         description="Undo the latest request still in effect: every op it wrote, together.",
