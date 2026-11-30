@@ -228,10 +228,14 @@ def test_writing_keeps_the_timeline_permissions(
     capsys: pytest.CaptureFixture[str], timeline: Path
 ) -> None:
     timeline.chmod(0o644)
+    # Compare with what the OS kept: Windows has only a read-only flag, so 0o644 reads back 0o666.
+    before = stat.S_IMODE(timeline.stat().st_mode)
 
     run(capsys, "mute", "--log", str(timeline))
 
-    assert stat.S_IMODE(timeline.stat().st_mode) == 0o644
+    assert stat.S_IMODE(timeline.stat().st_mode) == before
+    if sys.platform != "win32":
+        assert before == 0o644
 
 
 @pytest.mark.skipif(
