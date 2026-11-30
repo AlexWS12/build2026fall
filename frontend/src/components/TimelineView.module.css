@@ -43,6 +43,14 @@
   overscroll-behavior: contain;
 }
 
+/* On a short window (a 768 px projector) fewer lanes show before scrolling, so the video
+   above keeps a usable size. */
+@media (max-height: 820px) {
+  .scroll {
+    max-height: min(110px, 16vh);
+  }
+}
+
 .body {
   position: relative;
 }
