@@ -284,6 +284,23 @@ describe('requests', () => {
     const { chat } = project(undone)
     expect(chat[chat.length - 1]).toMatchObject({ kind: 'note', text: 'Undid: a review confirmation' })
   })
+
+  test('undo of a bare hand-drawn mask names it in words, not the op kind', () => {
+    const bare = (status: 'applied' | 'undone'): HistoryReply => ({
+      requests: [{ request_id: 'r_2', source: 'user', status, kinds: ['add_mask'], text: null, reply: null }],
+      can_undo: status === 'applied',
+      can_redo: status === 'undone',
+    })
+    const undone = play(
+      [
+        { type: 'undo_started' },
+        { type: 'history_settled', sync: { timeline: emptyTimeline, history: bare('undone'), ...noReview } },
+      ],
+      opened({ history: bare('applied') }),
+    )
+    const { chat } = project(undone)
+    expect(chat[chat.length - 1]).toMatchObject({ kind: 'note', text: 'Undid: a mask' })
+  })
 })
 
 describe('exports', () => {

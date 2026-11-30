@@ -32,6 +32,7 @@ export function Player({
   onRemoveMasks,
   onTarget,
   editable = false,
+  previewWaiting = false,
   captionsSrc,
   captionsLang,
 }: {
@@ -52,6 +53,8 @@ export function Player({
   onTarget?: (target: TargetRequest) => void
   /** Whether a hand edit can start now (nothing else in flight). */
   editable?: boolean
+  /** An F-44 preview is waiting for Apply or Discard (hand edits wait for it). */
+  previewWaiting?: boolean
   /** Subtitles (F-61) as WebVTT timed to the source video; the player skips cuts itself. */
   captionsSrc?: string | null
   /** Language of the subtitles, e.g. 'en'. */
@@ -364,6 +367,7 @@ export function Player({
             <TargetBar
               effect={effect}
               busy={!editable}
+              waiting={previewWaiting}
               onEffect={setEffect}
               onDone={() => setTargeting(false)}
             />

@@ -118,12 +118,15 @@ const EFFECTS: { type: EffectType; label: string }[] = [
 export function TargetBar({
   effect,
   busy,
+  waiting = false,
   onEffect,
   onDone,
 }: {
   effect: EffectType
   /** The server is following a box or doing something else. */
   busy: boolean
+  /** An F-44 preview is waiting for Apply or Discard, so targeting has to wait too. */
+  waiting?: boolean
   onEffect: (effect: EffectType) => void
   onDone: () => void
 }) {
@@ -142,8 +145,10 @@ export function TargetBar({
         ))}
       </div>
       <span className={styles.hint} aria-live="polite">
-        {busy
-          ? 'Working on it…'
+        {waiting
+          ? 'Apply or discard the preview first.'
+          : busy
+            ? 'Working on it…'
           : 'Click an outlined target, or drag a box around anything else. It follows the box through the clip.'}
       </span>
       <button type="button" className={styles.done} onClick={onDone}>

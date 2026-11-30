@@ -221,3 +221,9 @@ describe('Player target mode', () => {
     expect(screen.getByText('Working on it…')).toBeInTheDocument()
   })
 })
+
+test('the Target bar says it waits for the preview, not that it is working', () => {
+  render(<TargetBar effect="blur" busy waiting onEffect={() => {}} onDone={() => {}} />)
+  expect(screen.getByText('Apply or discard the preview first.')).toBeInTheDocument()
+  expect(screen.queryByText('Working on it…')).toBeNull()
+})

@@ -17,6 +17,10 @@ Fixes bugs 1, 2 and 5 of [2026-11-30-alex-demo-dry-run.md](2026-11-30-alex-demo-
 - **Bug 2: an undecodable clip showed a grey box.** `Player.tsx`: the `<video>`'s `error` event now shows a message under the player saying the browser can't play this format, with the ffmpeg command to re-encode it as H.264 MP4. Nothing else changes: the upload and the backend are untouched.
 - **Bug 5: backend down.** `api/client.ts`: a refused connection, or a 502/503/504 from the dev proxy with no JSON detail, now reads "the editor's server isn't answering" instead of "POST /api/… failed: 502". The server's own `detail` still wins when there is one. `StatusBadge.tsx` re-checks `/api/health` every 10 s, so the badge turns to "unreachable" if the backend stops mid-session (and back to ok when it returns).
 
+- **Bug 7 (alex/demo-polish):** undo/redo notes for hand edits say "Undid: a mask" (and so on for every op kind) instead of "add_mask". The history menu's "Hand edit: add mask" labels are unchanged.
+- **Bug 9:** a failure note gets a full stop before "Nothing was changed." when the server's message has none (`ChatPanel.tsx`).
+- **Bug 10:** while an F-44 preview waits, the Target bar says "Apply or discard the preview first." instead of "Working on it…" (`TargetLayer.tsx`, new `previewWaiting` prop on the Player).
+
 ## How to check it
 ```bash
 cd frontend
@@ -30,5 +34,5 @@ Checked on 2026-11-30 on Windows 11, mock API, in the app's browser pane emulate
 - Re-check health every 10 s: cheap (one GET), and enough for a badge.
 
 ## Next steps
-- Bugs 3 (time bases after a cut), 4 (phrasings the template parser misreads: `backend/src/vibe/agent/templates.py`) and 6–11 from the dry run are still open; 4 belongs with the planner (F-05) owner.
+- Bugs 3 (time bases after a cut), 4 (phrasings the template parser misreads: `backend/src/vibe/agent/templates.py`), 6 (a reload loses the export link and hand-edit notes), 8 (raw track id in the export's spots to check) and 11 ("everyone except" wording) from the dry run are still open; 4 belongs with the planner (F-05) owner.
 - The windows-fixes handoff's `branch:` field says `claude/windows-and-doctor-fixes-ca0535`; it was pushed and merged as `alex/windows-fixes` (#53).
