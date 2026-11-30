@@ -95,6 +95,7 @@ from vibe.render import (
 from vibe.storage import ChatRecord, PendingPreview, Project, ProjectInfo, Storage, StorageError
 from vibe.toolbox import UI_TOOLS
 from vibe.video import FrameIndex, NoAudioStream, VideoError, VideoInfo, probe
+from vibe.video.photo import ImageError, identify, photo_to_video
 
 logger = logging.getLogger(__name__)
 
@@ -348,6 +349,16 @@ def create_project(file: UploadFile, storage: StorageDep) -> ProjectInfo:
         except OSError as e:
             logger.exception("saving an upload failed")
             raise HTTPException(status_code=500, detail="couldn't save the upload") from e
+        # A photo (JPEG, PNG, WebP) becomes a one-frame video first (F-60); other pictures
+        # (HEIC, RAW, GIF...) get 400 saying why.
+        if identify(path) is not None:
+            photo = path.with_name("photo.mp4")
+            try:
+                photo_to_video(path, photo)
+            except ImageError as e:
+                logger.info("upload %r isn't a usable photo: %s", file.filename, e)
+                raise HTTPException(status_code=400, detail=str(e)) from e
+            path = photo
         try:
             probe(path)
         except VideoError as e:
