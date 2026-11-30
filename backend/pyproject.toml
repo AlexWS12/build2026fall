@@ -21,6 +21,9 @@ cpu = ["torch>=2.7", "torchvision>=0.22"]
 cu128 = ["torch>=2.7", "torchvision>=0.22"]
 # F-10b: what the app's Analyse button needs for YuNet faces on any machine (no GPU, no PyTorch).
 vision = ["opencv-python-headless>=4.9"]
+# F-32: diarization on any machine (CPU, no PyTorch): sherpa-onnx runs pyannote segmentation-3.0
+# and a WeSpeaker embedding as ONNX. `uv sync --extra diarize`. Proposed D-028.
+diarize = ["sherpa-onnx>=2.0.3"]
 
 [dependency-groups]
 dev = [
