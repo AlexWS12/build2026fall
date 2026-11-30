@@ -21,6 +21,7 @@ from vibe.modules.diarize import (
     _engine,
     cached_diarization,
     diarize_video,
+    main,
     turns_from_segments,
 )
 from vibe.modules.download import manifest, model_path
@@ -261,6 +262,73 @@ def test_remote_diarizes_on_the_model_server_and_caches_here(
     assert made.speakers == ["S1", "S2"] and sherpa.calls == 1
     assert diarize_video(storage, video, backend="stub") == made
     assert run_analysis(storage, video, DiarizationAnalysis(), "stub").source == "cache"
+
+
+# --- command line ----------------------------------------------------------------------------
+
+
+@pytest.fixture
+def cli_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sherpa: type[FakeDiarizer]) -> Path:
+    monkeypatch.setenv("VIBE_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("VIBE_BACKEND", "local")
+    wav = tmp_path / "talk.wav"
+    write_wav(wav, np.zeros(RATE, np.float32), RATE)
+    return wav
+
+
+def test_cli_prints_the_cache_path_turns_and_talk_time(
+    cli_env: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main([str(cli_env)]) == 0
+    out = capsys.readouterr().out.splitlines()
+
+    assert out[0].endswith(f"{KIND}/{DiarizationAnalysis().key}.json")
+    assert out[1:4] == [
+        "    0.50     2.00  S1",
+        "    1.80     3.00  S2",
+        "    3.00     4.00  S1",
+    ]
+    assert out[4:] == ["S1: 2.5 s", "S2: 1.2 s", "talking over each other: 0.2 s"]
+
+
+def test_cli_passes_speakers_and_threshold(
+    cli_env: Path, sherpa: type[FakeDiarizer], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main([str(cli_env), "--speakers", "2", "--threshold", "0.8"]) == 0
+    clustering = sherpa.configs[0].clustering
+    assert (clustering.num_clusters, clustering.threshold) == (2, 0.8)
+    assert DiarizationAnalysis(threshold=0.8, num_speakers=2).key in capsys.readouterr().out
+
+
+def test_cli_says_when_a_cached_result_was_made_with_other_settings(
+    cli_env: Path, sherpa: type[FakeDiarizer], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main([str(cli_env)]) == 0
+    capsys.readouterr()
+
+    assert main([str(cli_env), "--threshold", "0.9"]) == 0
+    captured = capsys.readouterr()
+    assert "already diarized" in captured.err and "Delete" in captured.err
+    assert DiarizationAnalysis().key in captured.out  # the result shown is the cached one
+    assert sherpa.calls == 1
+
+
+def test_cli_says_when_nobody_speaks(
+    cli_env: Path, sherpa: type[FakeDiarizer], capsys: pytest.CaptureFixture[str]
+) -> None:
+    sherpa.segments = []
+    assert main([str(cli_env)]) == 0
+    assert "nobody speaks" in capsys.readouterr().out
+
+
+def test_cli_errors_exit_1_with_a_message(
+    cli_env: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main([str(tmp_path / "missing.mp4")]) == 1
+    assert capsys.readouterr().err.startswith("error:")
+
+    assert main([str(cli_env), "--threshold", "0"]) == 1
+    assert "threshold" in capsys.readouterr().err
 
 
 # --- the real thing, when it's installed ---------------------------------------------------

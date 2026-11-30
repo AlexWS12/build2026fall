@@ -21,6 +21,9 @@ Backends (``VIBE_BACKEND``), after a cache hit on any of them:
   ``docs/research/f32-diarization-model.md``.
 - ``remote``: the same analysis on the model server, cached here.
 
+By hand: ``uv run python -m vibe.modules.diarize clip.mp4 [--speakers N] [--threshold T]``
+prints the cached result's path, every turn and each speaker's talk time.
+
 **Voiceprints never reach Python.** sherpa-onnx computes and clusters the embeddings inside its
 own library and returns only ``(start, end, cluster)`` segments, so there is nothing biometric
 to keep or leak: the analysis isn't biometric, and its cache kind isn't either.
@@ -448,3 +451,65 @@ def diarize_video(
         raise DiarizeError(str(e)) from e
     result = run_analysis(storage, video, analysis, backend)
     return _parse(result.data, str(result.path))
+
+
+# --- command line -------------------------------------------------------------------------
+
+
+def main(argv: list[str] | None = None) -> int:
+    import argparse
+    import sys
+
+    from vibe.storage import StorageError
+    from vibe.video import VideoError
+
+    parser = argparse.ArgumentParser(
+        prog="python -m vibe.modules.diarize",
+        description="Find who speaks when in a video (F-32) and cache the speaker turns. The "
+        "video is stored in VIBE_DATA_DIR first, like an upload. Runs on VIBE_BACKEND (stub "
+        "only replays a cached result).",
+    )
+    parser.add_argument("video", type=Path)
+    parser.add_argument(
+        "--speakers", type=int, default=-1, help="how many speakers there are (default: find out)"
+    )
+    parser.add_argument(
+        "--threshold",
+        type=float,
+        default=DEFAULT_THRESHOLD,
+        help=f"clustering threshold when --speakers isn't given; higher means fewer speakers "
+        f"(default: {DEFAULT_THRESHOLD})",
+    )
+    args = parser.parse_args(argv)
+    storage = Storage()
+    try:
+        analysis = DiarizationAnalysis(threshold=args.threshold, num_speakers=args.speakers)
+        ref = storage.add_video(args.video)
+        found = diarize_video(storage, ref, analysis=analysis)
+        path = replay(storage, ref.sha256, KIND).path
+    except (ModuleError, StorageError, VideoError, ValueError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    print(path)
+    if found.model != analysis.key:
+        print(
+            f"note: this video was already diarized ({found.model}), so these settings weren't "
+            f"used. Delete {path.parent} to redo it.",
+            file=sys.stderr,
+        )
+    for turn in found.turns:
+        print(f"{turn.start:8.2f} {turn.end:8.2f}  {turn.speaker}")
+    if not found.turns:
+        print("nobody speaks")
+    for speaker, seconds in talk_seconds(found).items():
+        print(f"{speaker}: {seconds:.1f} s")
+    shared = sum(iv.end - iv.start for iv in overlaps(found))
+    if shared:
+        print(f"talking over each other: {shared:.1f} s")
+    return 0
+
+
+if __name__ == "__main__":
+    import sys
+
+    sys.exit(main())
