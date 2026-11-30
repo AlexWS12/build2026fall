@@ -15,10 +15,10 @@ Three ways a request ends up masking a track, said in the reply's ``how``:
 The mask is a hand edit like the review queue's: one ``mask_targets`` (``add_mask`` with
 literal track ids, in ``HAND_TOOLS``) through the toolbox with source ``user`` and its own
 request id, so undo takes it back. A track that was ``picked`` or ``matched`` is masked while
-it's on screen (``while_tracked``, as for one described target, F-13). A ``followed`` box is
-masked over the whole clip: where the follower lost it, the renderer holds its last box,
-marked lost, and the review queue lists that stretch, so a weak tracker never quietly unmasks
-something (privacy fails closed).
+it's on screen (``while_tracked``, as for one described target, F-13), unless it's a
+hand-drawn track: those, and a ``followed`` box, are masked over the whole clip. Where the
+follower lost it, the renderer holds its last box, marked lost, and the review queue lists that
+stretch, so a weak tracker never quietly unmasks something (privacy fails closed).
 
 Undo removes the mask, not the drawn track: geometry isn't in the op log (ARCHITECTURE "The
 contract"), and an unmasked track changes nothing in the render.
@@ -266,7 +266,10 @@ def _mask(
     capped: tuple[bool, bool] = (False, False),
 ) -> TargetReply:
     args: dict[str, object] = {"targets": [track.track_id], "effect": {"type": body.effect}}
-    if how != "followed":
+    # A hand-drawn track (source "user") is masked over the whole clip however it's reached:
+    # picking or matching an earlier drawn box after an undo mustn't shrink its mask to the
+    # stretches the follower saw (privacy fails closed).
+    if how != "followed" and track.source != "user":
         args["while_tracked"] = True
     call = ToolCall(step_id="s1", tool="mask_targets", args=args)
     request_id = new_id("r")
