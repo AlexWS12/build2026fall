@@ -13,7 +13,6 @@ Numbers are only as general as the machine: the report states the hardware (CLAU
 "Honesty"). Quality scores come from ``report``; this file only adds speed and track counts.
 """
 
-import resource
 import sys
 import time
 from collections import Counter
@@ -58,7 +57,12 @@ class OfflineReport(Model):
     rows: list[RunRow]
 
 
-def _peak_rss_mb() -> float:
+def _peak_rss_mb() -> float | None:
+    """Peak memory in MB, or None where ``resource`` doesn't exist (Windows: the report shows -)."""
+    try:
+        import resource  # Unix only
+    except ImportError:
+        return None
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     return round(peak / (1024 * 1024 if sys.platform == "darwin" else 1024), 1)  # bytes vs KiB
 

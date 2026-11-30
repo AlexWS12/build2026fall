@@ -24,6 +24,9 @@ def _hw(**kw) -> Hardware:
         (_hw(gpus=[Gpu("NVIDIA GeForce RTX 3050 Laptop GPU", 4.0, "8.6")]), 1),
         (_hw(gpus=[Gpu("NVIDIA GeForce RTX 5060 Ti", 8.0, "12.0")]), 1),
         (_hw(gpus=[Gpu("NVIDIA GeForce RTX 5070", 12.0, "12.0")]), 2),
+        # What nvidia-smi actually reports for a 12 GB RTX 5070 (F-50 spike): still tier 2.
+        (_hw(gpus=[Gpu("NVIDIA GeForce RTX 5070", 11.9, "12.0")]), 2),
+        (_hw(gpus=[Gpu("NVIDIA GeForce RTX 3060 Ti", 7.8, "8.6")]), 1),  # 8 GB stays tier 1
         (_hw(gpus=[Gpu("NVIDIA RTX PRO 2000 Blackwell", 16.0, "12.0")]), 2),
     ],
 )

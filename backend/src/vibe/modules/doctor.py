@@ -18,6 +18,9 @@ from dataclasses import asdict, dataclass, field
 BLACKWELL_MIN_DRIVER = 570
 """PyTorch ``cu128`` wheels need CUDA 12.8, so an NVIDIA driver of 570 or later."""
 TIER2_MIN_VRAM_GB = 12.0
+"""Nominal VRAM for tier 2. Compared with ``VRAM_TOLERANCE_GB`` of slack: see ``tier``."""
+VRAM_TOLERANCE_GB = 0.5
+"""Cards report a little under their nominal size (a 12 GB RTX 5070 shows 11.9 GB in nvidia-smi)."""
 _BLACKWELL_NAME = re.compile(r"\bRTX 50[5-9]0\b|BLACKWELL")
 
 
@@ -151,7 +154,7 @@ def probe() -> Hardware:
 def tier(hw: Hardware) -> tuple[int, str]:
     """The compute tier, with the reason. Biggest NVIDIA card wins."""
     vram = max((g.vram_gb or 0 for g in hw.gpus), default=0)
-    if vram >= TIER2_MIN_VRAM_GB:
+    if vram >= TIER2_MIN_VRAM_GB - VRAM_TOLERANCE_GB:
         return 2, f"NVIDIA GPU with {vram:g} GB: full models, benchmarks (state the hardware)"
     if vram > 0:
         return 1, f"NVIDIA GPU with {vram:g} GB: small or quantized models, one at a time"

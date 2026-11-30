@@ -3,7 +3,7 @@
   "private": true,
   "description": "Root scripts: `npm run dev` starts every part of the app; `npm test` and `npm run lint` check both sides.",
   "scripts": {
-    "postinstall": "npm --prefix frontend install",
+    "postinstall": "cd frontend && npm install",
     "dev": "concurrently --kill-others-on-fail --names backend,frontend --prefix-colors blue,magenta \"npm:dev:backend\" \"npm:dev:frontend\"",
     "dev:backend": "uv run --directory backend uvicorn vibe.api.app:app --reload --port 8000",
     "dev:frontend": "npm --prefix frontend run dev",

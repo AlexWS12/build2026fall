@@ -1,5 +1,6 @@
 """R-2: project storage. Uses a temporary data dir and small fake "video" files (bytes only)."""
 
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -326,6 +327,11 @@ def test_an_unreadable_pending_file_counts_as_nothing_waiting(
     assert "unreadable pending preview" in caplog.text
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Windows ignores a folder's mode bits, so chmod can't make it unwritable; "
+    "the failing-replace test below covers the same promise everywhere",
+)
 def test_a_pending_file_that_cant_be_written_raises_and_leaves_the_old_one(
     store: Storage, clip: Path
 ) -> None:
@@ -338,3 +344,22 @@ def test_a_pending_file_that_cant_be_written_raises_and_leaves_the_old_one(
     finally:
         project.dir.chmod(0o700)
     assert project.pending() == waiting("r_1")
+
+
+def test_a_pending_file_whose_replace_fails_raises_and_leaves_no_temp_file(
+    store: Storage, clip: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = store.create_project(clip)
+    project.set_pending(waiting("r_1"))
+    before = set(project.dir.iterdir())
+
+    def fail(*_args: object) -> None:
+        raise PermissionError("locked")
+
+    monkeypatch.setattr("vibe.storage.store.os.replace", fail)
+    with pytest.raises(OSError):
+        project.set_pending(waiting("r_2"))
+    monkeypatch.undo()
+
+    assert project.pending() == waiting("r_1")
+    assert set(project.dir.iterdir()) == before  # the temp file was cleaned up
