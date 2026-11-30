@@ -12,7 +12,13 @@ from vibe.render.audio import apply_audio_edits, check_audio, render_audio
 from vibe.render.captions import CaptionLimits, Cue, cue_at, make_cues, to_srt, to_vtt
 from vibe.render.errors import NothingToRender, RenderError, UnsupportedEdit
 from vibe.render.export import RenderResult, export
-from vibe.render.frame import FrameRenderer, RenderIssue, check_video, render_frame
+from vibe.render.frame import (
+    FrameRenderer,
+    RenderIssue,
+    check_rule_coverage,
+    check_video,
+    render_frame,
+)
 from vibe.render.mask_report import MaskAudit, audit_masks
 from vibe.render.review import ReviewItem, ReviewQueue, review_queue
 
@@ -31,6 +37,7 @@ __all__ = [
     "apply_audio_edits",
     "audit_masks",
     "check_audio",
+    "check_rule_coverage",
     "check_video",
     "cue_at",
     "export",
