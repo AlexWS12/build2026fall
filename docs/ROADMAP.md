@@ -69,7 +69,7 @@ Status: `idea` → `planned` → `in progress` → `done` (or `dropped`, with a 
 | F-50 | **Live feasibility spike**: per-frame latency of the detector + tracker + identity check on the RTX 5070, 720p/1080p | Stretch★ | F-08 | done | **Do early.** Its result decides whether live moves up. nickolas, `nickolas/f50-live-spike`: 30 fps at 720p on the RTX 5070 with detection every 2–3 frames, merged in #39. |
 | F-51 | Standing rules in the contract and renderer (also usable offline) | Stretch★ | F-02, F-04 | in review | pablo, `pablo/f51-standing-rules`, PR #67: rules render in preview and export, audited and reviewable, add/remove from chat; PR after the demo freeze unless the lead agrees. |
 | F-52 | Identity enrollment + "only I am visible" (everyone else masked, unsure = masked) | Stretch★ | F-10 | idea | Embeddings stored locally |
-| F-53 | Live pipeline: capture → per-frame analysis → render → delay buffer | Stretch★ | F-50, F-51 | idea | |
+| F-53 | Live pipeline: capture → per-frame analysis → render → delay buffer | Stretch★ | F-50, F-51 | in progress | paulallain, `paulallain/f53-live-pipeline`: local Python process (`vibe.live`), file or webcam source, delay buffer with lookahead, fail closed; faster renderer blur first. Rules plug in after F-51 (#67) |
 | F-54 | Virtual camera output for OBS / streaming apps | Stretch★ | F-53 | idea | |
 | F-55 | Set or change rules mid-stream from chat | Stretch★ | F-05, F-53 | idea | The LLM is never on the per-frame path |
 
@@ -287,7 +287,7 @@ Recorded on 2026-11-30 from merged PRs and handoffs.
 | F-15 Segmentation masks (spike) | luis | luis/f15-shapes | | draft PR #49, after the demo |
 | F-32 Diarization + mute a speaker | jonathan | | | in progress (Trello) |
 | F-21 Cut by transcript (topics) | _open_ | | | in progress (Trello) |
-| F-53 Live pipeline | paulallain | | | in progress (Trello) |
+| F-53 Live pipeline | paulallain | paulallain/f53-live-pipeline | `python -m vibe.live` masks a clip played as a camera, no GPU | in progress |
 | F-60 Photos as one-frame videos | jean | | | planned (Trello) |
 
 **Risks / dependencies:** the freeze starts 2026-12-01; anything not merged by then waits until after the demo unless it fixes a demo bug. On `local`, analysis on upload locks the UI until it finishes (#55 review): analyse the demo clip ahead of time.
