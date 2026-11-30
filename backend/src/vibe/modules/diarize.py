@@ -14,24 +14,32 @@ machine that runs it; only the turns (ids and times) are cached and shared.
 Backends (``VIBE_BACKEND``), after a cache hit on any of them:
 - ``stub``: replays a cached result (e.g. one copied from a teammate's
   ``cache/<sha256>/speakers/``) and raises ``NoAnalysis`` if there is none, never an empty one.
-- ``local`` / ``remote``: TODO(F-32): no diarization model is chosen yet (no decision row).
-  When one is, add an ``Analysis`` subclass here with ``kind = KIND`` whose ``compute`` runs
-  the model, relabels its speakers to ``S1..Sn`` by first turn, and returns
-  ``Diarization(...).model_dump(mode="json")``; then route these backends through
-  ``run_analysis``. Until then they raise :class:`DiarizeError`.
+- ``local``: :class:`DiarizationAnalysis` through ``run_analysis``: sherpa-onnx runs pyannote
+  segmentation-3.0 and the WeSpeaker ResNet34-LM embedding as ONNX on the CPU, no PyTorch
+  (``uv sync --inexact --extra diarize``, then ``python -m vibe.modules download
+  pyannote-seg-3.0 wespeaker-resnet34-lm``). Proposed D-028,
+  ``docs/research/f32-diarization-model.md``.
+- ``remote``: the same analysis on the model server, cached here.
 
-This module only needs pydantic, so the toolbox and the renderer can import it cheaply.
+**Voiceprints never reach Python.** sherpa-onnx computes and clusters the embeddings inside its
+own library and returns only ``(start, end, cluster)`` segments, so there is nothing biometric
+to keep or leak: the analysis isn't biometric, and its cache kind isn't either.
+
+This module only needs pydantic at import time, so the toolbox and the renderer can import it
+cheaply; numpy, the audio reader and sherpa-onnx load inside :meth:`DiarizationAnalysis.compute`.
 """
 
+import functools
 import re
 from collections.abc import Iterable, Sequence
+from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
 from pydantic import Field, ValidationError, model_validator
 
 from vibe.config import Backend, model_backend
 from vibe.contract.common import Model
-from vibe.modules.backend import replay
+from vibe.modules.backend import Analysis, register, replay, run_analysis
 from vibe.modules.cache import ModuleError, NoAnalysis
 from vibe.storage import Storage, VideoRef
 
@@ -45,8 +53,8 @@ _SPEAKER_ID = re.compile(r"S[1-9][0-9]*")
 
 
 class DiarizeError(ModuleError):
-    """Diarization can't run here (no model chosen yet), or a cached result isn't in this
-    version's format."""
+    """Diarization can't run here (sherpa-onnx or its weights missing, a bad setting), or a
+    cached result isn't in this version's format."""
 
 
 def speaker_id(number: int) -> str:
@@ -232,6 +240,160 @@ def _line(words: "list[Word]", speaker: str | None) -> SpeakerLine:
     )
 
 
+# --- local backend: sherpa-onnx -----------------------------------------------------------
+
+SEGMENTATION = "pyannote-seg-3.0"
+"""``models.json`` entry for the segmentation model (who talks in each 10 s window)."""
+EMBEDDING = "wespeaker-resnet34-lm"
+"""``models.json`` entry for the speaker embedding model (which windows sound alike)."""
+DEFAULT_THRESHOLD = 0.5
+"""sherpa-onnx's own default. Higher: fewer speakers. Not tuned on our clips yet (F-32)."""
+_DECIMALS = 3
+"""Turn times are rounded to the millisecond: finer means nothing for a mute."""
+
+
+def turns_from_segments(segments: Iterable[tuple[float, float, int]], model: str) -> Diarization:
+    """A diarizer's ``(start, end, cluster)`` segments as a valid :class:`Diarization`.
+
+    Clusters become ``S1..Sn`` in order of first turn, one speaker's overlapping or touching
+    segments are joined, and empty ones are dropped. Different speakers may still overlap.
+    """
+    ordered = sorted(
+        (
+            (round(start, _DECIMALS), round(end, _DECIMALS), cluster)
+            for start, end, cluster in segments
+        ),
+        key=lambda s: (s[0], s[1]),  # stable: equal times keep the diarizer's order
+    )
+    ids: dict[int, str] = {}
+    turns: list[SpeakerTurn] = []
+    last: dict[str, int] = {}  # each speaker's latest turn, as an index into ``turns``
+    for start, end, cluster in ordered:
+        if end <= start:
+            continue
+        speaker = ids.setdefault(cluster, speaker_id(len(ids) + 1))
+        before = last.get(speaker)
+        if before is not None and start <= turns[before].end:
+            joined = max(turns[before].end, end)
+            turns[before] = SpeakerTurn(start=turns[before].start, end=joined, speaker=speaker)
+            continue
+        last[speaker] = len(turns)
+        turns.append(SpeakerTurn(start=start, end=end, speaker=speaker))
+    return Diarization(model=model, speakers=list(ids.values()), turns=turns)
+
+
+@register
+class DiarizationAnalysis(Analysis):
+    """Who spoke when, with sherpa-onnx on the CPU. The model server rebuilds it from
+    ``settings``, so they match ``__init__``'s arguments exactly.
+
+    ``weights`` pins each model's sha256 from ``models.json``: a different file gives a new
+    cache key, and a model server whose ``models.json`` pins other files refuses the request
+    instead of caching its result under our key.
+    """
+
+    module = "diarization"
+    kind = KIND
+    version = 1
+    """Bump when ``turns_from_segments`` or the cached format changes."""
+
+    def __init__(
+        self,
+        threshold: float = DEFAULT_THRESHOLD,
+        num_speakers: int = -1,
+        segmentation: str = SEGMENTATION,
+        embedding: str = EMBEDDING,
+        weights: dict[str, str] | None = None,
+    ) -> None:
+        if not threshold > 0:
+            raise ValueError(f"threshold must be above 0, got {threshold}")
+        if num_speakers != -1 and num_speakers < 1:
+            raise ValueError(f"num_speakers is -1 (find them) or at least 1, got {num_speakers}")
+        pinned = _pinned(segmentation, embedding)
+        if weights is not None and weights != pinned:
+            raise ValueError(f"weights {weights} don't match this machine's models.json {pinned}")
+        super().__init__(
+            threshold=threshold,
+            num_speakers=num_speakers,
+            segmentation=segmentation,
+            embedding=embedding,
+            weights=pinned,
+        )
+        self.threshold = threshold
+        self.num_speakers = num_speakers
+        self.segmentation = segmentation
+        self.embedding = embedding
+
+    @property
+    def name(self) -> str:
+        return f"sherpa-onnx-{self.segmentation}-{self.embedding}"
+
+    def compute(self, video_path: Path) -> object:
+        import numpy as np
+
+        from vibe.video import extract_audio
+
+        engine = _engine(
+            str(_weights_file(self.segmentation)),
+            str(_weights_file(self.embedding)),
+            self.threshold,
+            self.num_speakers,
+        )
+        samples, rate = extract_audio(video_path, sample_rate=engine.sample_rate)
+        result = engine.process(samples.astype(np.float32))
+        segments = [(s.start, s.end, s.speaker) for s in result.sort_by_start_time()]
+        return turns_from_segments(segments, model=self.key).model_dump(mode="json")
+
+
+def _pinned(*names: str) -> dict[str, str]:
+    """Each model's pinned sha256 from ``models.json``."""
+    from vibe.modules.download import manifest
+
+    entries = manifest()
+    pinned = {}
+    for name in names:
+        entry = entries.get(name)
+        if entry is None or entry.file is None or entry.sha256 is None:
+            raise ValueError(f"{name!r} isn't a pinned weights file in models.json")
+        pinned[name] = entry.sha256
+    return pinned
+
+
+def _weights_file(name: str) -> Path:
+    from vibe.modules.download import manifest, model_path
+
+    path = model_path(manifest()[name])
+    if not path.is_file():
+        raise DiarizeError(
+            f"{name} weights aren't downloaded: run `uv run python -m vibe.modules download "
+            f"{name}` in backend/ (expected {path})"
+        )
+    return path
+
+
+@functools.lru_cache(maxsize=2)
+def _engine(
+    segmentation: str, embedding: str, threshold: float, num_speakers: int
+):  # no return type: sherpa-onnx is optional
+    """The loaded diarizer, kept so a second video doesn't reload the weights."""
+    try:
+        import sherpa_onnx
+    except ImportError as e:
+        raise DiarizeError(
+            "sherpa-onnx isn't installed: run `uv sync --inexact --extra diarize` in backend/"
+        ) from e
+    config = sherpa_onnx.OfflineSpeakerDiarizationConfig(
+        segmentation=sherpa_onnx.OfflineSpeakerSegmentationModelConfig(
+            pyannote=sherpa_onnx.OfflineSpeakerSegmentationPyannoteModelConfig(model=segmentation)
+        ),
+        embedding=sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=embedding),
+        clustering=sherpa_onnx.FastClusteringConfig(num_clusters=num_speakers, threshold=threshold),
+    )
+    if not config.validate():
+        raise DiarizeError(f"sherpa-onnx refused the config for {segmentation} and {embedding}")
+    return sherpa_onnx.OfflineSpeakerDiarization(config)
+
+
 # --- cache --------------------------------------------------------------------------------
 
 
@@ -258,11 +420,18 @@ def cached_diarization(storage: Storage, video: VideoRef) -> Diarization | None:
     return _parse(result.data, str(result.path))
 
 
-def diarize_video(storage: Storage, video: VideoRef, backend: Backend | None = None) -> Diarization:
-    """The video's diarization: the cached one on any backend, else what ``backend`` can do.
+def diarize_video(
+    storage: Storage,
+    video: VideoRef,
+    backend: Backend | None = None,
+    analysis: DiarizationAnalysis | None = None,
+) -> Diarization:
+    """The video's diarization: the cached one on any backend, else made by ``backend``.
 
-    ``stub`` with nothing cached raises ``NoAnalysis`` (unknown, never "nobody talks").
-    ``local`` / ``remote`` raise ``DiarizeError`` until a model is chosen (TODO(F-32)).
+    One per video, so a cached result is returned even if it was made with other settings than
+    ``analysis`` (its ``model`` says which); delete ``cache/<sha256>/speakers/`` to redo.
+    ``stub`` with nothing cached raises ``NoAnalysis`` (unknown, never "nobody talks");
+    ``local`` and ``remote`` run ``analysis`` (default settings if ``None``) and cache it.
     """
     found = cached_diarization(storage, video)
     if found is not None:
@@ -273,7 +442,9 @@ def diarize_video(storage: Storage, video: VideoRef, backend: Backend | None = N
             f"stub backend: no cached {KIND} for video {video.sha256[:12]}. Copy "
             f"cache/{video.sha256}/{KIND}/ from a teammate, or diarize it on a machine that can."
         )
-    raise DiarizeError(
-        f"the {backend!r} backend can't diarize yet: no diarization model is chosen (F-32). "
-        f"Use a cached result (cache/{video.sha256}/{KIND}/) with VIBE_BACKEND=stub."
-    )
+    try:
+        analysis = analysis or DiarizationAnalysis()
+    except ValueError as e:  # models.json doesn't pin the default models
+        raise DiarizeError(str(e)) from e
+    result = run_analysis(storage, video, analysis, backend)
+    return _parse(result.data, str(result.path))

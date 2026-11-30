@@ -209,13 +209,6 @@ def test_stub_with_nothing_cached_is_no_analysis_not_nobody_talking(stored) -> N
         diarize_video(storage, video, backend="stub")
 
 
-@pytest.mark.parametrize("backend", ["local", "remote"])
-def test_local_and_remote_say_no_model_is_chosen_yet(stored, backend) -> None:
-    storage, video = stored
-    with pytest.raises(DiarizeError, match="no diarization model is chosen"):
-        diarize_video(storage, video, backend=backend)
-
-
 def test_two_cached_diarizations_are_refused_not_picked(stored, d: Diarization) -> None:
     storage, video = stored
     _cache(storage, video, "fixture-00000000", d.model_dump(mode="json"))
