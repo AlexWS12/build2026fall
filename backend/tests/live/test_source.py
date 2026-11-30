@@ -1,0 +1,156 @@
+"""Frame sources for live mode: file playback (paced and looped) and webcam device strings."""
+
+import itertools
+import os
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from vibe.live import FileSource, LiveFrame, WebcamSource, webcam_input
+from vibe.live.errors import LiveError
+from vibe.video import VideoReader
+
+# What the live_clip fixture in conftest.py generates.
+WIDTH, HEIGHT, FPS, FRAMES = 160, 120, 30, 30
+
+
+class FakeClock:
+    """A clock that only moves when the fake sleep advances it."""
+
+    def __init__(self) -> None:
+        self.now = 100.0
+        self.sleeps: list[float] = []
+
+    def __call__(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+def test_file_source_yields_every_frame_in_order(live_clip: Path) -> None:
+    with FileSource(live_clip) as source:
+        frames = list(source)
+        assert source.size == (WIDTH, HEIGHT)
+        assert source.fps == pytest.approx(FPS)
+
+    assert len(frames) == FRAMES
+    assert [f.index for f in frames] == list(range(FRAMES))
+    for frame in frames:
+        assert isinstance(frame, LiveFrame)
+        assert frame.image.dtype == np.uint8
+        assert frame.image.shape == (HEIGHT, WIDTH, 3)
+
+
+def test_file_source_times_match_the_file(live_clip: Path) -> None:
+    with VideoReader(live_clip) as reader, FileSource(live_clip) as source:
+        file_times = [reader.index.time_of(i) - reader.index.time_of(0) for i in range(FRAMES)]
+        times = [f.t for f in source]
+
+    assert times == pytest.approx(file_times)
+    assert times[0] == 0.0
+
+
+def test_file_source_frames_match_the_decoder(live_clip: Path) -> None:
+    with VideoReader(live_clip) as reader, FileSource(live_clip) as source:
+        frames = list(source)
+        decoded = [reader.read(i).image for i in range(FRAMES)]
+
+    for frame, image in zip(frames, decoded, strict=True):
+        np.testing.assert_array_equal(frame.image, image)
+
+
+def test_loop_keeps_t_increasing_and_index_counting(live_clip: Path) -> None:
+    total = int(FRAMES * 2.5)
+    with FileSource(live_clip, loop=True) as source:
+        frames = list(itertools.islice(source, total))
+
+    assert [f.index for f in frames] == list(range(total))
+    times = [f.t for f in frames]
+    assert all(later > earlier for earlier, later in zip(times, times[1:], strict=False))
+    # The restart continues one frame after the last one of the first pass.
+    assert times[FRAMES] == pytest.approx(FRAMES / FPS)
+    assert times[-1] == pytest.approx((total - 1) / FPS)
+
+
+def test_unlooped_source_stops_at_the_end(live_clip: Path) -> None:
+    with FileSource(live_clip, loop=False) as source:
+        assert len(list(itertools.islice(source, FRAMES * 2))) == FRAMES
+
+
+def test_realtime_waits_for_each_frame_time(live_clip: Path) -> None:
+    clock = FakeClock()
+    source = FileSource(live_clip, realtime=True, clock=clock, sleep=clock.sleep)
+    with source:
+        frames = list(source)
+
+    assert len(frames) == FRAMES
+    # The first frame is due at once; after that each frame waits for the gap to the next one.
+    assert len(clock.sleeps) == FRAMES - 1
+    gaps = np.diff([f.t for f in frames])
+    assert clock.sleeps == pytest.approx(list(gaps))
+    assert clock.now == pytest.approx(100.0 + frames[-1].t)
+
+
+def test_realtime_does_not_sleep_when_already_late(live_clip: Path) -> None:
+    clock = FakeClock()
+    source = FileSource(live_clip, realtime=True, clock=clock, sleep=clock.sleep)
+    with source:
+        for _ in source:
+            clock.now += 10.0  # the consumer is always far behind schedule
+    assert clock.sleeps == []
+
+
+def test_unpaced_source_never_sleeps(live_clip: Path) -> None:
+    clock = FakeClock()
+    with FileSource(live_clip, clock=clock, sleep=clock.sleep) as source:
+        list(source)
+    assert clock.sleeps == []
+
+
+def test_file_source_rejects_a_missing_file(tmp_path: Path) -> None:
+    with pytest.raises(FileNotFoundError):
+        FileSource(tmp_path / "missing.mp4")
+
+
+def test_webcam_input_windows_uses_dshow() -> None:
+    file, fmt, options = webcam_input("Integrated Camera", "win32")
+    assert (file, fmt) == ("video=Integrated Camera", "dshow")
+    assert options == {"framerate": "30"}
+
+
+def test_webcam_input_macos_uses_avfoundation() -> None:
+    assert webcam_input("0", "darwin") == ("0", "avfoundation", {"framerate": "30"})
+
+
+def test_webcam_input_linux_maps_a_number_to_a_device_path() -> None:
+    assert webcam_input("2", "linux") == ("/dev/video2", "v4l2", {"framerate": "30"})
+
+
+def test_webcam_input_linux_keeps_a_path_as_given() -> None:
+    assert webcam_input("/dev/video4", "linux") == ("/dev/video4", "v4l2", {"framerate": "30"})
+
+
+def test_webcam_input_adds_video_size_when_given() -> None:
+    _, _, options = webcam_input("0", "linux", fps=15, size=(640, 480))
+    assert options == {"framerate": "15", "video_size": "640x480"}
+
+
+def test_webcam_input_rejects_an_unknown_platform() -> None:
+    with pytest.raises(LiveError, match="freebsd"):
+        webcam_input("0", "freebsd")
+
+
+@pytest.mark.skipif(
+    not os.environ.get("VIBE_TEST_WEBCAM"),
+    reason="set VIBE_TEST_WEBCAM to a camera's device name (or index on macOS/Linux)",
+)
+def test_real_webcam_reads_three_frames() -> None:
+    with WebcamSource(os.environ["VIBE_TEST_WEBCAM"]) as source:
+        frames = list(itertools.islice(source, 3))
+    assert len(frames) == 3
+    for frame in frames:
+        assert frame.image.dtype == np.uint8
+        assert frame.image.ndim == 3 and frame.image.shape[2] == 3
