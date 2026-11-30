@@ -1,0 +1,155 @@
+"""Standing rules in live mode: the masker, the refusals, and the example log. Synthetic frames,
+the colour stub detector (label "person") and the real ``LiveAnalyzer``, so no model or GPU."""
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from vibe.contract import Effect, MaskSpan, OpLog, Rule, TimelineState
+from vibe.live.analyze import LiveAnalyzer
+from vibe.live.pipeline import LivePipeline, OutputFrame
+from vibe.live.rules import check_live_rules, rule_masker
+from vibe.live.source import LiveFrame
+from vibe.render import UnsupportedEdit
+
+WIDTH, HEIGHT, FPS = 160, 120, 30
+GRAY = (128, 128, 128)
+SQUARE = (slice(40, 60), slice(10, 30))  # rows, columns of the red square
+EXAMPLE = (
+    Path(__file__).parents[2] / "src" / "vibe" / "contract" / "examples" / "live_only_me.jsonl"
+)
+
+
+def make_frame(index: int, *, square: bool = True) -> LiveFrame:
+    image = np.full((HEIGHT, WIDTH, 3), GRAY, dtype=np.uint8)
+    if square:
+        image[SQUARE] = (255, 0, 0)
+    return LiveFrame(index=index, t=index / FPS, image=image)
+
+
+RED_RGB = np.array([255, 0, 0], dtype=np.int16)
+
+
+def red(region: np.ndarray) -> np.ndarray:
+    """Pixels still close to the square's own red (within 30 per channel). A box leaves black
+    (far from red), and the default blur leaves its centre at about (201, 54, 54), which is
+    outside the 30 threshold but still visibly tinted; the test is that no pixel is pure red."""
+    return np.abs(region.astype(np.int16) - RED_RGB).max(axis=-1) < 30
+
+
+def person_rule(effect_type: str, **kwargs: object) -> TimelineState:
+    rule = Rule(category="person", effect=Effect(type=effect_type), **kwargs)  # type: ignore[arg-type]
+    return TimelineState(rules=[rule])
+
+
+def run(pipeline: LivePipeline, frames: list[LiveFrame]) -> list[OutputFrame]:
+    out: list[OutputFrame] = []
+    for frame in frames:
+        out.extend(pipeline.push(frame))
+    out.extend(pipeline.finish())
+    return out
+
+
+def pipeline_for(state: TimelineState, delay: float = 1.0) -> LivePipeline:
+    analyzer = LiveAnalyzer.from_specs(["stub:color=red"], every=3)
+    return LivePipeline(rule_masker(state), analyzer, delay=delay)
+
+
+@pytest.mark.parametrize("effect_type", ["box", "blur"])
+def test_every_frame_with_the_square_is_covered(effect_type: str) -> None:
+    frames = [make_frame(i) for i in range(60)]
+    outs = run(pipeline_for(person_rule(effect_type)), frames)
+    assert len(outs) == len(frames)
+    for out in outs:
+        assert not out.masked_whole, out.reason
+        assert not red(out.image[SQUARE]).any(), f"red left on frame {out.index}"
+
+
+def test_the_square_is_masked_on_its_first_frame() -> None:
+    # The square first appears at frame 40 (t=1.333 s). Its first detection is at frame 42, and
+    # a track's mask starts HOLD_SECONDS (0.5 s) before its first keyframe, so frame 40 can only
+    # be masked because it waits in the delay buffer (lookahead, D2).
+    frames = [make_frame(i, square=i >= 40) for i in range(80)]
+    outs = run(pipeline_for(person_rule("box")), frames)
+    first = outs[40]
+    assert not first.masked_whole
+    assert not red(first.image[SQUARE]).any()
+    # Well before the mask window (t < 1.4 - 0.5 s) nothing is masked: frames pass through.
+    for out in outs[:26]:
+        assert not out.masked_whole
+        assert np.array_equal(out.image, frames[out.index].image)
+
+
+def test_a_track_with_no_identity_is_masked_despite_except_identities() -> None:
+    state = person_rule("box", except_identities=["id_me"])
+    outs = run(pipeline_for(state), [make_frame(i) for i in range(30)])
+    for out in outs:
+        assert not out.masked_whole
+        assert not red(out.image[SQUARE]).any()
+
+
+def test_an_empty_state_passes_frames_through() -> None:
+    check_live_rules(TimelineState(), frozenset({"person"}))
+    frames = [make_frame(i) for i in range(10)]
+    outs = run(pipeline_for(TimelineState()), frames)
+    for out in outs:
+        assert not out.masked_whole
+        assert np.array_equal(out.image, frames[out.index].image)
+
+
+def test_a_plate_rule_without_a_plate_detector_is_refused() -> None:
+    state = TimelineState(rules=[Rule(category="license_plate", effect=Effect(type="pixelate"))])
+    analyzer = LiveAnalyzer.from_specs(["stub:color=red"])
+    with pytest.raises(UnsupportedEdit, match="license plate"):
+        check_live_rules(state, analyzer.labels)
+
+
+def test_a_person_rule_is_accepted_with_a_person_detector() -> None:
+    analyzer = LiveAnalyzer.from_specs(["stub:color=red"])
+    check_live_rules(person_rule("blur"), analyzer.labels)
+
+
+def test_explicit_masks_on_tracks_are_refused() -> None:
+    span = MaskSpan(start=0, op_id="op_1", request_id="r_1", effect=Effect(type="box"))
+    state = TimelineState(masks={"trk_1": [span]})
+    with pytest.raises(UnsupportedEdit, match="standing rules only"):
+        check_live_rules(state, frozenset({"person"}))
+
+
+@pytest.mark.parametrize(
+    "state_update",
+    [
+        {"cuts": [{"start": 1.0, "end": 2.0}]},
+        {"mutes": [{"start": 0.0, "end": 1.0, "op_id": "o", "request_id": "r", "speaker": None}]},
+        {
+            "audio_filters": [
+                {
+                    "start": 0.0,
+                    "end": 1.0,
+                    "op_id": "o",
+                    "request_id": "r",
+                    "filter": "denoise",
+                }
+            ]
+        },
+    ],
+)
+def test_cuts_and_audio_are_refused(state_update: dict[str, object]) -> None:
+    state = TimelineState.model_validate(state_update)
+    with pytest.raises(UnsupportedEdit):
+        check_live_rules(state, frozenset({"person"}))
+
+
+def test_the_example_log_masks_the_person_and_refuses_the_plate_rule() -> None:
+    lines = EXAMPLE.read_text(encoding="utf-8").splitlines()
+    person_only = OpLog.from_jsonl("\n".join(lines[:2])).state()  # header + the person rule
+    assert [r.category for r in person_only.rules] == ["person"]
+    check_live_rules(person_only, frozenset({"person"}))
+    outs = run(pipeline_for(person_only), [make_frame(i) for i in range(30)])
+    for out in outs:
+        assert not red(out.image[SQUARE]).any()
+
+    full = OpLog.from_jsonl(EXAMPLE.read_text(encoding="utf-8")).state()
+    with pytest.raises(UnsupportedEdit, match="license plate"):
+        check_live_rules(full, frozenset({"person"}))
