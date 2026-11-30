@@ -69,6 +69,7 @@ from vibe.contract import Redo, TimelineState, Track, Undo, fold, new_id
 from vibe.contract.common import Model, Source
 from vibe.modules import ModuleError, NoAnalysis, run_analysis
 from vibe.modules.denoise import cached_noise_profile
+from vibe.modules.diarize import Diarization, cached_diarization
 from vibe.modules.transcribe import Transcript, transcribe_video
 from vibe.modules.vision import (
     AmbiguousAnalysis,
@@ -657,6 +658,16 @@ def _run_vision(storage: Storage, project: Project) -> None:
         set_default_tracks(storage, video.sha256, result.key)
 
 
+def _diarization(storage: Storage, project: Project) -> Diarization | None:
+    """The video's one cached diarization (F-32), or ``None``: never diarized, corrupt, or
+    several cached. Without it, an export with a speaker mute is refused (422), never guessed."""
+    try:
+        return cached_diarization(storage, project.info.video)
+    except ModuleError as exc:
+        logger.warning("diarization for project %s can't be used: %s", project.id, exc)
+        return None
+
+
 @router.post("/{project_id}/exports")
 def create_export(project_id: str, storage: StorageDep) -> ExportReply:
     """Render the timeline into a new MP4 in the project's ``exports/``. 422 with the reason
@@ -666,6 +677,7 @@ def create_export(project_id: str, storage: StorageDep) -> ExportReply:
         # The player shows the proposed edit; an export now would leave it out.
         _refuse_while_waiting(project, "before exporting")
         _, tracks = _tracks(storage, project)
+        diarization = _diarization(storage, project)
         name = f"{new_id('export')}.mp4"
         try:
             result = export(
@@ -676,6 +688,7 @@ def create_export(project_id: str, storage: StorageDep) -> ExportReply:
                 noise_profile=lambda rate, layout: cached_noise_profile(
                     storage, project.info.video, rate, layout
                 ),
+                diarization=diarization,
             )
         except (UnsupportedEdit, NothingToRender) as e:
             # These two only name edits (rule ids, speakers, filters), never files.

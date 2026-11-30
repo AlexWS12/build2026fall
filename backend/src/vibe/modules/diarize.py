@@ -115,7 +115,7 @@ class Interval(NamedTuple):
 # --- helpers ------------------------------------------------------------------------------
 
 
-def _merge(intervals: Iterable[Interval]) -> list[Interval]:
+def merge_intervals(intervals: Iterable[Interval]) -> list[Interval]:
     """Sorted, with touching or overlapping intervals joined."""
     merged: list[Interval] = []
     for iv in sorted(intervals):
@@ -140,7 +140,7 @@ def overlaps(d: Diarization) -> list[Interval]:
             found.append(Interval(since, time))
         talking += step
         since = time
-    return _merge(found)
+    return merge_intervals(found)
 
 
 def talk_seconds(d: Diarization) -> dict[str, float]:
@@ -175,7 +175,9 @@ def overlapped_seconds(d: Diarization, spans: Sequence[Interval]) -> float:
     """How much of ``spans`` someone else talks over, e.g. what muting them also silences."""
     shared = overlaps(d)
     return sum(
-        max(0.0, min(a.end, b.end) - max(a.start, b.start)) for a in _merge(spans) for b in shared
+        max(0.0, min(a.end, b.end) - max(a.start, b.start))
+        for a in merge_intervals(spans)
+        for b in shared
     )
 
 

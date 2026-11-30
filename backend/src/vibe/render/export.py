@@ -24,7 +24,14 @@ from av.video.reformatter import ColorRange, Colorspace
 from vibe.contract import TimelineState, Track
 from vibe.modules import denoise, isolate_voice
 from vibe.modules.denoise import NoiseProfile, ProfileSource, learn_noise_from_file
-from vibe.render.audio import FilterMix, apply_audio_edits, check_audio, filter_spans
+from vibe.modules.diarize import Diarization, Interval
+from vibe.render.audio import (
+    FilterMix,
+    apply_audio_edits,
+    check_audio,
+    filter_spans,
+    resolve_speaker_mutes,
+)
 from vibe.render.errors import NothingToRender, RenderError, UnsupportedEdit
 from vibe.render.frame import FrameRenderer, RenderIssue
 from vibe.render.mask_report import MaskAudit, audit_masks
@@ -61,6 +68,12 @@ class RenderResult:
     ``audit.clean`` means no ``lost``/``no_track`` time, in continuous time, and no unchecked
     rules, so it can be false with no issues: a lost stretch too short to reach a frame is here
     but not in ``issues``. A rule never gets this far, so ``rules_not_audited`` is empty."""
+    also_silenced: tuple[Interval, ...] = ()
+    """Where muting a speaker also silenced someone they talk over (F-32), in source time."""
+
+    @property
+    def also_silenced_seconds(self) -> float:
+        return sum(iv.end - iv.start for iv in self.also_silenced)
 
 
 def export(
@@ -69,12 +82,15 @@ def export(
     tracks: Iterable[Track],
     out_path: str | Path,
     noise_profile: ProfileSource | None = None,
+    diarization: Diarization | None = None,
 ) -> RenderResult:
     """Render ``source`` with ``state`` and ``tracks`` into an MP4 at ``out_path``.
 
     ``noise_profile(sample_rate, layout)`` gives the noise profile for audio filters, e.g. from
     the analysis cache (``cached_noise_profile``). Without it, export learns one from ``source``
-    first, which reads the sound twice.
+    first, which reads the sound twice. ``diarization`` is who spoke when (F-32), needed when
+    the timeline mutes a speaker: their mutes cover their turns, overlaps included, and the
+    result's ``also_silenced`` says where that silenced someone else too.
 
     Raises ``UnsupportedEdit`` before anything is written if the timeline has an edit this
     renderer can't apply yet, ``RenderError`` if the output can't be made (``NothingToRender``
@@ -87,7 +103,9 @@ def export(
     if source.exists() and out_path.exists() and out_path.samefile(source):
         raise RenderError(f"{out_path} is the source video: exporting there would overwrite it")
     tracks = list(tracks)  # read twice below, and it may be a generator
-    check_audio(state)
+    check_audio(state, diarization)
+    speaker_mutes = resolve_speaker_mutes(state, diarization)
+    state = speaker_mutes.state  # from here on, every mute silences all the audio
     renderer = FrameRenderer(state, tracks)
     info = probe(source)
     index = FrameIndex.build(source)
@@ -104,7 +122,9 @@ def export(
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
-    return RenderResult(out_path, frames, duration, tuple(renderer.issues), audit)
+    return RenderResult(
+        out_path, frames, duration, tuple(renderer.issues), audit, speaker_mutes.also_silenced
+    )
 
 
 def _profile(

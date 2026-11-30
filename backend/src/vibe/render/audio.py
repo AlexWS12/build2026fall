@@ -17,11 +17,21 @@ isolate-voice span overlap, the voice is isolated from already-denoised sound.
 """
 
 from collections.abc import Callable
+from dataclasses import dataclass
 
 import numpy as np
 
 from vibe.contract import AudioFilterSpan, TimelineState
+from vibe.contract.state import MuteSpan
 from vibe.modules.denoise import NoiseGate, NoiseProfile, learn_noise
+from vibe.modules.diarize import (
+    Diarization,
+    Interval,
+    merge_intervals,
+    overlaps,
+    speaker_at,
+    speaker_spans,
+)
 from vibe.modules.isolate_voice import VoiceIsolator
 from vibe.render.errors import UnsupportedEdit
 
@@ -35,14 +45,94 @@ FADE_SECONDS = 0.01
 enough not to hear as a fade, and long enough to stop the click of a hard edge."""
 
 
-def check_audio(state: TimelineState) -> None:
-    """Raise ``UnsupportedEdit`` for audio edits this renderer can't apply yet."""
-    speakers = sorted({m.speaker for m in state.mutes if m.speaker is not None})
-    if speakers:
+@dataclass(frozen=True)
+class SpeakerMutes:
+    """A timeline with its speaker mutes turned into time spans, and what that costs."""
+
+    state: TimelineState
+    """Every speaker mute replaced by that speaker's turns inside it (same speaker, op and
+    request), so the rest of the renderer silences them like any mute."""
+    also_silenced: tuple[Interval, ...] = ()
+    """Where a muted speaker talks over someone who isn't muted, so that person is silenced
+    too (merged, source time). Not counted where all audio is muted or the time is cut."""
+
+    @property
+    def also_silenced_seconds(self) -> float:
+        return sum(iv.end - iv.start for iv in self.also_silenced)
+
+
+def resolve_speaker_mutes(
+    state: TimelineState, diarization: Diarization | None = None
+) -> SpeakerMutes:
+    """Turn each speaker mute into spans over that speaker's turns (F-32).
+
+    Overlapped speech is muted too: where the speaker talks over someone, both go quiet, which
+    is the fail-closed choice ("mute him" shouldn't leak him). ``also_silenced`` says where.
+    Raises ``UnsupportedEdit`` when the timeline mutes a speaker and there's no diarization, or
+    one it doesn't know: muting by guesswork could leave the voice in.
+    """
+    speaker_mutes = [m for m in state.mutes if m.speaker is not None]
+    if not speaker_mutes:
+        return SpeakerMutes(state)
+    speakers = sorted({m.speaker for m in speaker_mutes if m.speaker is not None})
+    if diarization is None:
         raise UnsupportedEdit(
-            f"the timeline mutes one speaker ({', '.join(speakers)}); that needs to know who "
-            "speaks when, and comes with F-32"
+            f"the timeline mutes a speaker ({', '.join(speakers)}), and this video has no "
+            "speaker turns (who spoke when) to tell when they talk"
         )
+    unknown = [s for s in speakers if s not in diarization.speakers]
+    if unknown:
+        raise UnsupportedEdit(
+            f"the timeline mutes speakers this video's diarization doesn't have "
+            f"({', '.join(unknown)}; it has {', '.join(diarization.speakers) or 'none'})"
+        )
+    mutes: list[MuteSpan] = []
+    for m in state.mutes:
+        if m.speaker is None:
+            mutes.append(m)
+            continue
+        for iv in speaker_spans(diarization, m.speaker, m.start, m.end):
+            mutes.append(m.model_copy(update={"start": iv.start, "end": iv.end}))
+    mutes.sort(key=lambda m: m.start)
+    resolved = state.model_copy(update={"mutes": mutes})
+    return SpeakerMutes(resolved, tuple(_also_silenced(resolved, diarization)))
+
+
+def _also_silenced(state: TimelineState, d: Diarization) -> list[Interval]:
+    """Overlapped stretches where a muted speaker silences an unmuted one (see ``SpeakerMutes``)."""
+    times = {
+        t
+        for span in (*state.mutes, *state.cuts, *d.turns)
+        for t in (span.start, span.end)
+        if t is not None
+    }
+    found: list[Interval] = []
+    for shared in overlaps(d):
+        inside = {t for t in times if shared.start < t < shared.end}
+        points = sorted({shared.start, shared.end} | inside)
+        # Between two neighbouring edges nothing changes, so the midpoint speaks for it all.
+        for lo, hi in zip(points, points[1:], strict=False):
+            mid = (lo + hi) / 2
+            if state.is_cut(mid):
+                continue
+            here = state.mutes_at(mid)
+            if any(m.speaker is None for m in here):
+                continue  # all audio is muted anyway
+            muted = {m.speaker for m in here}
+            talking = set(speaker_at(d, mid))
+            if talking & muted and talking - muted:
+                found.append(Interval(lo, hi))
+    return merge_intervals(found)
+
+
+def check_audio(state: TimelineState, diarization: Diarization | None = None) -> None:
+    """Raise ``UnsupportedEdit`` for audio edits this renderer can't apply yet. Speaker mutes
+    need the video's ``diarization`` (``resolve_speaker_mutes``)."""
+    resolve_speaker_mutes(state, diarization)
+    _check_filters(state)
+
+
+def _check_filters(state: TimelineState) -> None:
     unknown = sorted({f.filter for f in state.audio_filters} - set(FILTER_ORDER))
     if unknown:
         raise UnsupportedEdit(
@@ -55,11 +145,17 @@ def filter_spans(state: TimelineState, name: str | None = None) -> list[AudioFil
     return [f for f in state.audio_filters if name is None or f.filter == name]
 
 
-def render_audio(samples: np.ndarray, sample_rate: int, state: TimelineState) -> np.ndarray:
+def render_audio(
+    samples: np.ndarray,
+    sample_rate: int,
+    state: TimelineState,
+    diarization: Diarization | None = None,
+) -> np.ndarray:
     """A whole clip's ``samples`` ((n,) or (n, channels)) filtered, with the mutes silenced and
     the cuts removed. Returns a new array; ``samples`` is left as it was. The filters learn
-    their noise profile from ``samples`` themselves."""
-    check_audio(state)
+    their noise profile from ``samples`` themselves. Speaker mutes need ``diarization``."""
+    state = resolve_speaker_mutes(state, diarization).state
+    _check_filters(state)
     if filter_spans(state):
         mix = FilterMix(learn_noise([samples], sample_rate), state, samples.dtype)
         samples = np.concatenate([mix.push(samples), mix.finish()])
@@ -75,7 +171,7 @@ class FilterMix:
     """
 
     def __init__(self, profile: NoiseProfile, state: TimelineState, dtype: object) -> None:
-        check_audio(state)
+        _check_filters(state)
         self._stages = []
         for name in FILTER_ORDER:
             spans = filter_spans(state, name)
@@ -151,7 +247,8 @@ class _FilterStage:
 def apply_audio_edits(
     samples: np.ndarray, sample_rate: int, state: TimelineState, first_sample: int = 0
 ) -> np.ndarray:
-    """``render_audio`` for one chunk of a clip, once ``check_audio`` has passed.
+    """``render_audio`` for one chunk of a clip, once ``check_audio`` has passed and speaker
+    mutes are resolved (``resolve_speaker_mutes``): every mute here silences all the audio.
 
     ``first_sample`` is the clip's sample number of ``samples[0]``, so chunks rendered one at a
     time come out the same as the whole clip rendered at once.

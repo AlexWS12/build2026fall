@@ -18,6 +18,7 @@ from pydantic import TypeAdapter, ValidationError
 from vibe.contract import OpLog, TimelineState, Track, new_id
 from vibe.modules.cache import ModuleError
 from vibe.modules.denoise import cached_noise_profile
+from vibe.modules.diarize import cached_diarization
 from vibe.modules.vision import cache
 from vibe.render.errors import RenderError
 from vibe.render.export import RenderResult, export
@@ -114,12 +115,17 @@ def _run(args: argparse.Namespace) -> RenderResult:
         raise CliError(str(exc)) from None
     output = args.output or project.exports_dir / f"{new_id('export')}.mp4"
     video = project.info.video
+    try:
+        diarization = cached_diarization(storage, video)  # F-32: for speaker mutes
+    except ModuleError as exc:
+        raise CliError(f"can't use the video's diarization: {exc}") from None
     return export(
         storage.video_path(video),
         state,
         tracks,
         output,
         noise_profile=lambda rate, layout: cached_noise_profile(storage, video, rate, layout),
+        diarization=diarization,
     )
 
 
@@ -137,6 +143,8 @@ def main(argv: list[str] | None = None) -> int:
         "issues": [dataclasses.asdict(issue) for issue in result.issues],
         "audit": result.audit.to_json(),
     }
+    if result.also_silenced:  # F-32: muting a speaker also silenced someone they talk over
+        summary["also_silenced"] = [[iv.start, iv.end] for iv in result.also_silenced]
     print(json.dumps(summary, indent=2))
     return 0
 

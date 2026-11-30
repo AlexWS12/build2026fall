@@ -132,8 +132,8 @@ def test_unsupported_edit_is_an_error(capsys: pytest.CaptureFixture[str], tmp_pa
     log.write_text(
         '{"schema_version": 1}\n'
         '{"kind": "mute", "op_id": "op_1", "request_id": "r_1", "source": "agent", '
-        '"speaker": "spk_1"}\n'
+        '"speaker": "S1"}\n'
     )
     code, _, err = run(capsys, "export", "clip.mp4", "--log", str(log), "-o", "out.mp4")
     assert code == 1
-    assert "F-32" in err
+    assert "no speaker turns" in err  # --log has no project, so no diarization (F-32)
