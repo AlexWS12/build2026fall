@@ -50,6 +50,7 @@ from vibe.agent import (
     Clarify,
     Execution,
     LlmError,
+    LlmPlanner,
     Plan,
     PlanError,
     StepReport,
@@ -60,6 +61,7 @@ from vibe.agent import (
 )
 from vibe.agent.describe import clock, describe, explain_failure
 from vibe.agent.heavy import needs_preview
+from vibe.agent.llm import OllamaPlanner
 from vibe.api.previews import (
     PreviewReply,
     PreviewSummary,
@@ -429,7 +431,7 @@ def send_request(project_id: str, body: ChatRequest, storage: StorageDep) -> Cha
         _refuse_while_waiting(project, "before the next request")
         request_id = new_id("r")
         try:
-            result = plan_request(body.text)
+            result = plan_request(body.text, llm=_planner_llm())
         except LlmError as e:
             logger.warning("planner LLM failed for %s: %s", request_id, e)
             raise HTTPException(
@@ -726,6 +728,21 @@ def analyse(project_id: str, storage: StorageDep) -> AnalysisReply:
             _run_vision(storage, project)
         analysed, tracks = _tracks(storage, project)
         return AnalysisReply(analysed=analysed, tracks=len(tracks))
+
+
+def _planner_llm() -> LlmPlanner | None:
+    """The LLM for requests no template reads (``VIBE_PLANNER_LLM``, D-023), or None: templates
+    only. A fresh one per request: it keeps the rejected reply for its retry, and holds no
+    connection. A server that's down isn't checked here: the planner asks the user to retry and
+    logs the error (``plan_request``)."""
+    try:
+        choice = config.planner_llm()
+    except ValueError as e:  # a bad setting must not break chat
+        logger.warning("%s; planning with templates only", e)
+        return None
+    if choice is None:
+        return None
+    return OllamaPlanner(model=config.planner_model(), url=config.planner_url())
 
 
 def _run_vision(storage: Storage, project: Project) -> None:

@@ -523,7 +523,7 @@ def test_planner_failures_get_a_clear_error_and_write_nothing(
 ) -> None:
     project_id = upload(client, clip)["project_id"]
 
-    def fail(text: str) -> None:
+    def fail(text: str, llm: object = None) -> None:
         raise error
 
     monkeypatch.setattr(projects, "plan_request", fail)
@@ -1681,3 +1681,85 @@ def test_without_the_override_transcripts_follow_vibe_backend(
 
     # Remote with no model server configured: transcripts aren't available, as before.
     assert client.post(f"/api/projects/{project_id}/transcript").status_code == 503
+
+
+# --- The planner LLM through the chat route (D-023: Gemma 4 E4B on Ollama) ----------------
+
+
+def test_without_the_setting_chat_plans_with_templates_only(
+    client: TestClient, long_clip: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("VIBE_PLANNER_LLM", raising=False)
+    assert projects._planner_llm() is None
+    project_id = upload(client, long_clip)["project_id"]
+
+    reply = ask(client, project_id, "shh, no sound at the very start please")
+
+    assert reply["status"] == "clarify"
+
+
+def test_a_bad_planner_setting_falls_back_to_templates(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("VIBE_PLANNER_LLM", "nonsense")
+    assert projects._planner_llm() is None
+
+
+def test_with_the_setting_chat_gets_an_ollama_planner(monkeypatch: pytest.MonkeyPatch) -> None:
+    from vibe.agent.llm import OllamaPlanner
+
+    monkeypatch.setenv("VIBE_PLANNER_LLM", "gemma")
+    monkeypatch.setenv("VIBE_PLANNER_URL", "http://gpu-box:11434/")
+    monkeypatch.setenv("VIBE_PLANNER_MODEL", "gemma4:e4b-it-q8_0")
+
+    llm = projects._planner_llm()
+
+    assert isinstance(llm, OllamaPlanner)
+    assert (llm.url, llm.model) == ("http://gpu-box:11434", "gemma4:e4b-it-q8_0")
+
+
+def test_a_request_gemma_plans_is_applied_like_any_other(
+    client: TestClient, long_clip: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    from vibe.agent.llm import OllamaPlanner
+
+    answer = {
+        "clarify": None,
+        "calls": [
+            {"step_id": "s1", "tool": "resolve_time", "args": {"phrase": "first 2 seconds"}},
+            {"step_id": "s2", "tool": "mute", "args": {"time_range": {"$ref": "s1"}}},
+        ],
+    }
+    sent: list[str] = []
+
+    def post(url: str, body: dict, timeout: float) -> dict:
+        sent.append(url)
+        return {"message": {"content": json.dumps(answer)}, "done_reason": "stop"}
+
+    monkeypatch.setattr(projects, "_planner_llm", lambda: OllamaPlanner(post=post))
+    project_id = upload(client, long_clip)["project_id"]
+
+    reply = ask(client, project_id, "shh, no sound at the very start please")
+
+    assert reply["status"] == "applied", reply
+    assert reply["reply"] == "Muted 0:00–0:02."
+    assert get(client, project_id, "state")["mutes"]
+    assert sent == ["http://localhost:11434/api/chat"]
+
+
+def test_an_ollama_server_that_is_down_gets_a_question_and_writes_nothing(
+    client: TestClient, long_clip: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vibe.agent.llm import OllamaPlanner
+
+    def down(url: str, body: dict, timeout: float) -> dict:
+        raise projects.LlmError("Ollama at http://localhost:11434 refused")
+
+    monkeypatch.setattr(projects, "_planner_llm", lambda: OllamaPlanner(post=down))
+    project_id = upload(client, long_clip)["project_id"]
+
+    reply = ask(client, project_id, "shh, no sound at the very start please")
+
+    assert reply["status"] == "clarify"
+    assert "Try again" in reply["reply"]
+    assert not get(client, project_id, "state")["mutes"]

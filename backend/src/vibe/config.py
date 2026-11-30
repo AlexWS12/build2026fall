@@ -111,6 +111,39 @@ def remote_token() -> str | None:
     return os.environ.get("VIBE_REMOTE_TOKEN") or None
 
 
+PLANNER_LLMS = ("gemma",)
+"""LLMs that can plan requests no template reads (D-023). Gemini's free tier comes later."""
+_PLANNER_ALIASES = {"gemma4-e4b": "gemma"}  # R-1b's benchmark name for the same model
+
+
+def planner_llm() -> str | None:
+    """Which LLM plans requests no template reads (``VIBE_PLANNER_LLM``, D-023): ``gemma``
+    (Gemma 4 E4B on a local Ollama server), or unset / ``off`` for templates only, the default,
+    with no network calls (what tests and CI use). Anything else raises ``ValueError``.
+    See ``vibe.agent.llm``."""
+    value = os.environ.get("VIBE_PLANNER_LLM", "").strip().lower()
+    if value in ("", "none", "off"):
+        return None
+    value = _PLANNER_ALIASES.get(value, value)
+    if value not in PLANNER_LLMS:
+        raise ValueError(
+            f"VIBE_PLANNER_LLM must be one of {', '.join(PLANNER_LLMS)} or off, got {value!r}"
+        )
+    return value
+
+
+def planner_url() -> str:
+    """The Ollama server the planner LLM runs on (``VIBE_PLANNER_URL``), by default this
+    machine's (port 11434). Only the request text and tool list are sent, never media."""
+    return os.environ.get("VIBE_PLANNER_URL") or "http://localhost:11434"
+
+
+def planner_model() -> str:
+    """The Ollama model tag the planner asks for (``VIBE_PLANNER_MODEL``). Defaults to
+    ``gemma4:e4b`` (D-023's Gemma 4 E4B, 4-bit; ``ollama pull gemma4:e4b``)."""
+    return os.environ.get("VIBE_PLANNER_MODEL") or "gemma4:e4b"
+
+
 def vlm_url() -> str:
     """The server the F-13 description judge asks (``VIBE_VLM_URL``): anything that speaks the
     OpenAI chat API with images, such as Ollama (the default, port 11434), llama.cpp or vLLM."""
