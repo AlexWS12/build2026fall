@@ -122,6 +122,12 @@ class ScreenTime:
         start, end = time_range["start"], time_range.get("end")
         return {"start": self._start(start), "end": None if end is None else self._end(end)}
 
+    def to_screen(self, time_range: Mapping[str, Any]) -> dict[str, Any]:
+        """A source-time range (what ``find_speech`` returns) as the user sees it, for replies."""
+        start, end = time_range["start"], time_range.get("end")
+        out_end = None if end is None else self.state.source_to_output(end)
+        return {"start": self.state.source_to_output(start), "end": out_end}
+
     def _past_end(self, t: float) -> float | None:
         """How far ``t`` is past the end of the output, or None if it's before the end."""
         out = self.output_end
@@ -214,6 +220,17 @@ def execute_plan(
             if call.tool in SCREEN_TIME_TOOLS:
                 tool_ctx = replace(ctx, duration=screen.output_end)
                 on_screen_steps.add(call.step_id)
+            # Reports (and so the chat's reply) speak on-screen time too: a range another step
+            # found in source time ("where he says X") is shown as the user sees it.
+            args = {
+                name: screen.to_screen(args[name])
+                if name in RANGE_ARGS
+                and _is_range(args[name])
+                and (target := as_ref(raw)) is not None
+                and target not in on_screen_steps
+                else args[name]
+                for name, raw in call.args.items()
+            }
         try:
             result = call_tool(call.tool, tool_args, tool_ctx, registry)
         except ToolError as exc:
