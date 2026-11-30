@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from vibe.contract import Cut, Mute, TimeRange
+from vibe.contract import AddRule, Cut, Effect, Mute, OpLog, Rule, TimeRange
 from vibe.render.__main__ import main
 from vibe.storage import Storage
 from vibe.video import probe
@@ -137,3 +137,54 @@ def test_unsupported_edit_is_an_error(capsys: pytest.CaptureFixture[str], tmp_pa
     code, _, err = run(capsys, "export", "clip.mp4", "--log", str(log), "-o", "out.mp4")
     assert code == 1
     assert "F-32" in err
+
+
+def rule_log(tmp_path: Path) -> Path:
+    rule = Rule(rule_id="rule_1", category="person", effect=Effect(type="blur"))
+    log = OpLog()
+    log.append(AddRule(request_id="r_1", source="agent", rule=rule))
+    path = tmp_path / "rules.jsonl"
+    path.write_text(log.to_jsonl(), encoding="utf-8")
+    return path
+
+
+def test_export_of_a_standing_rule_without_tracks_is_refused(
+    capsys: pytest.CaptureFixture[str], pattern_clip: Path, tmp_path: Path
+) -> None:
+    out_path = tmp_path / "out.mp4"
+    code, _, err = run(
+        capsys, "export", str(pattern_clip), "--log", str(rule_log(tmp_path)), "-o", str(out_path)
+    )
+    assert code == 1
+    assert "hasn't been analysed" in err
+    assert not out_path.exists()
+
+
+def test_export_of_a_standing_rule_with_tracks_renders(
+    capsys: pytest.CaptureFixture[str], pattern_clip: Path, tmp_path: Path
+) -> None:
+    out_path = tmp_path / "out.mp4"
+    code, _, err = run(
+        capsys, "export", str(pattern_clip), "--log", str(rule_log(tmp_path)),
+        "--tracks", str(TRACKS), "-o", str(out_path),
+    )  # fmt: skip
+    assert code == 0, err
+    assert out_path.exists()
+
+
+def test_project_export_of_a_standing_rule_on_an_unanalysed_video_is_refused(
+    capsys: pytest.CaptureFixture[str],
+    pattern_clip: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("VIBE_DATA_DIR", str(tmp_path))
+    project = Storage(tmp_path).create_project(pattern_clip)
+    rule = Rule(rule_id="rule_1", category="person", effect=Effect(type="blur"))
+    project.append(AddRule(request_id="r_1", source="agent", rule=rule))
+
+    code, _, err = run(capsys, "export", "--project", project.id)
+
+    assert code == 1
+    assert "hasn't been analysed" in err
+    assert list(project.exports_dir.glob("*.mp4")) == []

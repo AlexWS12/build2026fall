@@ -738,7 +738,7 @@ def create_export(project_id: str, storage: StorageDep) -> ExportReply:
     with _one_request_at_a_time(project.id):
         # The player shows the proposed edit; an export now would leave it out.
         _refuse_while_waiting(project, "before exporting")
-        _, tracks = _tracks(storage, project)
+        analysed, tracks = _tracks(storage, project)
         name = f"{new_id('export')}.mp4"
         try:
             result = export(
@@ -749,9 +749,10 @@ def create_export(project_id: str, storage: StorageDep) -> ExportReply:
                 noise_profile=lambda rate, layout: cached_noise_profile(
                     storage, project.info.video, rate, layout
                 ),
+                analysed=analysed,
             )
         except (UnsupportedEdit, NothingToRender) as e:
-            # These two only name edits (rule ids, speakers, filters), never files.
+            # These two only name edits (rule labels, speakers, filters), never files.
             raise HTTPException(status_code=422, detail=f"can't export this timeline: {e}") from e
         except (RenderError, VideoError, ModuleError, OSError, ValueError) as e:
             logger.exception("exporting project %s failed", project.id)

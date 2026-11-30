@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 
 from vibe.api import projects
 from vibe.api.app import app
-from vibe.contract import AddMask, Effect, Track, Undo
+from vibe.contract import AddMask, AddRule, Effect, Rule, Track, Undo
 from vibe.modules.transcribe import Segment, Transcript, TranscriptAnalysis, Word
 from vibe.modules.vision import save_tracks
 from vibe.modules.vision.cache import default_tracks_key
@@ -1066,6 +1066,38 @@ def test_export_with_denoise_is_a_playable_mp4_and_caches_the_noise_profile(
     assert probe(path).audio is not None
     assert made["duration"] == pytest.approx(LONG_SECONDS, abs=0.2)
     assert list((storage.cache_dir / sha256 / "noise_profile").glob("*.json"))
+
+
+def standing_rule(category: str = "face") -> AddRule:
+    rule = Rule(rule_id="rule_1", category=category, effect=Effect(type="blur"))
+    return AddRule(request_id="r_rule", source="agent", rule=rule)
+
+
+def test_export_of_a_standing_rule_on_an_unanalysed_video_is_422_and_writes_nothing(
+    client: TestClient, storage: Storage, long_clip: Path
+) -> None:
+    project_id = upload(client, long_clip)["project_id"]
+    storage.open_project(project_id).append(standing_rule())
+
+    response = client.post(f"/api/projects/{project_id}/exports")
+
+    assert response.status_code == 422
+    assert response.json()["detail"].startswith("can't export this timeline: ")
+    assert "hasn't been analysed" in response.json()["detail"]
+    assert list(storage.open_project(project_id).exports_dir.iterdir()) == []
+    assert projects._busy == set()
+
+
+def test_export_of_a_standing_rule_on_an_analysed_video_renders(
+    client: TestClient, storage: Storage, long_clip: Path
+) -> None:
+    project_id = upload(client, long_clip)["project_id"]
+    analysed(storage, project_id)
+    storage.open_project(project_id).append(standing_rule("face"))
+
+    made = export(client, project_id)
+
+    assert (storage.open_project(project_id).exports_dir / made["name"]).exists()
 
 
 @pytest.mark.parametrize(
