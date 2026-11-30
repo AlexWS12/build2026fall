@@ -950,6 +950,17 @@ export interface components {
             time_range?: components["schemas"]["TimeRange"] | null;
         };
         /**
+         * RuleSource
+         * @description Which op and request added a standing rule, so the review queue and the UI can say where
+         *     a rule's mask came from (F-51).
+         */
+        RuleSource: {
+            /** Op Id */
+            op_id: string;
+            /** Request Id */
+            request_id: string;
+        };
+        /**
          * Segment
          * @description Same field names as F-09's ``SpeechSegment``; ``speaker`` comes with F-32.
          */
@@ -1127,6 +1138,13 @@ export interface components {
              * @description Active standing rules.
              */
             rules?: components["schemas"]["Rule"][];
+            /**
+             * Rule Provenance
+             * @description Per active rule id: the op and request that added it.
+             */
+            rule_provenance?: {
+                [key: string]: components["schemas"]["RuleSource"];
+            };
         };
         /** Track */
         Track: {

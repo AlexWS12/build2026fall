@@ -2030,6 +2030,26 @@
         "title": "Rule",
         "description": "A standing rule, evaluated on every frame against whatever the detectors find.\n\n\"Only I am visible\" is ``category=\"person\", except_identities=[\"id_me\"]``. Fail closed:\na detection whose identity is unknown or unsure is **not** excepted, so it gets masked."
       },
+      "RuleSource": {
+        "properties": {
+          "op_id": {
+            "type": "string",
+            "title": "Op Id"
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "op_id",
+          "request_id"
+        ],
+        "title": "RuleSource",
+        "description": "Which op and request added a standing rule, so the review queue and the UI can say where\na rule's mask came from (F-51)."
+      },
       "Segment": {
         "properties": {
           "start": {
@@ -2393,6 +2413,14 @@
             "type": "array",
             "title": "Rules",
             "description": "Active standing rules."
+          },
+          "rule_provenance": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/RuleSource"
+            },
+            "type": "object",
+            "title": "Rule Provenance",
+            "description": "Per active rule id: the op and request that added it."
           }
         },
         "additionalProperties": false,

@@ -40,6 +40,14 @@ class AudioFilterSpan(Span):
     strength: float | None = None
 
 
+class RuleSource(Model):
+    """Which op and request added a standing rule, so the review queue and the UI can say where
+    a rule's mask came from (F-51)."""
+
+    op_id: str
+    request_id: str
+
+
 class TimelineState(Model):
     schema_version: int = SCHEMA_VERSION
     masks: dict[str, list[MaskSpan]] = Field(
@@ -58,6 +66,10 @@ class TimelineState(Model):
     mutes: list[MuteSpan] = Field(default_factory=list)
     audio_filters: list[AudioFilterSpan] = Field(default_factory=list)
     rules: list[Rule] = Field(default_factory=list, description="Active standing rules.")
+    rule_provenance: dict[str, RuleSource] = Field(
+        default_factory=dict,
+        description="Per active rule id: the op and request that added it.",
+    )
 
     # --- Per-frame lookups (the per-frame renderer and live mode use these) ---------------
 

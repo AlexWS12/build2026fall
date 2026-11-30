@@ -89,5 +89,6 @@
       "strength": null
     }
   ],
-  "rules": []
+  "rules": [],
+  "rule_provenance": {}
 }

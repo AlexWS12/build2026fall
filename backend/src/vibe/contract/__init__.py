@@ -34,7 +34,7 @@ from vibe.contract.ops import (
     Undo,
     Unmute,
 )
-from vibe.contract.state import AudioFilterSpan, MaskSpan, MuteSpan, TimelineState
+from vibe.contract.state import AudioFilterSpan, MaskSpan, MuteSpan, RuleSource, TimelineState
 from vibe.contract.tracks import Keyframe, Track
 
 __all__ = [
@@ -54,6 +54,7 @@ __all__ = [
     "MaskSpan",
     "Mute",
     "MuteSpan",
+    "RuleSource",
     "Op",
     "OpLog",
     "Redo",

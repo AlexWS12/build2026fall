@@ -33,7 +33,14 @@ from vibe.contract.ops import (
     Unmute,
 )
 from vibe.contract.ops import Rule as RuleModel
-from vibe.contract.state import AudioFilterSpan, MaskSpan, MuteSpan, Span, TimelineState
+from vibe.contract.state import (
+    AudioFilterSpan,
+    MaskSpan,
+    MuteSpan,
+    RuleSource,
+    Span,
+    TimelineState,
+)
 
 # --- History: which requests are in effect ------------------------------------------------
 
@@ -181,6 +188,7 @@ def fold(ops: Iterable[Op]) -> TimelineState:
     mutes: dict[str | None, list[_Seg]] = {}
     filters: dict[str, list[_Seg]] = {}
     rules: dict[str, RuleModel] = {}
+    rule_sources: dict[str, RuleSource] = {}
 
     for op in ops:
         if isinstance(op, Undo | Redo) or op.request_id in undone:
@@ -220,10 +228,14 @@ def fold(ops: Iterable[Op]) -> TimelineState:
                 if op.rule.rule_id in rules:
                     raise ContractError(f"{op.op_id}: rule {op.rule.rule_id!r} already exists")
                 rules[op.rule.rule_id] = op.rule
+                rule_sources[op.rule.rule_id] = RuleSource(
+                    op_id=op.op_id, request_id=op.request_id
+                )
             case RemoveRule():
                 if op.rule_id not in rules:
                     raise ContractError(f"{op.op_id}: no active rule {op.rule_id!r}")
                 del rules[op.rule_id]
+                del rule_sources[op.rule_id]
 
     return TimelineState(
         masks={
@@ -279,4 +291,5 @@ def fold(ops: Iterable[Op]) -> TimelineState:
             key=lambda f: f.start,
         ),
         rules=list(rules.values()),
+        rule_provenance=rule_sources,
     )
