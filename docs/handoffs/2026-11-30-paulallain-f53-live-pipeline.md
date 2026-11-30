@@ -65,10 +65,22 @@ Use only the person rule from `live_only_me.jsonl`: the plate rule is refused un
   - output: 30.02 fps.
   
   No red is left on any decoded output frame.
+- **Real detectors and a real webcam** (RTX 3050 Laptop 4 GB, 12th-gen Intel, Windows 11, `torch 2.11.0+cu128`). Detectors: `tv-frcnn-mobile` on the GPU and `yunet:weights=@yunet,threshold=0.6,grow=2.2` on the CPU, every 3, delay 1.0. Gotcha: these are not RTX 5070 numbers.
+
+  | | Synthetic clip 640×360, `--realtime` | Webcam 1280×720, 20 s |
+  |---|---|---|
+  | Frames read / processed / dropped | 240 / 233 / 7 | 610 / 356 / 254 (42 %) |
+  | Masked whole / analysis errors | 0 / 0 | 0 / 0 |
+  | Pipeline per frame p50 / p95 | 0.5 / 45.9 ms | 11.1 / 97.7 ms |
+  | MP4 write p50 | 2.6 ms | 11.1 ms |
+  | Latency p50 / p95 | 1.02 / 1.06 s | 1.33 / 2.05 s |
+  | Output fps | 29.0 | 18.4 |
+
+  - **Masking:** the synthetic clip has no people, so it only measures speed. In the webcam run, five sampled output frames showed the person covered by a blurred box. The other frames weren't checked one by one.
+  - **720p doesn't keep up yet:** detection frames take about 100 ms, so the driver drops the oldest frames (no frame goes out unmasked).
 - **Not tested:**
-  - a real webcam (the webcam test is skipped unless `VIBE_TEST_WEBCAM` is set);
-  - real detectors;
-  - anything on the RTX 5070.
+  - the RTX 5070;
+  - other detectors.
 
   The stub numbers say nothing about real live fps.
 
@@ -78,7 +90,8 @@ Use only the person rule from `live_only_me.jsonl`: the plate rule is refused un
 ## Next steps
 - **Measure on the RTX 5070** with real detectors (YuNet and a person detector), at 720p, running the CLI with `--metrics-json`.
 - **Follow-up work:**
-  - an async detector thread (detection is inline today, so a slow detector drops frames);
+  - an async detector thread (detection is inline today, so a slow detector drops frames; 42 % at 720p on the 3050);
+  - a `--size` CLI flag to ask the webcam for a lower resolution (`WebcamSource` already takes `size`);
   - head boxes for missed faces on the live path (D-022 is offline only), so "blur faces" is less safe live for now;
   - F-54: a virtual camera sink;
   - F-55: `set_masker` / rules mid-stream;
