@@ -1,5 +1,5 @@
 import { useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
-import type { TimelineState, Track } from '../api/types'
+import type { Rule, TimelineState, Track } from '../api/types'
 import { Panel } from './Panel'
 import { outputDuration } from './preview'
 import { fallbackDuration, formatTime, keptRange, lanesOf } from './timeline'
@@ -251,13 +251,30 @@ export function TimelineView({
         </div>
         {state.rules.length > 0 && (
           <p className={styles.rules}>
-            Standing rules:{' '}
-            {state.rules
-              .map((r) => `mask every ${r.category} except ${r.except_identities.join(', ') || 'nobody'}`)
-              .join('; ')}
+            Standing rules: {state.rules.map(describeRule).join('; ')}
           </p>
         )}
       </div>
     </Panel>
   )
+}
+
+const RULE_EFFECT: Record<Rule['effect']['type'], string> = {
+  blur: 'blur',
+  pixelate: 'pixelate',
+  box: 'black box',
+}
+
+/** A standing rule (F-51) in plain words: "blur every face (whole video)". */
+function describeRule(rule: Rule): string {
+  const what = `${RULE_EFFECT[rule.effect.type]} every ${rule.category.replace(/_/g, ' ')}`
+  const except = rule.except_identities.length ? ` except ${rule.except_identities.join(', ')}` : ''
+  const r = rule.time_range
+  const when =
+    r === null || (r.start === 0 && r.end === null)
+      ? 'whole video'
+      : r.end === null
+        ? `${formatTime(r.start)} on`
+        : `${formatTime(r.start)}–${formatTime(r.end)}`
+  return `${what}${except} (${when})`
 }

@@ -16,6 +16,7 @@ _NOUNS = {
     "license_plate": ("license plate", "license plates"),
 }
 _MASKED = {"blur": "Blurred", "pixelate": "Pixelated", "box": "Covered"}
+_RULED = {"blur": "blurred", "pixelate": "pixelated", "box": "covered with a black box"}
 
 
 def clock(seconds: float) -> str:
@@ -98,6 +99,15 @@ def _sentence(plan: Plan, step: StepReport, steps: dict[str, StepReport]) -> str
             return f"Added noise reduction to {when}."
         case "isolate_voice":
             return f"Turned down everything but the voices over {when}."
+        case "add_rule":
+            one = _NOUNS.get(args["category"], (args["category"],))[0]
+            effect = _RULED.get(args["effect"]["type"], "hidden")
+            return f"From now on, every {one} is {effect} ({when})."
+        case "remove_rule":
+            many = _NOUNS.get(args["category"], ("", args["category"]))[1]
+            removed = (step.result or {}).get("removed") or [None]
+            ranges = "; ".join(_when(r) for r in removed)
+            return f"Stopped the standing rule for {many} ({ranges})."
         case "undo":
             return "Undid the last edit."
         case "redo":

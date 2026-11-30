@@ -177,3 +177,31 @@ test('pressing and dragging over the timeline moves the playhead until the point
   expect(onSeek.mock.calls.map(([t]) => t)).toEqual([5, 7.5, 10])
   rect.mockRestore()
 })
+
+test('standing rules are listed in plain words, with their time', () => {
+  const ruled: TimelineState = {
+    ...empty,
+    rules: [
+      {
+        rule_id: 'rule_1',
+        category: 'face',
+        except_identities: [],
+        effect: { type: 'blur', padding: 0.15, strength: null },
+        time_range: null,
+      },
+      {
+        rule_id: 'rule_2',
+        category: 'license_plate',
+        except_identities: ['id_me'],
+        effect: { type: 'box', padding: 0.15, strength: null },
+        time_range: { start: 10, end: null },
+      },
+    ],
+  }
+  render(<TimelineView state={ruled} duration={30} />)
+  expect(
+    screen.getByText(
+      'Standing rules: blur every face (whole video); black box every license plate except id_me (0:10 on)',
+    ),
+  ).toBeInTheDocument()
+})
