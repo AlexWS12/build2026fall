@@ -80,6 +80,7 @@ Status: `idea` → `planned` → `in progress` → `done` (or `dropped`, with a 
 | F-61 | Captions / subtitles from the transcript | Stretch | F-31 | done | paulallain, `paulallain/f61-captions`: `.srt` / `.vtt` downloads and a CC toggle in the player, following cuts and mutes; burn-in is a follow-up. Merged in #51. |
 | F-62 | Multi-clip projects (join, reorder) | Stretch | F-20 | idea | |
 | F-63 | Background replacement and other generative edits | Stretch | F-15 | idea | |
+| F-65 | **Generated tools**: for a request no tool covers, a model writes a per-frame function that is checked, run apart and previewed (Gemini free tier; Claude as a paid opt-in later) | Stretch | F-04, F-44 | in progress | alex, `alex/f65-generated-tools`: phase 1 (module, sandbox, stub + Gemini, CLI preview; off by default). Phase 2 after the demo: an op, the planner fallback, the UI, a Claude backend, real isolation. ARCHITECTURE "Generated tools", D-025 (Proposed) |
 
 ## Notes for whoever plans the sprints
 - **There are 10 people and no sub-teams.** Each sprint assigns features (or parts of them) to individuals. Two people on one feature should split it by files, not share them.
