@@ -1,0 +1,209 @@
+"""The real-time driver: a capture thread reads the source, the main thread runs the pipeline.
+
+``run_realtime`` is the loop a live run uses. One capture thread iterates the source and puts
+``(frame, captured_at)`` into a bounded queue. The main thread takes frames from the queue, pushes
+them through the ``LivePipeline``, and writes each frame that leaves it to the sink.
+
+The driver never falls further behind than the queue. When the queue is full, the oldest queued
+frame is dropped and counted in ``LiveMetrics.dropped``. Order is kept, so the pipeline still
+sees increasing stream time.
+
+Detection runs inline on the main thread, inside ``pipeline.push``. A slow detector therefore
+slows the main thread and makes the driver drop frames. Moving detection to its own thread is a
+follow-up.
+"""
+
+import logging
+import queue
+import threading
+import time
+from collections.abc import Callable
+from typing import Any
+
+from vibe.live.metrics import LiveMetrics
+from vibe.live.pipeline import LivePipeline, OutputFrame
+from vibe.live.sink import FrameSink
+from vibe.live.source import FrameSource
+
+logger = logging.getLogger(__name__)
+
+QUEUE_POLL_S = 0.05
+"""How often the main thread wakes up while waiting for a frame, to check ``stop``."""
+
+_END = object()
+"""Put on the queue once by the capture thread after its last frame or its error."""
+
+
+class _Capture:
+    """The capture thread. It reads the source and puts frames on the queue, never blocking."""
+
+    def __init__(
+        self,
+        source: FrameSource,
+        out: "queue.Queue[Any]",
+        metrics: LiveMetrics,
+        clock: Callable[[], float],
+    ) -> None:
+        self._source = source
+        self._queue = out
+        self._metrics = metrics
+        self._clock = clock
+        self._halt = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="live-capture", daemon=True)
+        self.error: BaseException | None = None
+        """The exception the source raised, if any. Read it after ``join``."""
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def halt(self) -> None:
+        """Ask the thread to stop after the frame it is reading now."""
+        self._halt.set()
+
+    def join(self) -> None:
+        """Wait for the thread to finish. It only blocks on the source, never on the queue."""
+        self._thread.join()
+
+    def _run(self) -> None:
+        try:
+            iterator = iter(self._source)
+            while not self._halt.is_set():
+                with self._metrics.time("capture"):
+                    try:
+                        frame = next(iterator)
+                    except StopIteration:
+                        break
+                self._put((frame, self._clock()))
+        except BaseException as exc:  # stored and re-raised by the main thread
+            self.error = exc
+        finally:
+            self._put(_END)
+
+    def _put(self, item: Any) -> None:
+        """Put ``item`` on the queue. If the queue is full, drop its oldest item to make room."""
+        while True:
+            try:
+                self._queue.put_nowait(item)
+                return
+            except queue.Full:
+                try:
+                    dropped = self._queue.get_nowait()
+                except queue.Empty:  # the main thread took one first; try again
+                    continue
+                if dropped is not _END:
+                    self._metrics.record_dropped()
+
+
+def run_realtime(
+    source: FrameSource,
+    pipeline: LivePipeline,
+    sink: FrameSink,
+    *,
+    metrics: LiveMetrics | None = None,
+    queue_size: int = 8,
+    stop: threading.Event | None = None,
+    clock: Callable[[], float] = time.monotonic,
+) -> LiveMetrics:
+    """Run ``source`` through ``pipeline`` into ``sink`` in real time, and return the metrics.
+
+    The run ends when the source is exhausted, when ``stop`` is set, or on Ctrl+C (KeyboardInterrupt
+    in the main thread). Each of those flushes the pipeline, so every frame still held is written,
+    then closes the sink and the source. Ctrl+C returns normally, as a stop.
+
+    If the source raises, the frames it produced before the error are still written, then the
+    sink and source are closed and the error is re-raised. An error from the sink or the
+    pipeline is re-raised after the sink and source are closed; the pipeline is not flushed then,
+    since the sink is no longer usable.
+
+    ``queue_size`` is how many captured frames may wait for the main thread. ``clock`` times the
+    capture of each frame (``captured_at``); it is not the same as the metrics clock.
+    """
+    if queue_size < 1:
+        raise ValueError(f"queue_size must be at least 1, got {queue_size}")
+    metrics = metrics if metrics is not None else LiveMetrics()
+    frames: queue.Queue[Any] = queue.Queue(queue_size)
+    capture = _Capture(source, frames, metrics, clock)
+    captured_at: dict[int, float] = {}
+
+    capture.start()
+    try:
+        try:
+            _pump(frames, pipeline, sink, metrics, clock, captured_at, stop)
+        except KeyboardInterrupt:
+            logger.info("live run interrupted; flushing the pipeline and stopping")
+        _finish(pipeline, sink, metrics, clock, captured_at)
+    finally:
+        capture.halt()
+        capture.join()
+        _count_leftovers(frames, metrics)
+        try:
+            sink.close()
+        finally:
+            source.close()
+
+    if capture.error is not None:
+        raise capture.error
+    return metrics
+
+
+def _pump(
+    frames: "queue.Queue[Any]",
+    pipeline: LivePipeline,
+    sink: FrameSink,
+    metrics: LiveMetrics,
+    clock: Callable[[], float],
+    captured_at: dict[int, float],
+    stop: threading.Event | None,
+) -> None:
+    """Push frames through the pipeline until the source ends or ``stop`` is set."""
+    while stop is None or not stop.is_set():
+        try:
+            item = frames.get(timeout=QUEUE_POLL_S)
+        except queue.Empty:
+            continue
+        if item is _END:
+            return
+        frame, taken_at = item
+        captured_at[frame.index] = taken_at
+        with metrics.time("pipeline"):
+            outs = pipeline.push(frame)
+        _write(outs, sink, metrics, clock, captured_at)
+
+
+def _finish(
+    pipeline: LivePipeline,
+    sink: FrameSink,
+    metrics: LiveMetrics,
+    clock: Callable[[], float],
+    captured_at: dict[int, float],
+) -> None:
+    """End of stream: write every frame the pipeline still holds."""
+    with metrics.time("pipeline"):
+        outs = pipeline.finish()
+    _write(outs, sink, metrics, clock, captured_at)
+
+
+def _write(
+    outs: list[OutputFrame],
+    sink: FrameSink,
+    metrics: LiveMetrics,
+    clock: Callable[[], float],
+    captured_at: dict[int, float],
+) -> None:
+    for out in outs:
+        with metrics.time("write"):
+            sink.write(out.image, out.t)
+        taken_at = captured_at.pop(out.index, None)
+        if taken_at is not None:
+            metrics.frame_out(clock() - taken_at)
+
+
+def _count_leftovers(frames: "queue.Queue[Any]", metrics: LiveMetrics) -> None:
+    """Frames still queued when the run stopped early were never pushed. Count them as dropped."""
+    while True:
+        try:
+            item = frames.get_nowait()
+        except queue.Empty:
+            return
+        if item is not _END:
+            metrics.record_dropped()
