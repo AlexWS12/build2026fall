@@ -12,17 +12,37 @@ Nothing on the per-frame path calls the network. Models and rules are loaded bef
 starts. If a frame cannot be analysed or masked in time, it is masked whole (fail closed), so a
 raw frame never leaves the pipeline.
 
-This package currently holds the frame sources only. ``LiveFrame`` is one captured frame,
-``FileSource`` plays a video file as a camera would, and ``WebcamSource`` reads a real camera
-through PyAV.
+Modules: ``source`` (``LiveFrame``, ``FileSource``, ``WebcamSource``), ``analyze``
+(``LiveAnalyzer``), ``buffer`` (``DelayBuffer``), ``pipeline`` (``LivePipeline``, the fail-closed
+core), ``sink`` (``FileSink``, ``NullSink``), ``metrics`` (``LiveMetrics``) and ``realtime``
+(``run_realtime``, the capture thread and the drop-oldest queue). Standing rules plug into the
+pipeline's ``Masker`` once F-51 is on main.
 """
 
+from vibe.live.analyze import LiveAnalyzer
+from vibe.live.buffer import DelayBuffer
+from vibe.live.errors import LiveError
+from vibe.live.metrics import LiveMetrics
+from vibe.live.pipeline import LivePipeline, Masker, OutputFrame
+from vibe.live.realtime import run_realtime
+from vibe.live.sink import FileSink, FrameSink, NullSink
 from vibe.live.source import FileSource, FrameSource, LiveFrame, WebcamSource, webcam_input
 
 __all__ = [
+    "DelayBuffer",
+    "FileSink",
     "FileSource",
+    "FrameSink",
     "FrameSource",
+    "LiveAnalyzer",
+    "LiveError",
     "LiveFrame",
+    "LiveMetrics",
+    "LivePipeline",
+    "Masker",
+    "NullSink",
+    "OutputFrame",
     "WebcamSource",
+    "run_realtime",
     "webcam_input",
 ]
