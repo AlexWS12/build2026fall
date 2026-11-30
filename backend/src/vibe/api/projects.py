@@ -7,6 +7,7 @@
     POST /api/projects/{id}/requests        a chat request: plan it, run it, reply
     GET  /api/projects/{id}/messages        the chat so far
     GET  /api/projects/{id}/state           the timeline state
+    GET  /api/projects/{id}/captions        subtitles (SRT or WebVTT) from the cached transcript
     GET  /api/projects/{id}/history         the requests in the log; what undo and redo would do
     POST /api/projects/{id}/undo, /redo     through the toolbox, like any other edit
     POST /api/projects/{id}/trim            keep only a range (the timeline's trim handles)
@@ -41,7 +42,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import Field, ValidationError
 
 from vibe.agent import (
@@ -69,7 +70,7 @@ from vibe.contract import Redo, TimelineState, Track, Undo, fold, new_id
 from vibe.contract.common import Model, Source
 from vibe.modules import ModuleError, NoAnalysis, run_analysis
 from vibe.modules.denoise import cached_noise_profile
-from vibe.modules.transcribe import Transcript, transcribe_video
+from vibe.modules.transcribe import Transcript, cached_transcript, transcribe_video
 from vibe.modules.vision import (
     AmbiguousAnalysis,
     CacheError,
@@ -85,7 +86,10 @@ from vibe.render import (
     ReviewItem,
     UnsupportedEdit,
     export,
+    make_cues,
     review_queue,
+    to_srt,
+    to_vtt,
 )
 from vibe.storage import ChatRecord, PendingPreview, Project, ProjectInfo, Storage, StorageError
 from vibe.toolbox import UI_TOOLS
@@ -466,6 +470,72 @@ def _lost_preview(record: ChatRecord) -> ChatMessage:
 def get_state(project_id: str, storage: StorageDep) -> TimelineState:
     """The project's timeline state, folded from its op log."""
     return _open(storage, project_id).state()
+
+
+_CAPTION_FORMATS = {
+    "srt": ("application/x-subrip; charset=utf-8", to_srt),
+    "vtt": ("text/vtt; charset=utf-8", to_vtt),
+}
+_SAFE_FILENAME = re.compile(r"[A-Za-z0-9 ._()-]+")
+
+
+def _caption_filename(name: str, ext: str) -> str:
+    """The download name: the project's name when it is plain ASCII with no quotes, else
+    ``captions``, so the header never needs escaping."""
+    stem = name if _SAFE_FILENAME.fullmatch(name) else "captions"
+    return f"{stem}.{ext}"
+
+
+@router.get(
+    "/{project_id}/captions",
+    response_class=Response,
+    responses={
+        200: {
+            "description": "The captions file.",
+            "content": {
+                "application/x-subrip": {"schema": {"type": "string"}},
+                "text/vtt": {"schema": {"type": "string"}},
+            },
+        }
+    },
+)
+def get_captions(
+    project_id: str,
+    storage: StorageDep,
+    format: Literal["srt", "vtt"] = "vtt",  # noqa: A002 (the query parameter's name)
+    timing: Literal["output", "source"] = "output",
+) -> Response:
+    """Subtitles (F-61) made from the cached transcript and the timeline as it is now.
+
+    ``timing=output`` (default) times the cues for the cut video, so they fit an export;
+    ``source`` keeps the original video's times. Cut words are dropped and muted words are
+    hidden. Read-only, like ``/state``: it never transcribes (404 until the video has a
+    transcript; 503 when the cached one is unreadable), takes no lock, and it does not refuse
+    while a preview is waiting: captions follow the timeline that has been applied, not the
+    proposal.
+    """
+    project = _open(storage, project_id)
+    try:
+        transcript = cached_transcript(storage, project.info.video)
+    except ModuleError as e:  # a corrupt cache: the log names the file to delete
+        logger.warning("the cached transcript of %s can't be used: %s", project.id, e)
+        raise HTTPException(
+            status_code=503, detail="this video's cached transcript can't be read"
+        ) from e
+    if transcript is None:
+        raise HTTPException(status_code=404, detail="no transcript yet: transcribe the video first")
+    duration = _probe(storage, project).duration
+    cues = make_cues(transcript, project.state(), timing=timing, duration=duration)
+    media_type, write = _CAPTION_FORMATS[format]
+    filename = _caption_filename(project.info.name, format)
+    return Response(
+        write(cues),
+        media_type=media_type,
+        headers={
+            "Cache-Control": "no-store",
+            "Content-Disposition": f'inline; filename="{filename}"',
+        },
+    )
 
 
 @router.post("/{project_id}/transcript")

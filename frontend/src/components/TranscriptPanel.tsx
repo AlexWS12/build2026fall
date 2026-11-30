@@ -14,6 +14,7 @@ export function TranscriptPanel({
   disabled,
   busy,
   error,
+  captions,
   className,
   onTranscribe,
 }: {
@@ -22,6 +23,8 @@ export function TranscriptPanel({
   disabled: boolean
   busy: boolean
   error: string | null
+  /** Subtitle file URLs (F-61), timed for the video as it exports now. */
+  captions?: { srt: string; vtt: string } | null
   className?: string
   onTranscribe: () => void
 }) {
@@ -46,6 +49,19 @@ export function TranscriptPanel({
       {busy && <p className={styles.hint}>Transcribing…</p>}
       {error && <p role="alert">{error}</p>}
       {transcript && transcript.segments.length === 0 && <p className={styles.hint}>No speech found.</p>}
+      {transcript && transcript.segments.length > 0 && captions?.srt && captions.vtt && (
+        <p
+          className={styles.downloads}
+          title="Subtitles for the video as it is now, after its cuts and mutes"
+        >
+          <a href={captions.srt} download>
+            Download .srt
+          </a>
+          <a href={captions.vtt} download>
+            Download .vtt
+          </a>
+        </p>
+      )}
       {transcript && transcript.segments.length > 0 && (
         <ol className={styles.segments} aria-label="Transcript segments">
           {transcript.segments.map((segment, i) => (

@@ -28,6 +28,11 @@ export interface ApiClient {
   getProject(projectId: string): Promise<ProjectDetail>
   /** Where the project's source video plays from. */
   videoUrl(projectId: string): string
+  /**
+   * The project's subtitles as a file (F-61). `output` timing fits an export of the current
+   * timeline (the default); `source` fits the original video, which is what the player plays.
+   */
+  captionsUrl(projectId: string, format: 'srt' | 'vtt', timing?: 'output' | 'source'): string
   /** Send a chat request; the agent plans it and the server applies it to the timeline. */
   sendRequest(projectId: string, text: string): Promise<ChatReply>
   /** The cut or keep waiting for a go-ahead, or null when none waits (F-44). */
@@ -114,6 +119,8 @@ export const httpClient: ApiClient = {
   },
   getProject: (projectId) => call(project(projectId)),
   videoUrl: (projectId) => project(projectId, '/video'),
+  captionsUrl: (projectId, format, timing = 'output') =>
+    project(projectId, `/captions?format=${format}&timing=${timing}`),
   sendRequest: (projectId, text) =>
     call(project(projectId, '/requests'), {
       method: 'POST',

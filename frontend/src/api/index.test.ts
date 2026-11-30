@@ -54,3 +54,13 @@ test('decides once, so one session never mixes the two', async () => {
   await Promise.all([client.health(), client.listProjects(), client.getState('prj_mock')])
   expect(health).toHaveBeenCalledTimes(1)
 })
+
+test('the real client builds caption URLs, output timing by default', async () => {
+  const { httpClient } = await import('./client')
+  expect(httpClient.captionsUrl('p 1', 'srt')).toBe(
+    '/api/projects/p%201/captions?format=srt&timing=output',
+  )
+  expect(httpClient.captionsUrl('p1', 'vtt', 'source')).toBe(
+    '/api/projects/p1/captions?format=vtt&timing=source',
+  )
+})
