@@ -643,8 +643,8 @@ def add_rule(args: AddRuleArgs, ctx: ToolContext) -> EditResult:
         )
     if not any(t.label == args.category and t.source == "detector" for t in ctx.tracks):
         raise ToolError(
-            f"add_rule: no {args.category} was detected in this video, so a detector for it may "
-            "not have run and the rule can't be checked"
+            f"add_rule: no {args.category.replace('_', ' ')} was detected in this video, so a "
+            "detector for it may not have run and the rule can't be checked"
         )
     if args.time_range is not None and ctx.duration is not None:
         # _write checks op.time_range; a rule keeps its range inside the rule.
@@ -664,7 +664,8 @@ def remove_rule(args: RemoveRuleArgs, ctx: ToolContext) -> RemoveRuleResult:
     with _timeline_errors("remove_rule"):
         rules = [r for r in ctx.log.state().rules if r.category == args.category]
     if not rules:
-        raise ToolError(f"remove_rule: there's no standing rule for {args.category}")
+        what = args.category.replace("_", " ")
+        raise ToolError(f"remove_rule: there's no standing rule for {what}")
     ops = [
         RemoveRule(request_id=ctx.request_id, source=ctx.source, rule_id=r.rule_id) for r in rules
     ]

@@ -64,7 +64,7 @@ def check_rule_coverage(state: TimelineState, tracks: Iterable[Track]) -> None:
     found = {t.label for t in tracks if t.source == "detector"}
     missing = sorted({r.category for r in state.rules} - found)
     if missing:
-        names = ", ".join(missing)
+        names = ", ".join(m.replace("_", " ") for m in missing)
         raise UnsupportedEdit(
             f"no {names} was detected in this video, so a detector for it may not have run "
             "and a standing rule can't be checked"

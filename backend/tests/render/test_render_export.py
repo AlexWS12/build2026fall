@@ -278,7 +278,7 @@ def test_standing_rule_nothing_was_detected_for_is_refused_and_writes_nothing(
     plates = Rule(rule_id="rule_2", category="license_plate", effect=Effect(type="pixelate"))
     state = state_of(AddRule(request_id="r", source="agent", rule=plates))
     tracks = [person("trk_1", OTHER_BOX, None)]
-    with pytest.raises(UnsupportedEdit, match="license_plate"):
+    with pytest.raises(UnsupportedEdit, match="no license plate was detected"):
         export(pattern_clip, state, tracks, tmp_path / "out.mp4", analysed=True)
     assert list(tmp_path.iterdir()) == []
 

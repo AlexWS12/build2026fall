@@ -323,7 +323,7 @@ def test_without_rules_the_analysed_flag_is_not_needed() -> None:
 
 
 def test_coverage_refuses_a_label_no_detector_found() -> None:
-    with pytest.raises(UnsupportedEdit, match="license_plate"):
+    with pytest.raises(UnsupportedEdit, match="no license plate was detected"):
         check_rule_coverage(state_of(rule("license_plate")), [track("trk_1", label="person")])
 
 

@@ -134,7 +134,7 @@ def test_stopping_a_rule_that_isnt_there_says_so() -> None:
 def test_a_rule_for_something_not_detected_says_so() -> None:
     ok, reply = said("always pixelate license plates", OpLog())
     assert not ok
-    assert reply.startswith("I couldn't do that: no license_plate was detected in this video")
+    assert reply.startswith("I couldn't do that: no license plate was detected in this video")
     assert reply.endswith("Nothing was changed.")
 
 
