@@ -97,6 +97,17 @@ describe('TargetLayer', () => {
     expect(onBox).not.toHaveBeenCalled()
   })
 
+  test('a long, thin drag is a box, not a click', () => {
+    // #50 review: 0.6 wide and 0.008 high, like a licence plate in a wide shot.
+    const { surface, onPoint, onBox } = layer()
+    drag(surface, [20, 50], [140, 50.8])
+    expect(onPoint).not.toHaveBeenCalled()
+    const [[box]] = onBox.mock.calls
+    expect(box[0]).toBeCloseTo(0.1)
+    expect(box[2]).toBeCloseTo(0.7)
+    expect(box[3] - box[1]).toBeCloseTo(0.008)
+  })
+
   test('a drag sends the box, whichever way it was drawn', () => {
     const { surface, onBox } = layer()
     drag(surface, [150, 80], [100, 40]) // up and to the left

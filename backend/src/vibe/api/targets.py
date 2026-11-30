@@ -210,6 +210,11 @@ def _follow_and_mask(
             label=body.label,
             index=index,
         )
+    except ValidationError as e:  # a ValueError too: caught first, it isn't about the video
+        logger.exception("following a box in project %s made a bad track", project.id)
+        raise HTTPException(
+            status_code=500, detail="couldn't follow this box: the follower made a bad track"
+        ) from e
     except (VideoError, OSError, ValueError) as e:
         logger.exception("following a box in project %s failed", project.id)
         raise HTTPException(status_code=500, detail="couldn't read this project's video") from e

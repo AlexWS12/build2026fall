@@ -19,6 +19,7 @@ from test_api_projects import (  # noqa: F401
 )
 
 from vibe.api import projects, targets
+from vibe.contract import Keyframe
 from vibe.storage import Storage
 
 W, H, FPS, SECONDS = 160, 96, 20, 3
@@ -274,6 +275,26 @@ def test_a_failed_mask_takes_the_drawn_track_back(
 
     assert response.status_code == 500
     assert "disk" not in response.json()["detail"]
+    assert storage.open_project(project_id).user_tracks() == []
+    assert log_bytes(storage, project_id) == before
+
+
+def test_a_track_the_contract_refuses_is_not_called_a_video_error(
+    client: TestClient, storage: Storage, target_clip: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # #50 review: pydantic's ValidationError is a ValueError, which the route reads as "couldn't
+    # read the video". It gets its own message now.
+    project_id = upload(client, target_clip)["project_id"]
+    before = log_bytes(storage, project_id)
+
+    def bad_track(*args: object, **kwargs: object) -> None:
+        Keyframe(t=0, box=(0.5, 0.1, 0.5, 0.2), conf=1.0, state="user")  # x1 == x2
+
+    monkeypatch.setattr(targets, "follow_box", bad_track)
+    response = target(client, project_id, t=1.0, box=at(20))
+
+    assert response.status_code == 500
+    assert response.json()["detail"] == "couldn't follow this box: the follower made a bad track"
     assert storage.open_project(project_id).user_tracks() == []
     assert log_bytes(storage, project_id) == before
 

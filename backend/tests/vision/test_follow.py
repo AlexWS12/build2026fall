@@ -13,7 +13,10 @@ import pytest
 
 from vibe.contract import Track
 from vibe.modules.vision.follow import (
+    BoxFollower,
     FollowSettings,
+    _normalized,
+    _Rect,
     follow_box,
     follow_frames,
     ncc,
@@ -165,7 +168,9 @@ def test_stops_when_the_target_walks_out_of_the_frame() -> None:
     assert all(0 <= v <= 1 for k in keyframes for v in k.box)
 
 
-def test_follows_a_target_that_grows() -> None:
+def growing() -> tuple[tuple[float, np.ndarray], list[tuple[float, np.ndarray]]]:
+    """A target at (40, 30) that grows from 24 × 20 to 37 × 31 over 1.1 s: the start frame,
+    then the frames after it."""
     sizes = [(20 + i, 24 + round(1.2 * i)) for i in range(0, 12)]
     big = resize(PATCH, 40, 48)
 
@@ -173,12 +178,49 @@ def test_follows_a_target_that_grows() -> None:
         h, w = sizes[i]
         return scene(40, 30, patch=resize(big, h, w))
 
-    frames = [(i / 10, frame(i)) for i in range(1, 12)]
-    keyframes, stopped = follow_frames((0.0, frame(0)), norm_box(40, 30), frames)
+    return (0.0, frame(0)), [(i / 10, frame(i)) for i in range(1, 12)]
+
+
+def test_follows_a_target_that_grows() -> None:
+    start, frames = growing()
+    keyframes, stopped = follow_frames(start, norm_box(40, 30), frames)
     assert not stopped
     x1, y1, x2, y2 = px(keyframes[-1].box)
     assert (x2 - x1) > 24 * 1.15  # the box grew with the target
     assert (x1, y1) == pytest.approx((40, 30), abs=2.5)
+
+
+def test_the_box_never_grows_past_max_scale() -> None:
+    # #50 review: every good match can change the size a little, so without a limit the box
+    # can creep on noisy footage. The target here grows to about 1.5 times its drawn size.
+    start, frames = growing()
+    keyframes, _ = follow_frames(start, norm_box(40, 30), frames, FollowSettings(max_scale=1.1))
+    widths = [px(k.box)[2] - px(k.box)[0] for k in keyframes]
+    assert widths
+    assert max(widths) <= 24 * 1.1 + 0.01
+
+
+def test_a_target_found_again_after_weak_steps_keeps_its_own_speed() -> None:
+    # #50 review: the move found on reacquiring is spread over the steps the target wasn't
+    # seen in. Otherwise the next prediction adds the whole multi-step move again.
+    follower = BoxFollower()
+    follower.start(scene(30, 40), norm_box(30, 40))
+    follower.step(scene(34, 40))  # 4 px a step
+    for _ in range(3):
+        follower.step(BACKGROUND + 0.0)  # hidden: weak steps
+    found, score = follower.step(scene(50, 40))  # seen again, 4 steps after the last sighting
+    assert score > 0.9
+    assert found.x == pytest.approx(50, abs=0.5)
+    predicted, score = follower.step(BACKGROUND + 0.0)  # weak: the box goes where predicted
+    assert score < FollowSettings().lost_below
+    assert predicted.x == pytest.approx(54, abs=0.5)  # one step of 4 px, not 16
+
+
+def test_a_sliver_that_rounds_to_nothing_is_not_a_box() -> None:
+    # #50 review: wider than _EPS before rounding, but both sides round to 0.12345, and the
+    # contract refuses a box with x1 == x2.
+    assert _normalized(_Rect(123.452, 10.0, 0.002, 20.0), (100, 1000)) is None
+    assert _normalized(_Rect(10.0, 10.0, 20.0, 20.0), (100, 1000)) == (0.01, 0.1, 0.03, 0.3)
 
 
 # --- work_size -------------------------------------------------------------------------------

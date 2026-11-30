@@ -61,11 +61,9 @@ export function TargetLayer({
       onPoint(drag.from)
       return
     }
-    // A box needs some height and width; a flat drag along one edge is taken as a click.
-    if (Math.abs(x1 - x0) < CLICK_SLOP || Math.abs(y1 - y0) < CLICK_SLOP) {
-      onPoint(drag.from)
-      return
-    }
+    // Past the slop either way it's a box, even a long thin one (a licence plate in a wide
+    // shot). The server takes boxes down to 0.5% a side and says so in the chat when one is
+    // thinner, rather than the drag quietly turning into a click on something else.
     onBox([Math.min(x0, x1), Math.min(y0, y1), Math.max(x0, x1), Math.max(y0, y1)])
   }
 

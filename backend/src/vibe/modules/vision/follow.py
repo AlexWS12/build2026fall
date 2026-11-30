@@ -61,6 +61,16 @@ class FollowSettings(Model):
     scales: tuple[float, ...] = Field(
         default=(0.95, 1.0, 1.05), min_length=1, description="Box size changes tried per step."
     )
+    min_scale: float = Field(
+        default=0.5,
+        gt=0,
+        le=1,
+        description="The smallest the box gets, as a share of the drawn size. Every good match "
+        "can change the size a little, so on noisy footage it would otherwise creep.",
+    )
+    max_scale: float = Field(
+        default=2.0, ge=1, description="The biggest the box gets, as a multiple of the drawn size."
+    )
     uncertain_below: float = Field(
         default=0.6, ge=0, le=1, description="A match under this is an uncertain keyframe."
     )
@@ -187,6 +197,7 @@ class BoxFollower:
         self._rect: _Rect | None = None
         self._velocity = (0.0, 0.0)
         self._scale = 1.0
+        self._misses = 0  # weak steps since the last good match
         self._size = (0, 0)  # frame (height, width)
 
     def start(self, frame: np.ndarray, box: Box) -> None:
@@ -200,6 +211,7 @@ class BoxFollower:
         self._rect = _Rect(float(x0), float(y0), float(tw), float(th))
         self._velocity = (0.0, 0.0)
         self._scale = 1.0
+        self._misses = 0
         self._size = (h, w)
 
     def step(self, frame: np.ndarray) -> tuple[_Rect, float]:
@@ -212,8 +224,12 @@ class BoxFollower:
         prev = self._rect
         px, py = prev.cx + self._velocity[0], prev.cy + self._velocity[1]
         best: tuple[float, _Rect, float] | None = None  # (score, rect, scale)
+        tried: set[float] = set()
         for factor in self.settings.scales:
-            scale = self._scale * factor
+            scale = min(max(self._scale * factor, self.settings.min_scale), self.settings.max_scale)
+            if scale in tried:  # clamped onto a size already tried
+                continue
+            tried.add(scale)
             bw, bh = tw * scale, th * scale
             margin = self.settings.search * max(bw, bh)
             sx0 = max(0, math.floor(px - bw / 2 - margin))
@@ -227,18 +243,24 @@ class BoxFollower:
             scores = ncc(resize(region, rh, rw), self._template)
             iy, ix = np.unravel_index(int(np.argmax(scores)), scores.shape)
             score = float(scores[iy, ix])
-            if factor != 1.0:
+            if scale != self._scale:
                 score *= 0.98  # prefer keeping the size: size changes drift on noise
             rect = _Rect(sx0 + ix * region.shape[1] / rw, sy0 + iy * region.shape[0] / rh, bw, bh)
             if best is None or score > best[0]:
                 best = (score, rect, scale)
         if best is None:  # the search area is smaller than the box: nothing to compare
+            self._misses += 1
             return self._predicted(px, py), 0.0
         score, rect, scale = best
         score = max(0.0, score)
         if score < self.settings.lost_below:
+            self._misses += 1
             return self._predicted(px, py), score
-        self._velocity = (rect.cx - prev.cx, rect.cy - prev.cy)
+        # The box last moved when it was last seen: after weak steps, the move found now is
+        # spread over all of them, or the next prediction would add the whole move again.
+        steps = self._misses + 1
+        self._velocity = ((rect.cx - prev.cx) / steps, (rect.cy - prev.cy) / steps)
+        self._misses = 0
         self._rect = rect
         self._scale = scale
         if score >= self.settings.uncertain_below and self.settings.learn_rate > 0:
@@ -271,13 +293,16 @@ class BoxFollower:
 
 
 def _normalized(rect: _Rect, size: tuple[int, int]) -> Box | None:
-    """``rect`` clipped to the frame and normalized, or ``None`` if nothing of it is left."""
+    """``rect`` clipped to the frame and normalized, or ``None`` if nothing of it is left. The
+    check is made after rounding: a sliver at the frame's edge can round to ``x1 == x2``, which
+    the contract's ``Keyframe`` refuses."""
     h, w = size
-    x1, y1 = max(0.0, rect.x / w), max(0.0, rect.y / h)
-    x2, y2 = min(1.0, (rect.x + rect.w) / w), min(1.0, (rect.y + rect.h) / h)
+    x1, y1 = round(max(0.0, rect.x / w), 5), round(max(0.0, rect.y / h), 5)
+    x2 = round(min(1.0, (rect.x + rect.w) / w), 5)
+    y2 = round(min(1.0, (rect.y + rect.h) / h), 5)
     if x2 - x1 < _EPS or y2 - y1 < _EPS:
         return None
-    return (round(x1, 5), round(y1, 5), round(x2, 5), round(y2, 5))
+    return (x1, y1, x2, y2)
 
 
 # --- One direction, then both ---------------------------------------------------------------
