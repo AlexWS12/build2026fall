@@ -232,7 +232,9 @@ def test_a_standing_rule_masks_the_tracks_with_its_label(
     assert out[INSIDE].mean() < 5  # the rule's black box
     assert src[INSIDE].mean() > 30  # and the clip isn't dark there to begin with
     assert result.issues == ()
-    assert result.audit.rules_not_audited == ("rule_1",)  # audited from Phase 2 on
+    assert result.audit.rules_not_audited == ()
+    assert [(s.track_id, s.rule_id) for s in result.audit.spans] == [("trk_1", "rule_1")]
+    assert result.audit.clean
 
 
 def test_the_cli_prints_the_audit(

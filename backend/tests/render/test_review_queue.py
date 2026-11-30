@@ -211,3 +211,50 @@ def test_standing_rules_are_reported_not_audited() -> None:
     )
     queue = review_queue(state_of(rule), [], duration=3)
     assert queue.rules_not_audited == ["rule_1"]
+
+
+# --- Standing rules (F-51) ----------------------------------------------------------------
+
+
+def face_rule(request_id: str = "r_rule") -> object:
+    from vibe.contract import AddRule, Rule
+
+    return AddRule(
+        request_id=request_id,
+        source="agent",
+        rule=Rule(rule_id="rule_1", category="face", effect=Effect(type="blur")),
+    )
+
+
+def test_a_rules_lost_stretch_is_an_item_naming_the_rule() -> None:
+    state = state_of(face_rule())
+    [item] = review_queue(state, [track("trk_1", 1, 8)], duration=10, analysed=True).items
+    assert (item.kind, item.track_id, item.rule_id) == ("lost", "trk_1", "rule_1")
+    assert item.request_id == "r_rule"
+    assert item.op_id == state.rule_provenance["rule_1"].op_id
+
+
+def test_a_rules_uncertain_keyframes_are_items_like_any_mask() -> None:
+    tracks = [track("trk_1", 1, 1.5, 2, uncertain=(1.5,))]
+    queue = review_queue(state_of(face_rule()), tracks, duration=10, analysed=True)
+    assert [(i.kind, i.rule_id) for i in queue.items] == [("uncertain", "rule_1")]
+
+
+def test_a_rule_item_and_a_mask_item_on_one_stretch_have_different_ids() -> None:
+    state = state_of(add_mask(), face_rule())
+    items = review_queue(state, [track("trk_1", 1, 8)], duration=8.5, analysed=True).items
+    lost = [i for i in items if i.kind == "lost" and i.start == 1.0]  # the gap, with its edges
+    assert sorted(i.rule_id or "" for i in lost) == ["", "rule_1"]
+    assert len({i.item_id for i in lost}) == 2
+
+
+def test_confirming_a_mask_does_not_take_a_rules_item_off_the_queue() -> None:
+    state = state_of(add_mask(), face_rule(), confirm(0, 10, "r_c"))
+    items = review_queue(state, [track("trk_1", 1, 8)], duration=10, analysed=True).items
+    assert [i.rule_id for i in items if i.kind == "lost" and i.start == 1.0] == ["rule_1"]
+
+
+def test_rules_on_a_video_that_was_not_analysed_are_reported_not_audited() -> None:
+    queue = review_queue(state_of(face_rule()), [track("trk_1", 1, 8)], duration=10)
+    assert queue.items == []
+    assert queue.rules_not_audited == ["rule_1"]

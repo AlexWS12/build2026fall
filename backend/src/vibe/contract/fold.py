@@ -228,9 +228,7 @@ def fold(ops: Iterable[Op]) -> TimelineState:
                 if op.rule.rule_id in rules:
                     raise ContractError(f"{op.op_id}: rule {op.rule.rule_id!r} already exists")
                 rules[op.rule.rule_id] = op.rule
-                rule_sources[op.rule.rule_id] = RuleSource(
-                    op_id=op.op_id, request_id=op.request_id
-                )
+                rule_sources[op.rule.rule_id] = RuleSource(op_id=op.op_id, request_id=op.request_id)
             case RemoveRule():
                 if op.rule_id not in rules:
                     raise ContractError(f"{op.op_id}: no active rule {op.rule_id!r}")

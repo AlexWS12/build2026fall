@@ -60,8 +60,8 @@ class RenderResult:
     """Every masked stretch, in continuous time, where ``issues`` is what frames actually hit.
     ``audit.clean`` means no ``lost``/``no_track`` time, in continuous time, and no unchecked
     rules, so it can be false with no issues: a lost stretch too short to reach a frame is here
-    but not in ``issues``. Standing rules render, but the audit doesn't check them yet, so they
-    are listed in ``rules_not_audited`` and make it not clean."""
+    but not in ``issues``. Standing rules are audited over each track they mask; a rule that
+    reaches export has always been audited, so ``rules_not_audited`` is empty."""
 
 
 def export(
@@ -99,7 +99,9 @@ def export(
     check_rule_coverage(state, tracks)
     info = probe(source)
     index = FrameIndex.build(source)
-    audit = audit_masks(state, tracks, duration=index.end, frame_times=index.times.tolist())
+    audit = audit_masks(
+        state, tracks, duration=index.end, frame_times=index.times.tolist(), analysed=analysed
+    )
     profile = _profile(source, info, state, noise_profile)
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
