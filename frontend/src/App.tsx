@@ -165,6 +165,7 @@ function App({ api = defaultClient }: { api?: ApiClient }) {
           onRemoveMasks={(ids, label) => void commands.removeMasks(ids, label)}
           onTarget={commands.target}
           editable={canEditByHand(session)}
+          previewWaiting={!!project.pending}
           captionsSrc={
             project.transcript?.segments.length ? captionsFor('vtt', 'source') || null : null
           }

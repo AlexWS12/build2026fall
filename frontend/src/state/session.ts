@@ -479,7 +479,20 @@ function synced(project: OpenProject, sync: Sync): OpenProject {
 
 const nextId = (project: OpenProject) => `e${project.chat.length}`
 
-const KIND_LABEL: Record<string, string> = { confirm_mask: 'a review confirmation', cut: 'a cut' }
+const KIND_LABEL: Record<string, string> = {
+  confirm_mask: 'a review confirmation',
+  cut: 'a cut',
+  uncut: 'an uncut',
+  add_mask: 'a mask',
+  remove_mask: 'a mask removal',
+  set_effect: 'an effect change',
+  mute: 'a mute',
+  unmute: 'an unmute',
+  add_audio_filter: 'an audio filter',
+  remove_audio_filter: 'an audio filter removal',
+  add_rule: 'a rule',
+  remove_rule: 'a rule removal',
+}
 const named = (kinds: string[]) => [...new Set(kinds.map((k) => KIND_LABEL[k] ?? k))].join(', ')
 
 /** What the request whose status flipped between two histories was, in the user's words. */
