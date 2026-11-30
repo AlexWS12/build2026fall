@@ -139,7 +139,11 @@ def _analyze(storage: Storage, args: argparse.Namespace) -> int:
     det_key = cache.detections_key(detectors, args.every)
     stitch_with, heads = _post(args)
     trk_key = cache.tracks_key(
-        det_key, tracker.name, tracker.settings, post_settings(stitch_with, heads)
+        det_key,
+        tracker.name,
+        tracker.settings,
+        post_settings(stitch_with, heads),
+        version=getattr(tracker, "version", 1),
     )
     cache.save_detections(storage, sha, det_key, analysis.detections)
     tracks = postprocess(analysis.tracks, stitch_with, heads)
@@ -158,7 +162,11 @@ def _retrack(storage: Storage, args: argparse.Namespace) -> int:
     stitch_with, heads = _post(args)
     tracks = postprocess(retrack(detections, tracker), stitch_with, heads)
     trk_key = cache.tracks_key(
-        args.key, tracker.name, tracker.settings, post_settings(stitch_with, heads)
+        args.key,
+        tracker.name,
+        tracker.settings,
+        post_settings(stitch_with, heads),
+        version=getattr(tracker, "version", 1),
     )
     tracks = cache.save_tracks(storage, sha, trk_key, tracks)
     print(f"tracks key: {trk_key}")

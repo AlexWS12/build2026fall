@@ -45,6 +45,7 @@ from fastapi import APIRouter, Depends, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
 from pydantic import Field, ValidationError
 
+from vibe import config
 from vibe.agent import (
     Clarify,
     Execution,
@@ -549,7 +550,9 @@ def transcribe_project(project_id: str, storage: StorageDep) -> Transcript:
     with _one_request_at_a_time(project.id):
         _refuse_while_waiting(project, "before transcribing")
         try:
-            return transcribe_video(storage, project.info.video)
+            return transcribe_video(
+                storage, project.info.video, backend=config.transcribe_backend()
+            )
         # F-08's errors: also the model server failing, or a corrupt cached transcript (the
         # log names the file to delete). TranscribeError is one of them.
         except ModuleError as e:

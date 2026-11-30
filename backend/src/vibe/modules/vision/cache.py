@@ -78,6 +78,8 @@ def tracks_key(
     tracker: str,
     settings: TrackerSettings,
     post: dict[str, object] | None = None,
+    *,
+    version: int = 1,
 ) -> str:
     """E.g. ``rfdetr-l_egoblur-face-k1-3f9a1c2e-iou-7b0d4e11``.
 
@@ -87,16 +89,21 @@ def tracks_key(
 
     ``post`` (stitching, head boxes: ``stitch.post_settings``) adds ``-post`` and joins the hash;
     without it, keys are what they always were.
+
+    ``version`` is the tracker's (``Tracker.version``): a tracker whose code now gives other
+    tracks bumps it, so an older result is never served for it. Version 1 adds nothing to the
+    hash, so keys made before versions existed stay valid.
     """
+    value: dict[str, object] = {
+        "detections": detections_key,
+        "tracker": tracker,
+        **settings.model_dump(),
+    }
+    if version != 1:
+        value["tracker_version"] = version
     if post is None:
-        return _key(
-            f"{detections_key}-{tracker}",
-            {"detections": detections_key, "tracker": tracker, **settings.model_dump()},
-        )
-    return _key(
-        f"{detections_key}-{tracker}-post",
-        {"detections": detections_key, "tracker": tracker, **settings.model_dump(), "post": post},
-    )
+        return _key(f"{detections_key}-{tracker}", value)
+    return _key(f"{detections_key}-{tracker}-post", {**value, "post": post})
 
 
 def _write(path: Path, text: str) -> None:

@@ -1283,7 +1283,7 @@ def test_an_unreadable_cached_transcript_is_503_and_the_log_names_it(
 def test_unreadable_audio_is_a_logged_500(
     client: TestClient, clip: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def no_frames(*_: object) -> None:
+    def no_frames(*_: object, **__: object) -> None:
         raise ValueError("need at least one array to concatenate")
 
     monkeypatch.setattr(projects, "transcribe_video", no_frames)
@@ -1534,3 +1534,41 @@ def test_hand_edits_stay_in_source_time(client: TestClient, long_clip: Path) -> 
     cuts = client.get(f"{base}/state").json()["cuts"]
     # Kept 4-8 of the original as sent; read on screen it would have been 7-..., not this.
     assert [(c["start"], c["end"]) for c in cuts][-2:] == [(0, 4), (8, None)]
+
+
+# --- VIBE_TRANSCRIBE_BACKEND: transcripts on another backend than the rest ------------------
+
+
+def test_transcripts_can_run_here_while_the_rest_goes_remote(
+    client: TestClient, long_clip: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The judge goes to a remote GPU; Whisper runs on this machine.
+    monkeypatch.setenv("VIBE_BACKEND", "remote")
+    monkeypatch.delenv("VIBE_REMOTE_URL", raising=False)
+    monkeypatch.setenv("VIBE_TRANSCRIBE_BACKEND", "local")
+    ran: list[Path] = []
+
+    def whisper(self: TranscriptAnalysis, video: Path) -> dict:
+        ran.append(video)
+        return {"model": self.settings["model"], "language": "en", "segments": []}
+
+    monkeypatch.setattr(TranscriptAnalysis, "compute", whisper)
+    project_id = upload(client, long_clip)["project_id"]
+
+    response = client.post(f"/api/projects/{project_id}/transcript")
+
+    assert response.status_code == 200
+    assert response.json()["language"] == "en"
+    assert len(ran) == 1
+
+
+def test_without_the_override_transcripts_follow_vibe_backend(
+    client: TestClient, long_clip: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("VIBE_BACKEND", "remote")
+    monkeypatch.delenv("VIBE_REMOTE_URL", raising=False)
+    monkeypatch.delenv("VIBE_TRANSCRIBE_BACKEND", raising=False)
+    project_id = upload(client, long_clip)["project_id"]
+
+    # Remote with no model server configured: transcripts aren't available, as before.
+    assert client.post(f"/api/projects/{project_id}/transcript").status_code == 503

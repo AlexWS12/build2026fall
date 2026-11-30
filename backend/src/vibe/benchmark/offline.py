@@ -98,7 +98,13 @@ def run_one(
     except RuntimeError as e:  # e.g. a backend error from the model package
         return row.model_copy(update={"status": "failed", "detail": str(e).splitlines()[0]})
     det_key = cache.detections_key(detectors, every)
-    trk_key = cache.tracks_key(det_key, track.name, track.settings, post_settings(stitch, heads))
+    trk_key = cache.tracks_key(
+        det_key,
+        track.name,
+        track.settings,
+        post_settings(stitch, heads),
+        version=getattr(track, "version", 1),
+    )
     cache.save_detections(storage, entry.video.sha256, det_key, result.detections)
     final = postprocess(result.tracks, stitch, heads)
     tracks = cache.save_tracks(storage, entry.video.sha256, trk_key, final)

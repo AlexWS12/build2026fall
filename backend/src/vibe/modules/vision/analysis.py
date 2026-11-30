@@ -115,9 +115,14 @@ class VisionAnalysis(Analysis):
         # The pinned sha256 of every @weights file is part of the key: new weights must never
         # replay tracks made with the old ones. They come from models.json, so every machine
         # (and the model server) computes the same key from the same settings.
-        return cache_key(
-            self.name, self.version, {**self.settings, "weights": weights_refs(self.detectors)}
-        )
+        value: dict[str, object] = {**self.settings, "weights": weights_refs(self.detectors)}
+        # So is the tracker's own version (``ByteTracker.version``), like ``cache.tracks_key``:
+        # tracks from before a tracker fix are never replayed. Version 1 (``iou``) adds nothing,
+        # so existing keys stay the same.
+        tracker_version = getattr(TRACKERS[self.tracker], "version", 1)
+        if tracker_version != 1:
+            value["tracker_version"] = tracker_version
+        return cache_key(self.name, self.version, value)
 
     def compute(self, video_path: Path) -> object:
         try:
