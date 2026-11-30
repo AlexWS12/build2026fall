@@ -8,6 +8,7 @@ import type {
   ProjectDetail,
   ReviewReply,
   StepReport,
+  TargetReply,
   TimelineState,
   Track,
   Transcript,
@@ -26,7 +27,8 @@ import type {
  *   empty ──open_started──► opening ──open_succeeded──► open(idle)
  *     ▲                        │                          │  ▲
  *     └──────open_failed───────┘        *_started ────────┘  └──── *_settled / activity_failed
- *                         (requesting | undoing | redoing | analysing | transcribing | exporting | reviewing)
+ *                         (requesting | undoing | redoing | analysing | transcribing | exporting | reviewing
+ *                          | targeting)
  */
 
 export type ChatEntry =
@@ -60,6 +62,8 @@ export type Activity =
   /** Applying or discarding the waiting cut or keep (F-44). */
   | { kind: 'accepting' }
   | { kind: 'rejecting' }
+  /** A click or a drawn box in the player (F-14): a drawn box is followed, which takes a while. */
+  | { kind: 'targeting' }
 
 export type ExportState =
   | { kind: 'none' }
@@ -147,6 +151,17 @@ export type SessionEvent =
   | { type: 'preview_settled'; reply: ChatReply; sync: Sync }
   | { type: 'review_started' }
   | { type: 'review_settled'; sync: Sync; gone: boolean }
+  | { type: 'target_started' }
+  /** `tracks` come back too: a followed box is a new hand-drawn track. The mask is written once
+   * the server replied, so a `sync` or `tracks` that couldn't be read afterwards is null (the old
+   * one is kept) and `refreshError` says why, instead of the target being reported as failed. */
+  | {
+      type: 'target_settled'
+      reply: TargetReply
+      sync: Sync | null
+      tracks: Track[] | null
+      refreshError: string | null
+    }
   /** The activity in flight failed. `sync`, when the server could still be read, is the truth. */
   | { type: 'activity_failed'; message: string; sync?: Sync }
 
@@ -351,6 +366,34 @@ function projectTransition(project: OpenProject, event: ProjectEvent): OpenProje
         },
         event.sync,
       )
+    case 'target_started':
+      if (!idle || waiting(project)) return project
+      return { ...project, activity: { kind: 'targeting' } }
+    case 'target_settled': {
+      if (activity.kind !== 'targeting') return project
+      const said: OpenProject = {
+        ...project,
+        activity: IDLE,
+        tracks: event.tracks ?? project.tracks,
+        chat: [...project.chat, { kind: 'note', id: nextId(project), text: event.reply.reply }],
+      }
+      const settled: OpenProject = event.refreshError
+        ? {
+            ...said,
+            chat: [
+              ...said.chat,
+              {
+                kind: 'error',
+                id: nextId(said),
+                text:
+                  "The mask is applied, but the player couldn't be refreshed: " +
+                  `${event.refreshError}. Reopen the project to see it.`,
+              },
+            ],
+          }
+        : said
+      return event.sync ? synced(settled, event.sync) : settled
+    }
     case 'activity_failed': {
       if (idle) return project
       const failed: OpenProject =
@@ -454,6 +497,7 @@ function failureText(activity: Activity, message: string): string {
     trimming: 'Trim failed',
     accepting: 'Applying the preview failed',
     rejecting: 'Discarding the preview failed',
+    targeting: "Couldn't mask that",
   }
   const label = activity.kind === 'idle' || activity.kind === 'exporting' ? '' : what[activity.kind]
   return `${label}: ${message}`
@@ -507,6 +551,7 @@ const ACTIVITY_LABEL: Record<Activity['kind'], string | null> = {
   trimming: 'Trimming…',
   accepting: 'Applying the preview…',
   rejecting: 'Discarding the preview…',
+  targeting: 'Following your target…',
 }
 
 /** One line saying what's in flight, or null when idle. */

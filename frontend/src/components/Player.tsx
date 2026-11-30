@@ -1,8 +1,10 @@
 import { useEffect, useImperativeHandle, useRef, useState, type CSSProperties, type Ref } from 'react'
-import type { TimelineState, Track } from '../api/types'
+import type { TargetRequest, TimelineState, Track } from '../api/types'
 import { Panel } from './Panel'
 import styles from './Player.module.css'
 import { cutAt, masksAt, mutedAt, outputDuration, type PreviewMask } from './preview'
+import { TargetBar, TargetLayer } from './TargetLayer'
+import type { EffectType } from './targets'
 import { formatTime, trackNames } from './timeline'
 
 export interface PlayerHandle {
@@ -28,6 +30,7 @@ export function Player({
   onTime,
   onDuration,
   onRemoveMasks,
+  onTarget,
   editable = false,
   captionsSrc,
   captionsLang,
@@ -45,6 +48,8 @@ export function Player({
   onDuration: (seconds: number) => void
   /** Hand edit (F-42): remove a mask the viewer clicked. Without it, masks aren't clickable. */
   onRemoveMasks?: (trackIds: string[], label: string) => void
+  /** Hand edit (F-14): mask what was clicked or boxed. Without it, there's no target mode. */
+  onTarget?: (target: TargetRequest) => void
   /** Whether a hand edit can start now (nothing else in flight). */
   editable?: boolean
   /** Subtitles (F-61) as WebVTT timed to the source video; the player skips cuts itself. */
@@ -58,6 +63,8 @@ export function Player({
   const [measuredAspect, setMeasuredAspect] = useState<number | null>(null)
   /** True while the preview, not the viewer, is holding the sound off. */
   const forcedMute = useRef(false)
+  const [targeting, setTargeting] = useState(false)
+  const [effect, setEffect] = useState<EffectType>('blur')
 
   const [captionsOn, setCaptionsOn] = useState(false)
   const previewing = mode === 'preview' && !!state
@@ -139,7 +146,8 @@ export function Player({
   // A selection only lasts while its mask is still shown (undo, another edit, or time moving on
   // can take it away), so Remove never acts on something the viewer can't see.
   const selected = picked && masks.some((m) => m.trackId === picked) ? picked : null
-  const clickable = !!onRemoveMasks && previewing
+  // In target mode clicks go to the target layer (F-14), so masks aren't selectable under it.
+  const clickable = !!onRemoveMasks && previewing && !targeting
 
   function pick(event: React.MouseEvent<HTMLElement>) {
     // The smallest mask under the click: in a crowd a face sits inside a bigger head box.
@@ -180,6 +188,31 @@ export function Player({
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [selected])
+
+  function startTargeting() {
+    // A box is drawn on one frame: hold the picture still while the viewer aims.
+    video.current?.pause()
+    // A selected mask can't stay selected under the target layer: Delete would remove it unseen.
+    setPicked(null)
+    setTargeting(true)
+  }
+
+  function target(where: Pick<TargetRequest, 'point' | 'box'>) {
+    if (!onTarget || !editable) return
+    onTarget({ t: video.current?.currentTime ?? time, effect, ...where })
+  }
+
+  useEffect(() => {
+    if (!targeting) return
+    function onKey(event: KeyboardEvent) {
+      const element = event.target
+      if (element instanceof Element && element.closest('input, textarea, [contenteditable="true"]'))
+        return
+      if (event.key === 'Escape') setTargeting(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [targeting])
   const ratio = aspect || measuredAspect
   const output = state && duration ? outputDuration(state, duration) : null
 
@@ -196,13 +229,30 @@ export function Player({
     </button>
   )
   const modes = src && state && (
-    <div className={styles.modes} role="group" aria-label="What the player shows">
-      <button type="button" aria-pressed={mode === 'preview'} onClick={() => setMode('preview')}>
-        Preview
-      </button>
-      <button type="button" aria-pressed={mode === 'original'} onClick={() => setMode('original')}>
-        Original
-      </button>
+    <div className={styles.actions}>
+      {onTarget && (
+        <button
+          type="button"
+          className={styles.target}
+          aria-pressed={targeting}
+          title="Click a target or draw a box around something to blur it"
+          onClick={() => (targeting ? setTargeting(false) : startTargeting())}
+        >
+          Target
+        </button>
+      )}
+      <div className={styles.modes} role="group" aria-label="What the player shows">
+        <button type="button" aria-pressed={mode === 'preview'} onClick={() => setMode('preview')}>
+          Preview
+        </button>
+        <button
+          type="button"
+          aria-pressed={mode === 'original'}
+          onClick={() => setMode('original')}
+        >
+          Original
+        </button>
+      </div>
     </div>
   )
 
@@ -274,6 +324,15 @@ export function Player({
                   ),
                 )}
               </div>
+              {targeting && (
+                <TargetLayer
+                  tracks={tracks ?? []}
+                  time={time}
+                  disabled={!editable}
+                  onPoint={(point) => target({ point })}
+                  onBox={(box) => target({ box })}
+                />
+              )}
             </div>
           </div>
           {selected && (
@@ -289,6 +348,14 @@ export function Player({
               </button>
               <span className={styles.hint}>Delete removes it, Esc cancels. Undo brings it back.</span>
             </div>
+          )}
+          {targeting && (
+            <TargetBar
+              effect={effect}
+              busy={!editable}
+              onEffect={setEffect}
+              onDone={() => setTargeting(false)}
+            />
           )}
           <div className={styles.bar}>
             <span className={styles.clock}>

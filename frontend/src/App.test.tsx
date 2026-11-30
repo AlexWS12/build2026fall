@@ -709,3 +709,70 @@ describe('preview before apply (F-44)', () => {
     expect(screen.getByLabelText('Request')).toBeEnabled()
   })
 })
+
+describe('targets by hand (F-14)', () => {
+  const masked: TimelineState = {
+    schema_version: 1,
+    masks: {
+      usr_1: [
+        {
+          start: 0,
+          end: null,
+          op_id: 'op_1',
+          request_id: 'r_1',
+          effect: { type: 'blur', padding: 0.15, strength: null },
+        },
+      ],
+    },
+    reviewed: {},
+    cuts: [],
+    mutes: [],
+    audio_filters: [],
+    rules: [],
+  }
+  const reply = 'Blurred your box and followed it from 0:00 to 0:03.'
+
+  test('a mask the server wrote is not reported failed when the reads after it fail', async () => {
+    let written = false
+    const api: ApiClient = {
+      ...mock(),
+      addTarget: () => {
+        written = true
+        return Promise.resolve({
+          request_id: 'r_1',
+          how: 'followed',
+          track_id: 'usr_1',
+          label: 'object',
+          followed: { start: 0, end: 3 },
+          lost_before: null,
+          lost_after: null,
+          reply,
+        })
+      },
+      getState: (id) => (written ? Promise.resolve(masked) : mock().getState(id)),
+      // The tracks route fails once the mask is written (a 503, say).
+      getTracks: (id) =>
+        written ? Promise.reject(new Error('tracks are unavailable')) : mock().getTracks(id),
+    }
+    render(<App api={api} />)
+    upload()
+    await screen.findByText('street')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Target' }))
+    const surface = screen.getByRole('application')
+    surface.getBoundingClientRect = () =>
+      ({ left: 0, top: 0, width: 200, height: 100, right: 200, bottom: 100 }) as DOMRect
+    fireEvent.pointerDown(surface, { button: 0, pointerId: 1, clientX: 20, clientY: 10 })
+    fireEvent.pointerMove(surface, { pointerId: 1, clientX: 100, clientY: 60 })
+    fireEvent.pointerUp(surface, { pointerId: 1, clientX: 100, clientY: 60 })
+
+    expect(await screen.findByText(reply)).toBeInTheDocument()
+    expect(
+      screen.getByText(/the player couldn't be refreshed: tracks are unavailable/),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/Couldn't mask that/)).not.toBeInTheDocument()
+    // The timeline that could be read is shown: the new mask is on it.
+    const lanes = within(screen.getByRole('list', { name: 'Timeline lanes' }))
+    expect(lanes.getByText('usr_1')).toBeInTheDocument()
+  })
+})
