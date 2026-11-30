@@ -4,7 +4,7 @@ date: 2026-11-30
 branch: pablo/f51-standing-rules
 features: [F-51]
 base: v0.6.0 @ 42c9019
-head: (see the PR)
+head: 576d79c
 status: ready for review
 ---
 
@@ -46,6 +46,7 @@ status: ready for review
 cd backend && VIBE_BACKEND=stub uv run pytest -q --ignore=tests/benchmark   # 2041 passed
 cd frontend && npm test && npm run lint && npm run typecheck                 # 198 passed
 ```
+Re-run at `576d79c` on 2026-11-30: backend 2041 passed, frontend 198 passed in 12 files, lint and typecheck clean, CI green on PR #67. One frontend run chained after the other checks stalled and reported only 2 tests; run alone it passed all 198. I didn't find out why.
 **In the app (checked 2026-11-30):**
 - **Setup:** Chrome, `VIBE_BACKEND=local` (default detectors) on an Apple M5 Pro with 64 GB, and a throwaway data dir.
 - **Clip:** a 45 s NASA clip (`nasa-317_VisionChangesInSpace/62/final.mp4`): anatomy diagrams, then astronauts from 0:35.
