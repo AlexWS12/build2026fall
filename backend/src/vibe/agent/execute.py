@@ -28,6 +28,7 @@ if TYPE_CHECKING:
     # Type checkers only: planning and running a plan need no media or model code (a toolbox
     # test checks that importing vibe.agent loads none). ``execute_request`` imports what it
     # needs to read a stored video when it's called.
+    from vibe.modules.diarize import Diarization
     from vibe.modules.transcribe import Transcript
 
 logger = logging.getLogger(__name__)
@@ -150,6 +151,7 @@ def execute_plan(
     duration: float | None = None,
     tracks: Sequence[Track] | None = None,
     transcript: "Transcript | None" = None,
+    diarization: "Diarization | None" = None,
     describer: Describer | None = None,
     registry: Mapping[str, ToolSpec] = TOOLS,
     screen_time: bool | None = None,
@@ -164,6 +166,7 @@ def execute_plan(
     tools know about the video (``ToolContext``): ``tracks=None`` means it was never analysed,
     so a step that looks for targets fails and nothing gets masked by guesswork. ``describer``
     looks at the video for ``find_by_description`` (F-13); without one that step fails too.
+    ``diarization`` is who spoke when (F-32); without one a speaker mute fails.
 
     ``screen_time`` (default: for the agent's requests, not for hand edits): the plan's time
     ranges are what the user sees, earlier cuts taken out. They're turned into source time
@@ -185,6 +188,7 @@ def execute_plan(
         duration=duration,
         tracks=tracks,
         transcript=transcript,
+        diarization=diarization,
         describer=describer,
     )
     screen = (
@@ -257,10 +261,12 @@ def execute_request(
     The duration comes from probing the stored video. The tracks are the video's cached
     analysis plus the project's hand-drawn ones, or ``None`` if it was never analysed, so
     masking fails closed. The transcript is the cached one (F-31), or ``None`` if the video was
-    never transcribed, so ``find_speech`` says to transcribe first. An analysis that's there but
-    can't be used counts as none, and a step that needed it says so.
+    never transcribed, so ``find_speech`` says to transcribe first. The diarization is the
+    video's one cached result (F-32), or ``None``, so a speaker mute is refused. An analysis
+    that's there but can't be used counts as none, and a step that needed it says so.
     """
     from vibe.modules import ModuleError
+    from vibe.modules.diarize import cached_diarization
     from vibe.modules.transcribe import cached_transcript
     from vibe.modules.vision import CacheError, project_describer, project_tracks
     from vibe.video import probe
@@ -279,6 +285,12 @@ def execute_request(
         logger.warning("transcript for project %s can't be used: %s", project.id, exc)
         transcript = None
 
+    try:
+        diarization = cached_diarization(storage, project.info.video)
+    except ModuleError as exc:  # corrupt, or several cached (one per video): mute by time only
+        logger.warning("diarization for project %s can't be used: %s", project.id, exc)
+        diarization = None
+
     done = execute_plan(
         plan,
         project,
@@ -288,6 +300,7 @@ def execute_request(
         duration=duration,
         tracks=tracks,
         transcript=transcript,
+        diarization=diarization,
         # Built lazily: on a backend with no description judge yet, only a request that
         # describes someone ("the person in red") fails, and says why.
         describer=project_describer(storage, project),

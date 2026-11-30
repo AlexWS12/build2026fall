@@ -485,3 +485,55 @@ def test_a_dry_run_still_refuses_what_the_toolbox_refuses() -> None:
 
     assert not done.ok
     assert done.ops == ()
+
+
+# --- execute_request: the video's diarization (F-32) -------------------------------------------
+
+SPEAKER_TURNS = {
+    "model": "test",
+    "speakers": ["S1", "S2"],
+    "turns": [
+        {"start": 0.0, "end": 1.5, "speaker": "S1"},
+        {"start": 1.5, "end": 3.0, "speaker": "S2"},
+    ],
+}
+
+
+def _mute_s2() -> Plan:
+    return plan(("s1", "mute", {"speaker": "S2"}))
+
+
+def test_a_speaker_mute_uses_the_videos_cached_diarization(storage: Storage, clip: Path) -> None:
+    from vibe.modules import write_json
+    from vibe.modules.diarize import KIND
+
+    project = storage.create_project(clip)
+    write_json(storage, project.info.video.sha256, KIND, "test-00000000", SPEAKER_TURNS)
+
+    done = execute_request(storage, project, _mute_s2(), "r_1")
+
+    assert done.ok, done.error
+    assert [m.speaker for m in project.state().mutes] == ["S2"]
+
+
+def test_a_speaker_mute_on_a_video_never_diarized_is_refused(storage: Storage, clip: Path) -> None:
+    project = storage.create_project(clip)
+
+    done = execute_request(storage, project, _mute_s2(), "r_1")
+
+    assert not done.ok and "no speaker turns yet" in (done.error or "")
+    assert project.state().mutes == []
+
+
+def test_two_cached_diarizations_count_as_none(storage: Storage, clip: Path) -> None:
+    """One diarization per video: speaker ids from two runs can't be mixed, so neither is used."""
+    from vibe.modules import write_json
+    from vibe.modules.diarize import KIND
+
+    project = storage.create_project(clip)
+    for key in ("a-00000000", "b-11111111"):
+        write_json(storage, project.info.video.sha256, KIND, key, SPEAKER_TURNS)
+
+    done = execute_request(storage, project, _mute_s2(), "r_1")
+
+    assert not done.ok and project.state().mutes == []

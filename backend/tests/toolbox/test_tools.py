@@ -22,6 +22,7 @@ from vibe.contract import (
     Undo,
     Unmute,
 )
+from vibe.modules.diarize import Diarization, SpeakerTurn
 from vibe.storage import Storage
 from vibe.toolbox import TOOLS, ToolContext, ToolError, call_tool
 from vibe.toolbox.tools import FindObjectsResult
@@ -30,9 +31,26 @@ EXAMPLES = Path(__file__).parents[2] / "src" / "vibe" / "contract" / "examples"
 TRACKS = TypeAdapter(list[Track]).validate_json((EXAMPLES / "street.tracks.json").read_bytes())
 
 
+SPEAKERS = Diarization(
+    model="test",
+    speakers=["S1", "S2"],
+    turns=[
+        SpeakerTurn(start=0, end=60, speaker="S1"),
+        SpeakerTurn(start=0, end=60, speaker="S2"),
+    ],
+)
+"""Two speakers talking over the whole 60 s clip, so any speaker mute has turns to stand on
+(F-32)."""
+
+
 def ctx(log: OpLog | None = None, duration: float | None = 60.0) -> ToolContext:
     return ToolContext(
-        request_id="req_1", source="agent", log=log, duration=duration, tracks=TRACKS
+        request_id="req_1",
+        source="agent",
+        log=log,
+        duration=duration,
+        tracks=TRACKS,
+        diarization=SPEAKERS,
     )
 
 
@@ -157,22 +175,22 @@ def test_unmute_lifts_part_of_an_earlier_mute() -> None:
 def test_unmute_without_a_time_range_lifts_every_all_audio_mute() -> None:
     log = OpLog()
     call_tool("mute", {"time_range": {"start": 1, "end": 2}}, ctx(log))
-    call_tool("mute", {"speaker": "spk_1"}, ctx(log))
+    call_tool("mute", {"speaker": "S1"}, ctx(log))
 
     result = call_tool("unmute", {}, ctx(log))
 
-    assert [m.speaker for m in log.state().mutes] == ["spk_1"]  # a speaker's mute stays
-    assert result.still_muted == ["spk_1"]  # and the agent is told so
+    assert [m.speaker for m in log.state().mutes] == ["S1"]  # a speaker's mute stays
+    assert result.still_muted == ["S1"]  # and the agent is told so
 
 
 def test_unmute_says_nothing_is_still_muted_when_all_the_sound_is_back() -> None:
     log = OpLog()
     call_tool("mute", {"time_range": {"start": 10, "end": 20}}, ctx(log))
-    call_tool("mute", {"speaker": "spk_1", "time_range": {"start": 30, "end": 40}}, ctx(log))
+    call_tool("mute", {"speaker": "S1", "time_range": {"start": 30, "end": 40}}, ctx(log))
 
     result = call_tool("unmute", {"time_range": {"start": 10, "end": 20}}, ctx(log))
 
-    assert result.still_muted == []  # spk_1's mute is outside the range
+    assert result.still_muted == []  # S1's mute is outside the range
 
 
 @pytest.mark.parametrize(
@@ -180,7 +198,7 @@ def test_unmute_says_nothing_is_still_muted_when_all_the_sound_is_back() -> None
     [
         {"time_range": {"start": 30, "end": 40}},  # after the mute
         {"time_range": {"start": 5, "end": 10}},  # right before it: the end is excluded
-        {"speaker": "spk_2"},  # nobody muted spk_2
+        {"speaker": "S2"},  # nobody muted S2
     ],
 )
 def test_unmute_with_nothing_to_lift_is_an_error(args: dict) -> None:
@@ -194,9 +212,9 @@ def test_unmute_with_nothing_to_lift_is_an_error(args: dict) -> None:
 
 def test_unmute_all_audio_where_only_a_speaker_is_muted_names_the_speaker() -> None:
     log = OpLog()
-    call_tool("mute", {"speaker": "spk_1", "time_range": {"start": 10, "end": 20}}, ctx(log))
+    call_tool("mute", {"speaker": "S1", "time_range": {"start": 10, "end": 20}}, ctx(log))
 
-    with pytest.raises(ToolError, match="only spk_1 muted there"):
+    with pytest.raises(ToolError, match="only S1 muted there"):
         call_tool("unmute", {"time_range": {"start": 12, "end": 15}}, ctx(log))
 
 
