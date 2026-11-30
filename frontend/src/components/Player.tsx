@@ -61,6 +61,8 @@ export function Player({
   const [mode, setMode] = useState<Mode>('preview')
   const [time, setTime] = useState(0)
   const [measuredAspect, setMeasuredAspect] = useState<number | null>(null)
+  /** The source the browser couldn't decode (an unsupported codec), so the player can say so. */
+  const [failedSrc, setFailedSrc] = useState<string | null>(null)
   /** True while the preview, not the viewer, is holding the sound off. */
   const forcedMute = useRef(false)
   const [targeting, setTargeting] = useState(false)
@@ -283,6 +285,7 @@ export function Player({
                   if (Number.isFinite(seconds)) onDuration(seconds)
                   if (videoWidth && videoHeight) setMeasuredAspect(videoWidth / videoHeight)
                 }}
+                onError={() => setFailedSrc(src)}
                 onPlay={() => setPlaying(true)}
                 onPause={() => setPlaying(false)}
                 onEnded={() => setPlaying(false)}
@@ -335,6 +338,14 @@ export function Player({
               )}
             </div>
           </div>
+          {failedSrc === src && (
+            <p className={styles.unplayable} role="alert">
+              This browser can&apos;t play this video&apos;s format, so the preview can&apos;t show it.
+              Re-encode it as H.264 MP4 (
+              <code>ffmpeg -i in.mov -c:v libx264 -pix_fmt yuv420p -c:a aac out.mp4</code>) and upload
+              that.
+            </p>
+          )}
           {selected && (
             <div className={styles.selection} role="group" aria-label="Selected mask">
               <span>

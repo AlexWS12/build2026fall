@@ -100,10 +100,20 @@ async function errorMessage(response: Response, fallback: string): Promise<strin
   return fallback
 }
 
+/** What the chat says when the backend can't be reached (it's stopped, or the proxy has nothing). */
+export const SERVER_DOWN = "the editor's server isn't answering"
+
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, init)
+  let response: Response
+  try {
+    response = await fetch(path, init)
+  } catch {
+    throw new ApiError(0, SERVER_DOWN)
+  }
   if (!response.ok) {
-    const fallback = `${init?.method ?? 'GET'} ${path} failed: ${response.status}`
+    // The dev proxy answers 502/503/504 with no JSON when the backend is down.
+    const gateway = response.status === 502 || response.status === 503 || response.status === 504
+    const fallback = gateway ? SERVER_DOWN : `${init?.method ?? 'GET'} ${path} failed: ${response.status}`
     throw new ApiError(response.status, await errorMessage(response, fallback))
   }
   return (await response.json()) as T

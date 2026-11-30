@@ -187,3 +187,10 @@ test('without subtitles there is no track and no CC button', () => {
   expect(document.querySelector('track')).toBeNull()
   expect(screen.queryByRole('button', { name: 'CC' })).toBeNull()
 })
+
+test('says so when the browser cannot play the video', () => {
+  const { container } = render(<Player src="blob:video" onDuration={() => {}} />)
+  expect(screen.queryByRole('alert')).toBeNull()
+  fireEvent.error(container.querySelector('video')!)
+  expect(screen.getByRole('alert').textContent).toMatch(/can.t play this video.s format/)
+})

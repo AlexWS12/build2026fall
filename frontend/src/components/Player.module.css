@@ -5,11 +5,17 @@
   height: 100%;
 }
 
+/* The bars under the video (selection, Target, clock) never shrink: on a short window the
+   video gets smaller instead, so Remove blur and Done stay reachable. */
+.player > :not(.well) {
+  flex: none;
+}
+
 .well {
   flex: 1;
   display: grid;
   place-items: center;
-  min-height: 240px;
+  min-height: 120px;
   border-radius: 10px;
   background: #0d0b11;
   container-type: size;
@@ -214,5 +220,14 @@
 
 .cc[aria-pressed='true'] {
   background: var(--border);
+  color: var(--text);
+}
+
+.unplayable {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--danger);
+  border-radius: 10px;
+  font-size: 0.87rem;
   color: var(--text);
 }
