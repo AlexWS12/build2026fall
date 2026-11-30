@@ -68,6 +68,17 @@ def test_ncc_on_a_flat_area_is_zero() -> None:
     assert not scores.any()
 
 
+def test_ncc_on_a_resized_nearly_flat_area_is_zero_not_a_perfect_match() -> None:
+    # Second demo dry run, bug A: a flat background resized for the 1.05 scale keeps ripples
+    # of about 1e-5 grey levels. Rounding error over them scored 1.0, and the box jumped there.
+    rng = np.random.default_rng(1)
+    template = rng.uniform(0, 255, (41, 49)).astype(np.float32)
+    background = np.full((130, 150), 96, np.float32) + (
+        rng.standard_normal((130, 150)) * 1e-5
+    ).astype(np.float32)
+    assert ncc(resize(background, 124, 143), template).max() == 0.0
+
+
 def test_ncc_refuses_a_template_bigger_than_the_search_area() -> None:
     with pytest.raises(ValueError, match="bigger than the search area"):
         ncc(np.zeros((10, 10), dtype=np.float32), PATCH)

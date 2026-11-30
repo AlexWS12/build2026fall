@@ -248,6 +248,22 @@ def test_a_target_that_leaves_is_masked_on_and_sent_to_review(
     assert "lost" in kinds
 
 
+def test_redrawing_a_box_after_undo_still_masks_the_whole_clip(
+    client: TestClient, storage: Storage, leaving_clip: Path
+) -> None:
+    # #50 review: a redrawn box "matched" its earlier drawn track and was masked only while
+    # tracked, so the stretch after it was lost became visible. Drawn tracks fail closed.
+    project_id = upload(client, leaving_clip)["project_id"]
+    first = target(client, project_id, t=1.0, box=at(20)).json()
+    assert client.post(f"/api/projects/{project_id}/undo").status_code == 200
+
+    again = target(client, project_id, t=1.0, box=at(20)).json()
+
+    assert (again["how"], again["track_id"]) == ("matched", first["track_id"])
+    [span] = get(client, project_id, "state")["masks"][first["track_id"]]
+    assert span["end"] is None  # held past the loss, like the first time
+
+
 def test_a_long_follow_stops_at_the_limit_says_so_and_stays_masked(
     client: TestClient, storage: Storage, target_clip: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

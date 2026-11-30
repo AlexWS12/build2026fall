@@ -40,6 +40,9 @@ Box = tuple[float, float, float, float]
 """Normalized ``[x1, y1, x2, y2]``, like the contract's."""
 
 _EPS = 1e-6
+MIN_STD = 1.0
+"""A window or template with less variation than this, in grey levels (0–255), has no detail to
+match."""
 
 
 class FollowSettings(Model):
@@ -169,7 +172,7 @@ def ncc(search: np.ndarray, template: np.ndarray) -> np.ndarray:
     t = template.astype(np.float64) - template.mean()
     t_norm = math.sqrt(float((t * t).sum()))
     out_shape = (sh - th + 1, sw - tw + 1)
-    if t_norm < _EPS:
+    if t_norm < MIN_STD * math.sqrt(th * tw):
         return np.zeros(out_shape)
     s = search.astype(np.float64)
     spectrum = np.fft.rfft2(s) * np.conj(np.fft.rfft2(t, s=(sh, sw)))
@@ -178,9 +181,13 @@ def ncc(search: np.ndarray, template: np.ndarray) -> np.ndarray:
     sums = _window_sums(s, th, tw)
     var = _window_sums(s * s, th, tw) - sums * sums / n
     denom = np.sqrt(np.maximum(var, 0.0)) * t_norm
-    flat = denom < _EPS * n
+    # Flat means under MIN_STD grey levels of variation, not just a zero variance: a resized
+    # flat background keeps tiny interpolation ripples, and dividing rounding noise by them
+    # scored empty background as a perfect match (the second demo dry run's bug A).
+    flat = var < MIN_STD * MIN_STD * n
     scores = np.where(flat, 0.0, corr / np.where(flat, 1.0, denom))
-    return np.clip(scores, -1.0, 1.0)
+    # A true score can't pass 1: anything above it is rounding error, not a match.
+    return np.where(scores > 1.0 + 1e-6, 0.0, np.clip(scores, -1.0, 1.0))
 
 
 @dataclass
