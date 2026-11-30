@@ -991,7 +991,7 @@
           "projects"
         ],
         "summary": "Add Target",
-        "description": "Mask the target clicked (``point``) or boxed (``box``) on the frame at ``t``, as a hand\nedit (F-14). 400 if nothing is under a click, ``t`` is past the end, or the toolbox refuses.",
+        "description": "Mask the target clicked (``point``) or boxed (``box``) on the frame at ``t``, as a hand\nedit (F-14). 400 if nothing is under a click, ``t`` is past the end, or the toolbox refuses.\n409 while the project is busy or a cut or keep waits for its go-ahead (F-44).",
         "operationId": "add_target_api_projects__project_id__targets_post",
         "parameters": [
           {

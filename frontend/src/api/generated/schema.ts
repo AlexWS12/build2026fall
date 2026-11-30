@@ -471,6 +471,7 @@ export interface paths {
          * Add Target
          * @description Mask the target clicked (``point``) or boxed (``box``) on the frame at ``t``, as a hand
          *     edit (F-14). 400 if nothing is under a click, ``t`` is past the end, or the toolbox refuses.
+         *     409 while the project is busy or a cut or keep waits for its go-ahead (F-44).
          */
         post: operations["add_target_api_projects__project_id__targets_post"];
         delete?: never;
