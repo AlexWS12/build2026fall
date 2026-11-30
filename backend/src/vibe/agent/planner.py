@@ -12,7 +12,14 @@ from typing import Any, Protocol
 from pydantic import ValidationError
 
 from vibe.agent.plan import Clarify, Plan, PlannerResult
-from vibe.agent.templates import NOISE_WORDS, VOICE_WORDS, MixedTimeError, normalize, parse
+from vibe.agent.templates import (
+    NOISE_WORDS,
+    VOICE_WORDS,
+    MixedTimeError,
+    normalize,
+    parse,
+    speakers_named,
+)
 from vibe.agent.timeparse import TimeParseError
 from vibe.agent.validate import validate_plan
 from vibe.toolbox import TOOLS, ToolSpec
@@ -86,7 +93,7 @@ def _plan_with_llm(text: str, registry: Mapping[str, ToolSpec], llm: LlmPlanner)
         except ValidationError as exc:
             failures.append(f"not a valid plan: {exc}")
             continue
-        errors = validate_plan(plan, registry)
+        errors = validate_plan(plan, registry) or _unnamed_speakers(plan, text)
         if not errors:
             return plan
         failures.append("; ".join(errors))
@@ -95,6 +102,24 @@ def _plan_with_llm(text: str, registry: Mapping[str, ToolSpec], llm: LlmPlanner)
         question=_question_for(text),
         reason="LLM plan invalid twice: " + " | ".join(failures),
     )
+
+
+def _unnamed_speakers(plan: Plan, text: str) -> list[str]:
+    """Errors for speaker ids the user didn't name ("speaker 2" is ``S2``; F-32).
+
+    The LLM never sees who is who, so an id it picked for "mute the man" would be a guess, and
+    a guess that happens to exist mutes the wrong voice. Only ids from the user's own words
+    pass; the retry is told so, then the user is asked."""
+    named = speakers_named(text)
+    errors = []
+    for call in plan.calls:
+        speaker = call.args.get("speaker")
+        if speaker is not None and speaker not in named:
+            errors.append(
+                f"{call.step_id}: speaker {speaker!r} isn't named in the request; use a speaker "
+                'id only when the user says it ("speaker 2" is "S2"), else leave it null'
+            )
+    return errors
 
 
 _KEEP_NEGATIONS = frozenset({"except", "but", "not", "without", "apart", "don't", "dont"})
@@ -159,6 +184,11 @@ def _question_for(text: str) -> str:
         return (
             "Which part should I keep? Give one time range like 0:10 to 0:20, and I'll cut "
             "everything around it."
+        )
+    if verb in ("mute", "silence", "unmute") and not {"speaker", "speakers"}.isdisjoint(words):
+        return (
+            "Which speaker? Say it by number, like 'mute speaker 2' or 'mute speaker 2 from "
+            "0:10 to 0:20'."
         )
     if verb in ("mute", "silence"):
         return "What should I mute? Give a time range like 0:10 to 0:20, or say 'mute the audio'."

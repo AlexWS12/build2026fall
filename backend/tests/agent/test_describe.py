@@ -95,11 +95,11 @@ def test_unmute_says_who_is_still_muted() -> None:
         done = execute_plan(
             mute, log, request_id=f"r_{speaker}", duration=90.0, diarization=speakers
         )
-        assert describe(mute, done) == f"Muted{' speaker S2' if speaker else ''} 0:10–0:20."
+        assert describe(mute, done) == f"Muted{' speaker 2' if speaker else ''} 0:10–0:20."
 
     assert said("unmute 0:12 to 0:15", log) == (
         True,
-        "Unmuted 0:12–0:15. Still muted there: S2.",
+        "Unmuted 0:12–0:15. Still muted there: speaker 2.",
     )
 
 

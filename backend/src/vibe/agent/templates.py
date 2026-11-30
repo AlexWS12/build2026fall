@@ -39,6 +39,42 @@ _MASK = re.compile(
 _MUTE = re.compile(r"(?:mute|silence)(?:\s+(?:the\s+)?(?:audio|sound|video|clip))?\b(.*)")
 """No "it": "mute it" may mean a person or a sound the user is pointing at, not the whole clip,
 so it goes to the LLM or gets asked about, like other pronouns ("mute him")."""
+_NUMBER_WORDS = {
+    w: i + 1 for i, w in enumerate("one two three four five six seven eight nine ten".split())
+}
+_SPEAKER_NUMBER = rf"([1-9][0-9]*|{'|'.join(_NUMBER_WORDS)})"
+_SPEAKER = re.compile(rf"(?:the\s+)?speaker\s+(?:number\s+|#\s*)?{_SPEAKER_NUMBER}\b(.*)")
+"""After mute / silence / unmute (F-32): "speaker 2", "speaker two", "speaker #2", "the speaker
+number 2", then an optional time. Numbers only: "the second speaker" is asked about, since
+"second" is also a time word, and "mute him" stays declined like every pronoun."""
+_SPEAKER_MENTION = re.compile(
+    rf"\bspeaker\s+(?:number\s+|#\s*)?{_SPEAKER_NUMBER}\b|\bs([1-9][0-9]*)\b"
+)
+
+
+def _speaker_number(word: str) -> int:
+    return _NUMBER_WORDS.get(word) or int(word)
+
+
+def speakers_named(text: str) -> set[str]:
+    """The speaker ids a request names in so many words: "speaker 2" or "s2" is ``S2``.
+
+    The planner refuses an LLM plan that mutes any other speaker (F-32): the LLM never sees
+    who is who, so "mute the man" must not become a guessed id."""
+    found = set()
+    for number, short in _SPEAKER_MENTION.findall(normalize(text)):
+        found.add(f"S{_speaker_number(number) if number else int(short)}")
+    return found
+
+
+def _speaker(rest: str) -> tuple[str, str] | None:
+    """``("S2", "from 0:10 to 0:20")`` for "speaker 2 from 0:10 to 0:20", else None."""
+    match = _SPEAKER.fullmatch(rest.strip())
+    if match is None:
+        return None
+    return f"S{_speaker_number(match.group(1))}", match.group(2)
+
+
 _UNMUTE = re.compile(
     r"(?:unmute(?:\s+(?:the\s+)?(?:audio|sound|video|clip))?"
     r"|restore\s+(?:the\s+)?(?:audio|sound))\b(.*)"
@@ -336,7 +372,23 @@ def _spoken(rest: str, steps: _Steps, bare_words: bool = False) -> dict[str, Any
     return {"time_range": ref(steps.add("find_speech", {"text": words}))}
 
 
+def _for_speaker(tool: str, rest: str, steps: _Steps) -> Matched:
+    """``tool`` for one speaker over an optional time, or None if ``rest`` isn't "speaker N
+    [time]". The id is checked against the video's diarization when the tool runs."""
+    found = _speaker(rest)
+    if found is None:
+        return None
+    speaker, rest = found
+    when = _time(rest)
+    if when is None:
+        return None
+    steps.add(tool, {"speaker": speaker} | _time_args(when, steps))
+    return _scope(when)
+
+
 def _mute(match: re.Match[str], steps: _Steps) -> Matched:
+    if _speaker(match.group(1)) is not None:
+        return _for_speaker("mute", match.group(1), steps)
     if (spoken := _spoken(match.group(1), steps, bare_words=True)) is not None:
         steps.add("mute", spoken)
         return "timed"
@@ -348,6 +400,8 @@ def _mute(match: re.Match[str], steps: _Steps) -> Matched:
 
 
 def _unmute(match: re.Match[str], steps: _Steps) -> Matched:
+    if _speaker(match.group(1)) is not None:
+        return _for_speaker("unmute", match.group(1), steps)
     when = _time(match.group(1))
     if when is None:
         return None
