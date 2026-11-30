@@ -4,10 +4,12 @@ Generated code must define ``edit_frame(frame, t)``: ``frame`` is an RGB ``uint8
 (height, width, 3), ``t`` the frame's time in seconds, and it returns an array of the same shape.
 It may use ``np`` (numpy) and ``math``, both provided; it may not import anything.
 
-This is defence in depth, not an OS sandbox: an allowlist on the syntax tree, a reduced set of
-builtins, no numpy file or ctypes functions, a child process started with ``-I`` in an empty
-temporary folder with a minimal environment, and a timeout. That is why the feature is off by
-default and only meant for a trusted local machine (docs/ARCHITECTURE.md, "Generated tools").
+This is defence in depth, not an OS sandbox: an allowlist on the syntax tree (names, numpy and
+math functions, array attributes), a reduced set of builtins, a namespace holding only the
+allowed numpy and math names instead of the modules themselves, a child process started with
+``-I`` in an empty temporary folder with a minimal environment, and a timeout. There's no memory
+cap or OS isolation. The model's code is untrusted and whoever writes the request can steer it,
+so the feature is off by default (docs/ARCHITECTURE.md, "Generated tools").
 """
 
 import ast
@@ -32,11 +34,30 @@ SAFE_BUILTINS = (
 )  # fmt: skip
 PROVIDED = ("np", "math")
 
-# numpy attributes that reach files, memory or native code.
-_BLOCKED_ATTRS = frozenset({
-    "load", "save", "savez", "savez_compressed", "savetxt", "loadtxt", "genfromtxt",
-    "fromfile", "tofile", "memmap", "ctypeslib", "ctypes", "lib", "DataSource", "f2py",
-    "testing", "show_config", "distutils", "fromregex", "dump", "dumps", "frombuffer",
+# Allowlists, not denylists: numpy's modules lead back to builtins, os and operator
+# (np.ma.core.builtins, np.ma.core.inspect.os...), so only these names may be read at all.
+# The child process is handed a namespace holding exactly these, not the numpy module.
+NP_NAMES = frozenset({
+    "array", "asarray", "zeros", "ones", "full", "zeros_like", "ones_like", "full_like",
+    "empty_like", "arange", "linspace", "meshgrid", "indices", "clip", "where", "stack",
+    "dstack", "hstack", "vstack", "concatenate", "repeat", "tile", "roll", "flip", "fliplr",
+    "flipud", "rot90", "transpose", "pad", "mean", "median", "std", "var", "sum", "cumsum",
+    "min", "max", "minimum", "maximum", "abs", "absolute", "sign", "sqrt", "square", "exp",
+    "log", "log1p", "power", "sin", "cos", "tan", "arctan2", "hypot", "floor", "ceil",
+    "round", "rint", "mod", "interp", "dot", "matmul", "outer", "einsum", "percentile",
+    "isnan", "nan_to_num", "logical_and", "logical_or", "logical_not", "sort", "argsort",
+    "argmax", "argmin", "histogram", "bincount", "diff", "uint8", "int32", "int64",
+    "float32", "float64", "pi", "e", "newaxis",
+})  # fmt: skip
+MATH_NAMES = frozenset({
+    "pi", "e", "tau", "sin", "cos", "tan", "atan2", "sqrt", "exp", "log", "floor", "ceil",
+    "fabs", "hypot", "radians", "degrees", "pow",
+})  # fmt: skip
+# Attributes allowed on any other value: what arrays offer that frame code needs.
+ARRAY_ATTRS = frozenset({
+    "shape", "ndim", "size", "dtype", "T", "astype", "reshape", "clip", "mean", "sum",
+    "min", "max", "std", "copy", "transpose", "swapaxes", "squeeze", "flatten", "ravel",
+    "round", "argmax", "argmin", "cumsum", "any", "all",
 })  # fmt: skip
 # Builtins that reach code, files or the interpreter. They aren't given to the code either
 # (only SAFE_BUILTINS are); refusing them here gives a clearer message.
@@ -100,25 +121,37 @@ def check(source: str) -> CheckedCode:
         if isinstance(node, _BLOCKED_NODES):
             raise UnsafeCode(f"{type(node).__name__} isn't allowed in generated code")
         if isinstance(node, ast.Attribute):
-            if node.attr.startswith("_"):
-                raise UnsafeCode(f"private attribute {node.attr!r} isn't allowed")
-            if node.attr in _BLOCKED_ATTRS:
-                raise UnsafeCode(f"np.{node.attr} reaches files or native code: not allowed")
+            _check_attribute(node)
         if isinstance(node, ast.Name) and (node.id.startswith("__") or node.id in _BLOCKED_NAMES):
             raise UnsafeCode(f"{node.id!r} isn't allowed")
     return CheckedCode(source)
 
 
+def _check_attribute(node: ast.Attribute) -> None:
+    base = node.value
+    if isinstance(base, ast.Name) and base.id == "np":
+        if node.attr not in NP_NAMES:
+            raise UnsafeCode(f"np.{node.attr} isn't on the allowed list")
+    elif isinstance(base, ast.Name) and base.id == "math":
+        if node.attr not in MATH_NAMES:
+            raise UnsafeCode(f"math.{node.attr} isn't on the allowed list")
+    elif node.attr not in ARRAY_ATTRS:
+        raise UnsafeCode(f"the attribute {node.attr!r} isn't on the allowed list")
+
+
 # The child process. Data crosses the boundary only as plain .npy arrays (allow_pickle=False) and
 # a text file, so nothing the child writes can run code in the parent when it's read back.
 _RUNNER = """
-import builtins, math, sys
+import builtins, math, sys, types
 import numpy as np
 source = open("code.py", encoding="utf-8").read()
 safe = open("safe.txt", encoding="utf-8").read().split()
 times = np.load("times.npy", allow_pickle=False)
+allowed = open("names.txt", encoding="utf-8").read().split("|")
+np_ns = types.SimpleNamespace(**{k: getattr(np, k) for k in allowed[0].split()})
+math_ns = types.SimpleNamespace(**{k: getattr(math, k) for k in allowed[1].split()})
 scope = {"__builtins__": {k: getattr(builtins, k) for k in safe if hasattr(builtins, k)},
-         "np": np, "math": math}
+         "np": np_ns, "math": math_ns}
 exec(compile(source, "<generated>", "exec"), scope)
 edit = scope["edit_frame"]
 for i, t in enumerate(times):
@@ -143,6 +176,8 @@ def run_frames(
         work = Path(folder)
         (work / "code.py").write_text(code.source, encoding="utf-8")
         (work / "safe.txt").write_text(" ".join(SAFE_BUILTINS), encoding="utf-8")
+        names = " ".join(sorted(NP_NAMES)) + "|" + " ".join(sorted(MATH_NAMES))
+        (work / "names.txt").write_text(names, encoding="utf-8")
         np.save(work / "times.npy", np.array([t for _, t in frames], dtype=float))
         for i, (image, _) in enumerate(frames):
             np.save(work / f"in{i}.npy", image, allow_pickle=False)

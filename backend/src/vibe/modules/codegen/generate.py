@@ -37,9 +37,15 @@ def edit_frame(frame, t):
 
 - frame is a numpy uint8 array shaped (height, width, 3), RGB. t is the time in seconds.
 - Return an array with the same shape. Values outside 0..255 are clipped.
-- `np` (numpy) and `math` are already available. Do not import anything. Do not read or write
-  files, use the network, or touch attributes starting with an underscore. No classes, lambdas,
-  try/except or with-blocks. Helper functions and constants are fine.
+- `np` and `math` are already available, but only common functions: np.array, asarray,
+  zeros(_like), ones(_like), full(_like), arange, linspace, meshgrid, indices, clip, where,
+  stack, dstack, concatenate, repeat, tile, roll, flip, rot90, pad, mean, median, std, sum,
+  min, max, minimum, maximum, abs, sqrt, exp, log, power, sin, cos, arctan2, hypot, floor,
+  ceil, round, mod, interp, dot, matmul, einsum, percentile, uint8, float32, pi; math.sin, cos,
+  sqrt, exp, log, floor, pi. On arrays use only: shape, ndim, dtype, T, astype, reshape, clip,
+  mean, sum, min, max, std, copy, transpose, squeeze, ravel, round, any, all, and indexing.
+- Do not import anything. No files, network, classes, lambdas, try/except or with-blocks.
+  Helper functions and constants are fine.
 - If the request can't be done by changing pixels of one frame at a time (it needs audio, other
   frames, object detection or text understanding), write a function that returns frame unchanged
   and put a one-line comment starting with "# CANNOT:" explaining why.
@@ -84,6 +90,8 @@ def generate(request: str, backend: str | None = None) -> Generated:
         return Generated(_stub(request), "stub")
     if name == "gemini":
         model = os.environ.get("VIBE_CODEGEN_MODEL", GEMINI_DEFAULT_MODEL)
+        if not re.fullmatch(r"[\w.-]+", model):
+            raise ModuleError(f"VIBE_CODEGEN_MODEL isn't a model name: {model!r}")
         return Generated(_code_only(_gemini(request, model)), "gemini", model)
     raise ModuleError(f"unknown codegen backend {name!r}")
 

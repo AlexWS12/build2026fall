@@ -60,6 +60,30 @@ def test_unsafe_or_malformed_code_is_refused(source: str) -> None:
         check(source)
 
 
+# Escapes found in review: numpy's modules lead back to builtins, os and operator.
+ESCAPES = [
+    "b = np.ma.core.builtins",
+    "o = np.ma.core.inspect.os",
+    "g = np.random.mtrand.operator.attrgetter",
+    "s = '{0.__class__}'.format(frame)",
+    "b = frame.base",
+    "c = frame.ctypes",
+    "s = math.sys",
+]
+
+
+@pytest.mark.parametrize("line", ESCAPES)
+def test_module_traversal_is_refused(line: str) -> None:
+    with pytest.raises(UnsafeCode, match="allowed list"):
+        check(f"def edit_frame(frame, t):\n    {line}\n    return frame\n")
+
+
+def test_the_child_gets_only_the_allowed_names() -> None:
+    # Even if check() missed something, the child's np is a namespace, not the numpy module.
+    code = check("def edit_frame(frame, t):\n    return np.clip(frame, 0, 255)\n")
+    assert run_frames(code, [(FRAME, 0.0)])[0].shape == FRAME.shape
+
+
 def test_helpers_and_constants_are_allowed() -> None:
     check(
         "GAIN = 2\n\ndef boost(x):\n    return x * GAIN\n\n"
