@@ -485,3 +485,27 @@ def test_a_dry_run_still_refuses_what_the_toolbox_refuses() -> None:
 
     assert not done.ok
     assert done.ops == ()
+
+
+def test_a_spoken_range_is_reported_in_on_screen_time_after_a_cut() -> None:
+    # Demo dry run bug 3: after a cut, "mute where he says X" replied in source time.
+    from vibe.agent import plan_request
+    from vibe.agent.describe import describe
+    from vibe.contract import Cut, TimeRange
+    from vibe.modules.transcribe import Segment, Transcript, Word
+
+    said = Word(start=13.9, end=14.6, text="budget", probability=0.9)
+    transcript = Transcript(
+        model="test",
+        language="en",
+        segments=[Segment(start=13.9, end=14.6, text="budget", words=[said])],
+    )
+    log = OpLog()
+    log.append(Cut(request_id="r_0", source="agent", time_range=TimeRange(start=2, end=6)))
+    plan = plan_request("mute where he says budget")
+    done = execute_plan(plan, log, request_id="r_1", duration=20.0, transcript=transcript)
+    assert done.ok, done.error
+    [mute] = [op for op in done.ops if op.kind == "mute"]
+    assert mute.time_range.start < 13.9  # written in source time (padded around the word)
+    reply = describe(plan, done)
+    assert reply.startswith("Muted 0:09")  # on screen: 4 s were cut before it
