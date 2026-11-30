@@ -22,7 +22,7 @@ from dataclasses import dataclass, replace
 from itertools import pairwise
 from typing import Any, Literal, get_args
 
-from vibe.contract import Effect, Keyframe, MaskSpan, TimelineState, TimeRange, Track
+from vibe.contract import Effect, Keyframe, MaskSpan, Rule, TimelineState, TimeRange, Track
 from vibe.render.geometry import HOLD_SECONDS, MAX_GAP_SECONDS
 
 StretchKind = Literal["covered", "held", "gap", "uncertain", "lost", "no_track"]
@@ -66,6 +66,8 @@ class SpanAudit:
     request_id: str
     effect: Effect
     stretches: tuple[Stretch, ...]
+    rule_id: str | None = None
+    """The standing rule that masks this track here, or None for an explicit mask."""
 
 
 @dataclass(frozen=True)
@@ -73,8 +75,8 @@ class MaskAudit:
     spans: tuple[SpanAudit, ...]
     """Sorted by track id, then start."""
     rules_not_audited: tuple[str, ...]
-    """Standing rules, by id. They mask whatever is detected on each frame, so this can't say
-    anything about them."""
+    """Standing rules, by id, that couldn't be audited: the video wasn't analysed, or no detector
+    found the rule's label. The renderer refuses those rules too."""
 
     @property
     def totals(self) -> dict[StretchKind, float]:
@@ -100,6 +102,7 @@ class MaskAudit:
                     "op_id": span.op_id,
                     "request_id": span.request_id,
                     "effect": span.effect.model_dump(mode="json"),
+                    "rule_id": span.rule_id,
                     "stretches": [
                         {
                             "kind": s.kind,
@@ -124,6 +127,7 @@ def audit_masks(
     *,
     duration: float,
     frame_times: Sequence[float] | None = None,
+    analysed: bool | None = None,
 ) -> MaskAudit:
     """Audit every mask in ``state`` against ``tracks``, for a video ``duration`` seconds long.
 
@@ -131,10 +135,15 @@ def audit_masks(
     starting while a frame is on screen is audited from that frame, as ``FrameRenderer`` applies
     it there (``until``), with the box at that frame's time. Without them (say, a preview before
     any render), each mask is audited from where it starts.
+
+    Standing rules are audited over each track they mask, as the renderer masks it, when
+    ``analysed`` is True and a detector found the rule's label; otherwise they're listed in
+    ``rules_not_audited``.
     """
     if not (math.isfinite(duration) and duration > 0):
         raise ValueError(f"duration must be finite and above 0, got {duration}")
 
+    tracks = list(tracks)
     paths: dict[str, list[list[_Piece]]] = {}
     for track in tracks:
         paths.setdefault(track.track_id, []).append(_pieces(track))
@@ -150,7 +159,118 @@ def audit_masks(
                 spans.append(
                     SpanAudit(track_id, span.op_id, span.request_id, span.effect, stretches)
                 )
-    return MaskAudit(tuple(spans), tuple(r.rule_id for r in state.rules))
+
+    rule_spans, not_audited = _audit_rules(state, tracks, duration, frame_times, analysed)
+    spans += rule_spans
+    spans.sort(key=lambda s: (s.track_id, s.stretches[0].start, s.rule_id or ""))
+    return MaskAudit(tuple(spans), not_audited)
+
+
+def _audit_rules(
+    state: TimelineState,
+    tracks: list[Track],
+    duration: float,
+    frame_times: Sequence[float] | None,
+    analysed: bool | None,
+) -> tuple[list[SpanAudit], tuple[str, ...]]:
+    """One span per rule, per track id it masks, per stretch of time it masks that id."""
+    detected = {t.label for t in tracks if t.source == "detector"}
+    spans: list[SpanAudit] = []
+    not_audited: list[str] = []
+    for rule in sorted(state.rules, key=lambda r: r.rule_id):
+        if analysed is not True or rule.category not in detected:
+            not_audited.append(rule.rule_id)
+            continue
+        source = state.rule_provenance[rule.rule_id]
+        by_id: dict[str, list[Track]] = {}
+        for t in tracks:
+            excepted = t.identity is not None and t.identity in rule.except_identities
+            if t.label == rule.category and not excepted:
+                by_id.setdefault(t.track_id, []).append(t)
+        for track_id in sorted(by_id):
+            group = by_id[track_id]
+            pieces = [_pieces(t) for t in group]
+            for lo, hi in _windows(group):
+                stretches = _audit_rule_window(rule, lo, hi, pieces, state, duration, frame_times)
+                if stretches:
+                    spans.append(
+                        SpanAudit(
+                            track_id,
+                            source.op_id,
+                            source.request_id,
+                            rule.effect,
+                            stretches,
+                            rule.rule_id,
+                        )
+                    )
+    return spans, tuple(not_audited)
+
+
+def _windows(group: list[Track]) -> list[tuple[float, float]]:
+    """When a rule masks these tracks (one id): from ``HOLD_SECONDS`` before each one's first
+    keyframe to ``HOLD_SECONDS`` after its last, both included, joined where they meet."""
+    windows = sorted(
+        (t.keyframes[0].t - HOLD_SECONDS, t.keyframes[-1].t + HOLD_SECONDS) for t in group
+    )
+    merged: list[tuple[float, float]] = []
+    for lo, hi in windows:
+        if merged and lo <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], hi))
+        else:
+            merged.append((lo, hi))
+    return merged
+
+
+def _audit_rule_window(
+    rule: Rule,
+    lo: float,
+    hi: float,
+    pieces: list[list[_Piece]],
+    state: TimelineState,
+    duration: float,
+    frame_times: Sequence[float] | None,
+) -> tuple[Stretch, ...]:
+    """The stretches of one window of one track id, as the renderer masks them.
+
+    The renderer masks a frame on screen when the window or the rule starts (``until``) with the
+    box held from ``lo``, so not lost: that lead-in takes the kind found at ``lo``. The window's
+    end is included, so a frame exactly at ``hi`` is masked too: the last stretch reaches just
+    past it. The rule's own end is excluded, like a mask's.
+    """
+    r = rule.time_range
+    rule_start = 0.0 if r is None else r.start
+    rule_end = duration if r is None or r.end is None else min(r.end, duration)
+
+    def shown(x: float) -> float:
+        if frame_times is None or x >= duration:
+            return x
+        return _first_frame_shown(x, frame_times, state)
+
+    start = max(0.0, shown(rule_start), shown(lo))
+    core_start, core_end = max(start, lo, rule_start), min(rule_end, hi)
+    if core_end <= core_start:
+        return ()
+    stretches = _classify((core_start, core_end), pieces)
+    if start < core_start:
+        stretches[0] = replace(stretches[0], start=start, start_included=True)
+    end = core_end
+    if hi < rule_end:
+        end = math.nextafter(hi, math.inf)
+        stretches[-1] = replace(stretches[-1], end=end)
+    return tuple(_clip(stretches, _visible(start, end, state.cuts)))
+
+
+def _clip(stretches: list[Stretch], windows: list[tuple[float, float]]) -> list[Stretch]:
+    """``stretches`` cut down to ``windows`` (the parts that aren't cut from the output)."""
+    clipped = []
+    for stretch in stretches:
+        for a, b in windows:
+            start, end = max(stretch.start, a), min(stretch.end, b)
+            if end > start:
+                # A start moved by a cut is the first frame after it, so it's included.
+                included = stretch.start_included if start == stretch.start else True
+                clipped.append(replace(stretch, start=start, end=end, start_included=included))
+    return clipped
 
 
 def _pieces(track: Track) -> list[_Piece]:

@@ -448,6 +448,26 @@ def test_rules_at_respects_time_range() -> None:
     assert state.rules_at(15) and not state.rules_at(25)
 
 
+def test_each_active_rule_keeps_the_op_and_request_that_added_it() -> None:
+    add = only_me("r_7")
+    state = fold([add])
+    assert state.rule_provenance["rule_me"].op_id == add.op_id
+    assert state.rule_provenance["rule_me"].request_id == "r_7"
+
+
+def test_a_removed_rule_has_no_provenance() -> None:
+    state = fold([only_me(), RemoveRule(request_id="r_2", source="user", rule_id="rule_me")])
+    assert state.rule_provenance == {}
+
+
+def test_an_undone_rule_has_no_provenance_and_redo_brings_it_back() -> None:
+    log = OpLog([only_me("r_1")])
+    log.append(Undo(request_id="r_u", source="user", undo_request_id="r_1"))
+    assert log.state().rules == [] and log.state().rule_provenance == {}
+    log.append(Redo(request_id="r_r", source="user", redo_request_id="r_1"))
+    assert log.state().rule_provenance["rule_me"].request_id == "r_1"
+
+
 # --- Undo and redo ------------------------------------------------------------------------
 
 

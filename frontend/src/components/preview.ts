@@ -1,4 +1,4 @@
-import type { Box, Effect, TimelineState, TimeRange, Track } from '../api/types'
+import type { Box, Effect, Rule, TimelineState, TimeRange, Track } from '../api/types'
 
 // What the edits look and sound like at one moment, worked out in the browser so the player
 // can preview them without a render. It follows the renderer's rules where they matter for
@@ -8,6 +8,11 @@ import type { Box, Effect, TimelineState, TimeRange, Track } from '../api/types'
 /** Keyframes further apart than this weren't seen in between: cover both ends and the gap
  * (render/geometry.py, MAX_GAP_SECONDS). */
 export const MAX_GAP_SECONDS = 1
+
+/** How long a box is held from a keyframe before the target counts as lost; also how long
+ * before its first keyframe and after its last a standing rule masks a track
+ * (render/geometry.py, HOLD_SECONDS). */
+export const HOLD_SECONDS = 0.5
 
 const inRange = (range: TimeRange, t: number) =>
   t >= range.start && (range.end === null || t < range.end)
@@ -46,13 +51,22 @@ export interface PreviewMask {
   /** Null: the track has no geometry, so the whole frame is covered (fail closed). */
   box: Box | null
   effect: Effect
+  /** Set when a standing rule (F-51) made this mask, rather than an explicit one. */
+  ruleId?: string
 }
 
-/** Every mask in effect at source time `t`. */
-export function masksAt(state: TimelineState, tracks: Track[], t: number): PreviewMask[] {
+/** Every mask in effect at source time `t`: explicit masks by track id, then standing rules by
+ * rule id, as render/frame.py draws them. `analysed`: whether `tracks` come from an analysis. */
+export function masksAt(
+  state: TimelineState,
+  tracks: Track[],
+  t: number,
+  analysed: boolean,
+): PreviewMask[] {
   const byId = new Map(tracks.map((track) => [track.track_id, track]))
   const masks: PreviewMask[] = []
-  for (const [trackId, spans] of Object.entries(state.masks)) {
+  const byTrack = Object.entries(state.masks).sort(([a], [b]) => (a < b ? -1 : 1))
+  for (const [trackId, spans] of byTrack) {
     const span = spans.find((s) => inRange(s, t))
     if (!span) continue
     const track = byId.get(trackId)
@@ -62,7 +76,33 @@ export function masksAt(state: TimelineState, tracks: Track[], t: number): Previ
       box: track ? padded(boxAt(track, t), span.effect.padding) : null,
     })
   }
+  const rules = state.rules
+    .filter((rule) => rule.time_range === null || inRange(rule.time_range, t))
+    .sort((a, b) => (a.rule_id < b.rule_id ? -1 : 1))
+  for (const rule of rules) masks.push(...ruleMasks(rule, tracks, t, analysed))
   return masks
+}
+
+/** What one standing rule masks at `t`. Unknown identities are masked; and with no analysis,
+ * or no detector track with the rule's label, the whole frame is (the export refuses those). */
+function ruleMasks(rule: Rule, tracks: Track[], t: number, analysed: boolean): PreviewMask[] {
+  const { rule_id: ruleId, effect } = rule
+  const detected = tracks.some(
+    (track) => track.source === 'detector' && track.label === rule.category,
+  )
+  if (!analysed || !detected) return [{ trackId: ruleId, ruleId, effect, box: null }]
+  const masks: PreviewMask[] = []
+  for (const track of tracks) {
+    if (track.label !== rule.category) continue
+    const excepted = track.identity != null && rule.except_identities.includes(track.identity)
+    const lo = track.keyframes[0].t - HOLD_SECONDS
+    const hi = track.keyframes[track.keyframes.length - 1].t + HOLD_SECONDS
+    if (excepted || t < lo || t > hi) continue
+    // Before lo the box is held from lo, as the renderer does.
+    const box = padded(boxAt(track, Math.max(t, lo)), effect.padding)
+    masks.push({ trackId: track.track_id, ruleId, effect, box })
+  }
+  return masks.sort((a, b) => (a.trackId < b.trackId ? -1 : 1))
 }
 
 /** The cut that removes source time `t`, if any. */

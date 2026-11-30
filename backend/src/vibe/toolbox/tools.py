@@ -16,6 +16,7 @@ from pydantic import Field
 from vibe.contract import (
     AddAudioFilter,
     AddMask,
+    AddRule,
     ConfirmMask,
     ContractError,
     Cut,
@@ -23,6 +24,8 @@ from vibe.contract import (
     Op,
     Redo,
     RemoveMask,
+    RemoveRule,
+    Rule,
     TimeRange,
     Undo,
     Unmute,
@@ -603,6 +606,71 @@ def isolate_voice(args: IsolateVoiceArgs, ctx: ToolContext) -> EditResult:
 
 
 # --- undo / redo --------------------------------------------------------------------------
+
+
+# --- Standing rules (F-51) -----------------------------------------------------------------
+
+
+class AddRuleArgs(Model):
+    category: str = Field(
+        description='Detector label to mask on every frame: "face", "person", "license_plate".'
+    )
+    effect: Effect
+    time_range: TimeRange | None = Field(default=None, description="Null = the whole clip.")
+
+
+class RemoveRuleArgs(Model):
+    category: str = Field(description="Remove every standing rule for this label.")
+
+
+class RemoveRuleResult(EditResult):
+    removed: list[TimeRange] = Field(description="The ranges of the rules removed.")
+
+
+def add_rule(args: AddRuleArgs, ctx: ToolContext) -> EditResult:
+    """A standing rule: mask every track with this label on every frame, from now on.
+
+    Nobody is excepted: keeping someone visible needs identity enrollment (F-52). A rule masks
+    whatever the detectors found, so it's refused where they can't have looked: on a video that
+    wasn't analysed, and for a label no detector found (hand-drawn boxes don't count). The
+    renderer refuses the same (``render.frame.check_rule_coverage``), so nothing is written that
+    couldn't be exported.
+    """
+    if ctx.tracks is None:
+        raise ToolError(
+            "add_rule: this video hasn't been analysed, so nobody can be found to mask; "
+            "analyse it first"
+        )
+    if not any(t.label == args.category and t.source == "detector" for t in ctx.tracks):
+        raise ToolError(
+            f"add_rule: no {args.category.replace('_', ' ')} was detected in this video, so a "
+            "detector for it may not have run and the rule can't be checked"
+        )
+    if args.time_range is not None and ctx.duration is not None:
+        # _write checks op.time_range; a rule keeps its range inside the rule.
+        try:
+            check_range(args.time_range, ctx.duration)
+        except TimeRangeError as exc:
+            raise TimeRangeError(f"add_rule: {exc}") from None
+    rule = Rule(category=args.category, effect=args.effect, time_range=args.time_range)
+    op = AddRule(request_id=ctx.request_id, source=ctx.source, rule=rule)
+    return _write("add_rule", [op], ctx)
+
+
+def remove_rule(args: RemoveRuleArgs, ctx: ToolContext) -> RemoveRuleResult:
+    """Remove every standing rule for a label, as one request (undo brings them all back)."""
+    if ctx.log is None:
+        raise ToolError("remove_rule: needs a timeline to write to")
+    with _timeline_errors("remove_rule"):
+        rules = [r for r in ctx.log.state().rules if r.category == args.category]
+    if not rules:
+        what = args.category.replace("_", " ")
+        raise ToolError(f"remove_rule: there's no standing rule for {what}")
+    ops = [
+        RemoveRule(request_id=ctx.request_id, source=ctx.source, rule_id=r.rule_id) for r in rules
+    ]
+    removed = [r.time_range or TimeRange(start=0, end=None) for r in rules]
+    return RemoveRuleResult(op_ids=_write("remove_rule", ops, ctx).op_ids, removed=removed)
 
 
 class UndoArgs(Model):

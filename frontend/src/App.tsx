@@ -159,6 +159,7 @@ function App({ api = defaultClient }: { api?: ApiClient }) {
           duration={duration}
           state={shown}
           tracks={project.tracks}
+          analysed={project.analysed}
           className={styles.player}
           handle={player}
           onTime={(seconds) => setPosition({ url: videoUrl, seconds })}

@@ -286,3 +286,38 @@ def test_two_fragments_of_one_person_leave_no_unmasked_gap() -> None:
 
     (first_op, second_op) = sorted(log.ops, key=lambda op: op.time_range.start)
     assert first_op.time_range.end >= second_op.time_range.start
+
+
+def test_a_standing_rule_masks_no_longer_than_blur_faces_and_at_most_a_grid_step_less() -> None:
+    """F-51 D1: a rule masks a track from HOLD_SECONDS before its first keyframe to HOLD_SECONDS
+    after its last. "blur faces" (``while_tracked``) pads as much and rounds outward, so the rule
+    sits inside it and is shorter by under one grid step at each end. Change one, check the other.
+    """
+    import numpy as np
+
+    from vibe.contract import AddRule, Effect, Rule
+    from vibe.render import FrameRenderer
+    from vibe.render.geometry import HOLD_SECONDS
+    from vibe.toolbox.tools import TRACKED_GRID_S
+
+    tracks = [seen(f"trk_{i}", 1 + i * 0.013, 2 + i * 0.017) for i in range(40)]
+    log = OpLog()
+    args = {"targets": [t.track_id for t in tracks], "effect": BLUR, "while_tracked": True}
+    call_tool("add_mask", args, tracked_ctx(log, tracks=tracks))
+    explicit = {tid: op.time_range for op in log.ops for tid in op.targets}
+
+    rules = OpLog()
+    rule = Rule(rule_id="rule_1", category="person", effect=Effect(type="box", padding=0))
+    rules.append(AddRule(request_id="r_1", source="agent", rule=rule))
+    image = np.full((40, 40, 3), 255, np.uint8)
+    for track in tracks:
+        renderer = FrameRenderer(rules.state(), [track], analysed=True)
+        first, last = track.keyframes[0].t, track.keyframes[-1].t
+        lo, hi = first - HOLD_SECONDS, last + HOLD_SECONDS
+        assert (renderer.render(image, lo) != image).any()  # the rule's window, as rendered
+        assert (renderer.render(image, hi) != image).any()
+        assert (renderer.render(image, lo - 1e-3) == image).all()
+        assert (renderer.render(image, hi + 1e-3) == image).all()
+        r = explicit[track.track_id]
+        assert r.start <= lo < r.start + TRACKED_GRID_S
+        assert hi <= r.end < hi + TRACKED_GRID_S

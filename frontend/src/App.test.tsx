@@ -586,7 +586,9 @@ describe('App wired to a backend', () => {
       const panel = within(await open(api))
       expect(await panel.findByText('Nothing to check.')).toBeInTheDocument()
       expect(panel.getByText(/1\.3 s of boxes held/)).toBeInTheDocument()
-      expect(panel.getByText("Standing rules can't be checked here.")).toBeInTheDocument()
+      expect(
+        panel.getByText("Standing rules can't be checked until the video is analysed."),
+      ).toBeInTheDocument()
     })
 
     test('a video that was not analysed says what that means for the masks', async () => {

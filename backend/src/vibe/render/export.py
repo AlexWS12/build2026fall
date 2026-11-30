@@ -26,7 +26,7 @@ from vibe.modules import denoise, isolate_voice
 from vibe.modules.denoise import NoiseProfile, ProfileSource, learn_noise_from_file
 from vibe.render.audio import FilterMix, apply_audio_edits, check_audio, filter_spans
 from vibe.render.errors import NothingToRender, RenderError, UnsupportedEdit
-from vibe.render.frame import FrameRenderer, RenderIssue
+from vibe.render.frame import FrameRenderer, RenderIssue, check_rule_coverage
 from vibe.render.mask_report import MaskAudit, audit_masks
 from vibe.video import AudioInfo, FrameIndex, VideoInfo, VideoReader, iter_audio_chunks, probe
 
@@ -60,7 +60,8 @@ class RenderResult:
     """Every masked stretch, in continuous time, where ``issues`` is what frames actually hit.
     ``audit.clean`` means no ``lost``/``no_track`` time, in continuous time, and no unchecked
     rules, so it can be false with no issues: a lost stretch too short to reach a frame is here
-    but not in ``issues``. A rule never gets this far, so ``rules_not_audited`` is empty."""
+    but not in ``issues``. Standing rules are audited over each track they mask; a rule that
+    reaches export has always been audited, so ``rules_not_audited`` is empty."""
 
 
 def export(
@@ -69,12 +70,18 @@ def export(
     tracks: Iterable[Track],
     out_path: str | Path,
     noise_profile: ProfileSource | None = None,
+    *,
+    analysed: bool | None = None,
 ) -> RenderResult:
     """Render ``source`` with ``state`` and ``tracks`` into an MP4 at ``out_path``.
 
     ``noise_profile(sample_rate, layout)`` gives the noise profile for audio filters, e.g. from
     the analysis cache (``cached_noise_profile``). Without it, export learns one from ``source``
     first, which reads the sound twice.
+
+    ``analysed`` says whether ``tracks`` come from an analysis of ``source``. Standing rules need
+    it to be ``True``, and every rule's label must have been detected at least once
+    (``check_rule_coverage``); otherwise they're refused, since nobody could be found to mask.
 
     Raises ``UnsupportedEdit`` before anything is written if the timeline has an edit this
     renderer can't apply yet, ``RenderError`` if the output can't be made (``NothingToRender``
@@ -88,10 +95,13 @@ def export(
         raise RenderError(f"{out_path} is the source video: exporting there would overwrite it")
     tracks = list(tracks)  # read twice below, and it may be a generator
     check_audio(state)
-    renderer = FrameRenderer(state, tracks)
+    renderer = FrameRenderer(state, tracks, analysed=analysed)
+    check_rule_coverage(state, tracks)
     info = probe(source)
     index = FrameIndex.build(source)
-    audit = audit_masks(state, tracks, duration=index.end, frame_times=index.times.tolist())
+    audit = audit_masks(
+        state, tracks, duration=index.end, frame_times=index.times.tolist(), analysed=analysed
+    )
     profile = _profile(source, info, state, noise_profile)
 
     out_path.parent.mkdir(parents=True, exist_ok=True)

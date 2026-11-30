@@ -18,6 +18,7 @@ from vibe.contract import (
     AddRule,
     Cut,
     Effect,
+    Keyframe,
     Mute,
     Op,
     OpLog,
@@ -233,11 +234,52 @@ def test_speaker_mute_is_refused_and_writes_nothing(pattern_clip: Path, tmp_path
     assert list(tmp_path.iterdir()) == []
 
 
-def test_standing_rule_is_refused_and_writes_nothing(pattern_clip: Path, tmp_path: Path) -> None:
-    rule = Rule(rule_id="rule_1", category="person", effect=Effect(type="blur"))
-    state = state_of(AddRule(request_id="r", source="agent", rule=rule))
-    with pytest.raises(UnsupportedEdit, match="F-51"):
-        export(pattern_clip, state, [], tmp_path / "out.mp4")
+def person(track_id: str, box: tuple[float, float, float, float], identity: str | None) -> Track:
+    keyframes = [Keyframe(t=t / 2, box=box, conf=0.9, state="detected") for t in range(7)]
+    return Track(
+        track_id=track_id, label="person", source="detector", identity=identity, keyframes=keyframes
+    )
+
+
+ONLY_ME = Rule(
+    rule_id="rule_1", category="person", except_identities=["id_me"], effect=Effect(type="blur")
+)
+ME_BOX = (0.0, 0.0, 0.4, 0.45)  # rows 0..108, columns 0..128
+OTHER_BOX = (0.55, 0.5, 1.0, 1.0)  # rows 120..240, columns 176..320
+ME_INNER = (slice(10, 90), slice(10, 110))
+OTHER_INNER = (slice(140, 230), slice(195, 310))
+
+
+def test_only_me_rule_blurs_everyone_but_me(pattern_clip: Path, tmp_path: Path) -> None:
+    state = state_of(AddRule(request_id="r", source="agent", rule=ONLY_ME))
+    tracks = [person("trk_me", ME_BOX, "id_me"), person("trk_other", OTHER_BOX, None)]
+    result = export(pattern_clip, state, tracks, tmp_path / "out.mp4", analysed=True)
+    assert result.path.exists()
+    for t in (0.5, 1.5, 2.5):
+        out, src = frame_at(result.path, t), frame_at(pattern_clip, t)
+        assert np.abs(out[ME_INNER] - src[ME_INNER]).mean() < LOSSY  # me: left as I was
+        assert detail(out[OTHER_INNER]) < 0.5 * detail(src[OTHER_INNER])  # them: blurred
+        assert np.abs(out[OTHER_INNER] - src[OTHER_INNER]).mean() > 30
+
+
+def test_standing_rule_without_analysis_is_refused_and_writes_nothing(
+    pattern_clip: Path, tmp_path: Path
+) -> None:
+    state = state_of(AddRule(request_id="r", source="agent", rule=ONLY_ME))
+    for analysed in (False, None):
+        with pytest.raises(UnsupportedEdit, match="analysed"):
+            export(pattern_clip, state, [], tmp_path / "out.mp4", analysed=analysed)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_standing_rule_nothing_was_detected_for_is_refused_and_writes_nothing(
+    pattern_clip: Path, tmp_path: Path
+) -> None:
+    plates = Rule(rule_id="rule_2", category="license_plate", effect=Effect(type="pixelate"))
+    state = state_of(AddRule(request_id="r", source="agent", rule=plates))
+    tracks = [person("trk_1", OTHER_BOX, None)]
+    with pytest.raises(UnsupportedEdit, match="no license plate was detected"):
+        export(pattern_clip, state, tracks, tmp_path / "out.mp4", analysed=True)
     assert list(tmp_path.iterdir()) == []
 
 

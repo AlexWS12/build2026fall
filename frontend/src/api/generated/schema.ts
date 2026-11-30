@@ -316,7 +316,7 @@ export interface paths {
          * @description Confirm one review item or cut it out, as a hand edit, and return the new queue.
          *
          *     404 if the item is no longer in the queue (someone else's edit changed it); 400 if the
-         *     toolbox refuses.
+         *     toolbox refuses, or for confirming a standing rule's stretch (F-51), which can only be cut.
          */
         post: operations["act_on_review_item_api_projects__project_id__review__item_id__post"];
         delete?: never;
@@ -897,11 +897,16 @@ export interface components {
             effect: components["schemas"]["Effect"];
             /**
              * Op Id
-             * @description The mask op whose span this stretch is in.
+             * @description The op whose mask this stretch is in: the mask op, or the op that added the standing rule.
              */
             op_id: string;
             /** Request Id */
             request_id: string;
+            /**
+             * Rule Id
+             * @description The standing rule (F-51) masking this stretch, or null for an explicit mask. A rule's stretch can be cut but not confirmed.
+             */
+            rule_id?: string | null;
         };
         /** ReviewReply */
         ReviewReply: {
@@ -948,6 +953,17 @@ export interface components {
             except_identities?: string[];
             effect: components["schemas"]["Effect"];
             time_range?: components["schemas"]["TimeRange"] | null;
+        };
+        /**
+         * RuleSource
+         * @description Which op and request added a standing rule, so the review queue and the UI can say where
+         *     a rule's mask came from (F-51).
+         */
+        RuleSource: {
+            /** Op Id */
+            op_id: string;
+            /** Request Id */
+            request_id: string;
         };
         /**
          * Segment
@@ -1127,6 +1143,13 @@ export interface components {
              * @description Active standing rules.
              */
             rules?: components["schemas"]["Rule"][];
+            /**
+             * Rule Provenance
+             * @description Per active rule id: the op and request that added it.
+             */
+            rule_provenance?: {
+                [key: string]: components["schemas"]["RuleSource"];
+            };
         };
         /** Track */
         Track: {

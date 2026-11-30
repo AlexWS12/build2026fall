@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
-import type { TimelineState, Track } from '../api/types'
-import { boxAt, cutAt, masksAt, mutedAt, outputDuration } from './preview'
+import type { Box, Rule, TimelineState, Track } from '../api/types'
+import { boxAt, cutAt, HOLD_SECONDS, masksAt, mutedAt, outputDuration } from './preview'
 
 const empty: TimelineState = {
   schema_version: 1,
@@ -64,14 +64,14 @@ const blurred: TimelineState = {
 }
 
 test('masks in effect are padded, and end when their span ends', () => {
-  const [mask] = masksAt(blurred, [face], 1)
+  const [mask] = masksAt(blurred, [face], 1, true)
   expect(mask.trackId).toBe('trk_1')
   close(mask.box!, [0.05, 0.05, 0.25, 0.25])
-  expect(masksAt(blurred, [face], 3).map((m) => m.trackId)).toEqual(['trk_gone'])
+  expect(masksAt(blurred, [face], 3, true).map((m) => m.trackId)).toEqual(['trk_gone'])
 })
 
 test('a masked track with no geometry covers the whole frame', () => {
-  const masks = masksAt(blurred, [face], 1)
+  const masks = masksAt(blurred, [face], 1, true)
   expect(masks.find((m) => m.trackId === 'trk_gone')?.box).toBeNull()
 })
 
@@ -102,4 +102,89 @@ test('only an all-audio mute silences the preview', () => {
 test('the output is the source without its cuts', () => {
   expect(outputDuration(cutAndMuted, 60)).toBe(45)
   expect(outputDuration(empty, 60)).toBe(60)
+})
+
+// --- Standing rules (F-51): the same matching, window and order as render/frame.py ---------
+
+const person = (trackId: string, box: Box, extra: Partial<Track> = {}): Track => ({
+  track_id: trackId,
+  label: 'person',
+  source: 'detector',
+  keyframes: [2, 3, 4].map((t) => ({ t, box, conf: 0.9, state: 'detected' as const })),
+  ...extra,
+})
+
+const LEFT: Box = [0, 0, 0.25, 0.25]
+const RIGHT: Box = [0.5, 0.5, 1, 1]
+const BOXED = { type: 'box' as const, padding: 0, strength: null }
+
+const ruled = (rule: Partial<Rule> = {}, state: TimelineState = empty): TimelineState => ({
+  ...state,
+  rules: [
+    ...state.rules,
+    {
+      rule_id: 'rule_1',
+      category: 'person',
+      except_identities: [],
+      effect: BOXED,
+      time_range: null,
+      ...rule,
+    },
+  ],
+})
+
+test('a rule masks every track with its label, and nothing else', () => {
+  const tracks = [person('trk_1', LEFT), person('trk_2', RIGHT, { label: 'face' })]
+  const masks = masksAt(ruled(), tracks, 3, true)
+  expect(masks.map((m) => [m.trackId, m.ruleId])).toEqual([['trk_1', 'rule_1']])
+  expect(masks[0].box).toEqual(LEFT)
+})
+
+test('an excepted identity stays visible, and an unknown or missing one is masked', () => {
+  const tracks = [
+    person('trk_me', LEFT, { identity: 'id_me' }),
+    person('trk_null', RIGHT, { identity: null }),
+    person('trk_none', RIGHT),
+  ]
+  const state = ruled({ except_identities: ['id_me'] })
+  const ids = masksAt(state, tracks, 3, true).map((m) => m.trackId)
+  expect(ids).toEqual(['trk_none', 'trk_null'])
+})
+
+test('a rule follows its time range', () => {
+  const state = ruled({ time_range: { start: 2.5, end: 3.5 } })
+  const tracks = [person('trk_1', LEFT)]
+  expect(masksAt(state, tracks, 2.4, true)).toEqual([])
+  expect(masksAt(state, tracks, 2.5, true)).toHaveLength(1)
+  expect(masksAt(state, tracks, 3.5, true)).toEqual([])
+})
+
+test('a track counts from a hold before its first keyframe to a hold after its last', () => {
+  const tracks = [person('trk_1', LEFT)] // keyframes 2..4
+  expect(masksAt(ruled(), tracks, 2 - HOLD_SECONDS, true)).toHaveLength(1)
+  expect(masksAt(ruled(), tracks, 4 + HOLD_SECONDS, true)).toHaveLength(1)
+  expect(masksAt(ruled(), tracks, 2 - HOLD_SECONDS - 0.001, true)).toEqual([])
+  expect(masksAt(ruled(), tracks, 4 + HOLD_SECONDS + 0.001, true)).toEqual([])
+})
+
+test('explicit masks come first, then rules by rule id', () => {
+  const explicit: TimelineState = {
+    ...empty,
+    masks: { trk_1: [{ start: 0, end: null, op_id: 'op_1', request_id: 'r_1', effect: BOXED }] },
+  }
+  const state = ruled({ rule_id: 'rule_a' }, ruled({ rule_id: 'rule_b' }, explicit))
+  const order = masksAt(state, [person('trk_1', LEFT)], 3, true).map((m) => m.ruleId ?? 'mask')
+  expect(order).toEqual(['mask', 'rule_a', 'rule_b'])
+})
+
+test('a rule on a video that was never analysed covers the whole frame', () => {
+  const [mask] = masksAt(ruled(), [], 3, false)
+  expect(mask).toMatchObject({ trackId: 'rule_1', ruleId: 'rule_1', box: null })
+  expect(masksAt(ruled({ time_range: { start: 5, end: 6 } }), [], 3, false)).toEqual([])
+})
+
+test('a rule whose label no detector found covers the whole frame', () => {
+  const drawn = person('usr_1', LEFT, { source: 'user' })
+  const [mask] = masksAt(ruled(), [drawn], 3, true)
+  expect(mask).toMatchObject({ trackId: 'rule_1', ruleId: 'rule_1', box: null })
 })

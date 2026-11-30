@@ -22,6 +22,8 @@ def test_the_registry_has_the_planners_tools() -> None:
         "isolate_voice",
         "undo",
         "redo",
+        "add_rule",
+        "remove_rule",
     }
 
 

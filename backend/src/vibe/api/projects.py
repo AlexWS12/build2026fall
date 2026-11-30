@@ -636,7 +636,7 @@ def act_on_review_item(
     """Confirm one review item or cut it out, as a hand edit, and return the new queue.
 
     404 if the item is no longer in the queue (someone else's edit changed it); 400 if the
-    toolbox refuses.
+    toolbox refuses, or for confirming a standing rule's stretch (F-51), which can only be cut.
     """
     project = _open(storage, project_id)
     with _one_request_at_a_time(project.id):
@@ -648,6 +648,15 @@ def act_on_review_item(
         if item is None:
             raise HTTPException(
                 status_code=404, detail="this spot is no longer in the review queue"
+            )
+        if body.action == "confirm" and item.rule_id is not None:
+            # Confirmations are per track and a rule change doesn't erase them, so one here
+            # could hide another rule's stretch later. Cutting it is still possible.
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "a standing rule's stretch can't be confirmed yet; cut it, or remove the rule"
+                ),
             )
         time_range = {"start": item.start, "end": item.end}
         if body.action == "confirm":
@@ -738,7 +747,7 @@ def create_export(project_id: str, storage: StorageDep) -> ExportReply:
     with _one_request_at_a_time(project.id):
         # The player shows the proposed edit; an export now would leave it out.
         _refuse_while_waiting(project, "before exporting")
-        _, tracks = _tracks(storage, project)
+        analysed, tracks = _tracks(storage, project)
         name = f"{new_id('export')}.mp4"
         try:
             result = export(
@@ -749,9 +758,10 @@ def create_export(project_id: str, storage: StorageDep) -> ExportReply:
                 noise_profile=lambda rate, layout: cached_noise_profile(
                     storage, project.info.video, rate, layout
                 ),
+                analysed=analysed,
             )
         except (UnsupportedEdit, NothingToRender) as e:
-            # These two only name edits (rule ids, speakers, filters), never files.
+            # These two only name edits (rule labels, speakers, filters), never files.
             raise HTTPException(status_code=422, detail=f"can't export this timeline: {e}") from e
         except (RenderError, VideoError, ModuleError, OSError, ValueError) as e:
             logger.exception("exporting project %s failed", project.id)
@@ -940,7 +950,11 @@ def _review(
     project: Project, analysed: bool, tracks: list[Track], index: FrameIndex
 ) -> ReviewReply:
     queue = review_queue(
-        project.state(), tracks, duration=index.end, frame_times=index.times.tolist()
+        project.state(),
+        tracks,
+        duration=index.end,
+        frame_times=index.times.tolist(),
+        analysed=analysed,
     )
     return ReviewReply(
         analysed=analysed,

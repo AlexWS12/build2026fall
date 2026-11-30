@@ -32,6 +32,7 @@ export function Player({
   onRemoveMasks,
   onTarget,
   editable = false,
+  analysed = false,
   previewWaiting = false,
   captionsSrc,
   captionsLang,
@@ -53,6 +54,9 @@ export function Player({
   onTarget?: (target: TargetRequest) => void
   /** Whether a hand edit can start now (nothing else in flight). */
   editable?: boolean
+  /** Whether `tracks` come from an analysis. Standing rules cover the whole frame until then
+   * (fail closed), as the export refuses them. */
+  analysed?: boolean
   /** An F-44 preview is waiting for Apply or Discard (hand edits wait for it). */
   previewWaiting?: boolean
   /** Subtitles (F-61) as WebVTT timed to the source video; the player skips cuts itself. */
@@ -144,13 +148,13 @@ export function Player({
     tickRef.current()
   }, [mode, state])
 
-  const masks = previewing ? masksAt(state, tracks ?? [], time) : []
+  const masks = previewing ? masksAt(state, tracks ?? [], time, analysed) : []
   const names = trackNames(tracks ?? [])
   const nameOf = (trackId: string) => names.get(trackId) ?? trackId
   const [picked, setPicked] = useState<string | null>(null)
   // A selection only lasts while its mask is still shown (undo, another edit, or time moving on
   // can take it away), so Remove never acts on something the viewer can't see.
-  const selected = picked && masks.some((m) => m.trackId === picked) ? picked : null
+  const selected = picked && masks.some((m) => !m.ruleId && m.trackId === picked) ? picked : null
   // In target mode clicks go to the target layer (F-14), so masks aren't selectable under it.
   const clickable = !!onRemoveMasks && previewing && !targeting
 
@@ -160,7 +164,9 @@ export function Player({
     if (!stage) return
     const x = (event.clientX - stage.left) / stage.width
     const y = (event.clientY - stage.top) / stage.height
+    // A standing rule's mask isn't removed by hand (remove_mask can't): only explicit masks.
     const hit = masks
+      .filter(({ ruleId }) => !ruleId)
       .filter(({ box }) => !box || (x >= box[0] && x <= box[2] && y >= box[1] && y <= box[3]))
       .sort((a, b) => area(a) - area(b))[0]
     setPicked(hit && hit.trackId !== selected ? hit.trackId : null)
@@ -309,10 +315,10 @@ export function Player({
               </video>
               <div className={styles.overlay} aria-hidden={clickable ? undefined : true}>
                 {masks.map((mask) =>
-                  clickable ? (
+                  clickable && !mask.ruleId ? (
                     <button
                       type="button"
-                      key={mask.trackId}
+                      key={maskKey(mask)}
                       className={`${styles.mask} ${styles[mask.effect.type]} ${styles.pickable}${
                         mask.trackId === selected ? ` ${styles.selected}` : ''
                       }`}
@@ -323,7 +329,7 @@ export function Player({
                     />
                   ) : (
                     <span
-                      key={mask.trackId}
+                      key={maskKey(mask)}
                       className={`${styles.mask} ${styles[mask.effect.type]}`}
                       style={maskStyle(mask)}
                     />
@@ -408,6 +414,9 @@ function maskStyle({ box }: PreviewMask): CSSProperties {
     height: `${(y2 - y1) * 100}%`,
   }
 }
+
+/** Unique per overlay: a track can have an explicit mask and a standing rule's at once. */
+const maskKey = ({ ruleId, trackId }: PreviewMask): string => `${ruleId ?? 'mask'}:${trackId}`
 
 const area = ({ box }: PreviewMask): number => (box ? (box[2] - box[0]) * (box[3] - box[1]) : 1)
 

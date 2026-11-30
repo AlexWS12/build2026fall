@@ -238,6 +238,26 @@
       "title": "Rule",
       "type": "object"
     },
+    "RuleSource": {
+      "additionalProperties": false,
+      "description": "Which op and request added a standing rule, so the review queue and the UI can say where\na rule's mask came from (F-51).",
+      "properties": {
+        "op_id": {
+          "title": "Op Id",
+          "type": "string"
+        },
+        "request_id": {
+          "title": "Request Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "op_id",
+        "request_id"
+      ],
+      "title": "RuleSource",
+      "type": "object"
+    },
     "Span": {
       "additionalProperties": false,
       "properties": {
@@ -365,6 +385,14 @@
       },
       "title": "Rules",
       "type": "array"
+    },
+    "rule_provenance": {
+      "additionalProperties": {
+        "$ref": "#/$defs/RuleSource"
+      },
+      "description": "Per active rule id: the op and request that added it.",
+      "title": "Rule Provenance",
+      "type": "object"
     }
   },
   "title": "TimelineState",

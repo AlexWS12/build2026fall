@@ -6,6 +6,7 @@ plan is retried once with the error, then the user is asked. It never guesses si
 """
 
 import logging
+import re
 from collections.abc import Mapping
 from typing import Any, Protocol
 
@@ -121,6 +122,13 @@ def _negated_keep(words: list[str], at: int) -> bool:
     return not _KEEP_NEGATIONS.isdisjoint(words[:at] + after)
 
 
+_KEEP_ME_VISIBLE = re.compile(
+    r"\b(?:except|but|other than|apart from)\s+(?:for\s+)?(?:me|mine|myself|my face)\b"
+    r"|\bonly\s+(?:i|me)\b"
+)
+"""The user asking to stay visible themselves: that's identity (F-52), not a description."""
+
+
 def _question_for(text: str) -> str:
     """A question that tells the user what the planner needs to go ahead."""
     words = normalize(text).split()
@@ -171,6 +179,13 @@ def _question_for(text: str) -> str:
         return (
             "I can only undo the latest edit, as a request of its own: say 'undo'. To bring it "
             "back, say 'redo'."
+        )
+    if _KEEP_ME_VISIBLE.search(" ".join(words)):
+        return (
+            "Keeping you visible needs identity enrollment (F-52), which isn't built yet, so I "
+            "can't tell you apart from anyone else. For now I can hide everyone ('always blur "
+            "everyone'), or everyone except a person I can describe ('blur everyone except the "
+            "person in red')."
         )
     if verb in ("blur", "pixelate", "hide"):
         return (
