@@ -62,16 +62,20 @@ export function ReviewPanel({
                   <span className={styles.kind}>{KIND_LABEL[item.kind]}</span>
                   <span className={styles.track}>{who}</span>
                   <span className={styles.range}>{range}</span>
+                  {item.rule_id && <span className={styles.kind}>standing rule</span>}
                 </button>
-                <button
-                  type="button"
-                  className={styles.button}
-                  disabled={busy}
-                  aria-label={`Confirm ${what}`}
-                  onClick={() => onReview(item.item_id, 'confirm')}
-                >
-                  Confirm
-                </button>
+                {/* A rule's stretch can't be confirmed (F-51): cut it or drop the rule. */}
+                {!item.rule_id && (
+                  <button
+                    type="button"
+                    className={styles.button}
+                    disabled={busy}
+                    aria-label={`Confirm ${what}`}
+                    onClick={() => onReview(item.item_id, 'confirm')}
+                  >
+                    Confirm
+                  </button>
+                )}
                 <button
                   type="button"
                   className={styles.button}
@@ -94,7 +98,7 @@ export function ReviewPanel({
         </p>
       )}
       {review && review.rules_not_audited.length > 0 && (
-        <p className={styles.hint}>Standing rules can't be checked here.</p>
+        <p className={styles.hint}>Standing rules can't be checked until the video is analysed.</p>
       )}
     </Panel>
   )

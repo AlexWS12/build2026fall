@@ -53,8 +53,16 @@ class ReviewItem(Model):
     start: float
     end: float
     effect: Effect
-    op_id: str = Field(description="The mask op whose span this stretch is in.")
+    op_id: str = Field(
+        description="The op whose mask this stretch is in: the mask op, or the op that added the "
+        "standing rule."
+    )
     request_id: str
+    rule_id: str | None = Field(
+        default=None,
+        description="The standing rule (F-51) masking this stretch, or null for an explicit "
+        "mask. A rule's stretch can be cut but not confirmed.",
+    )
 
 
 class ReviewQueue(Model):
@@ -67,7 +75,8 @@ class ReviewQueue(Model):
         "reviewed."
     )
     rules_not_audited: list[str] = Field(
-        description="Standing rules, which can't be audited ahead of a render."
+        description="Standing rules that can't be audited: the video wasn't analysed, or no "
+        "detector found the rule's label."
     )
 
 
@@ -77,21 +86,26 @@ def review_queue(
     *,
     duration: float,
     frame_times: Sequence[float] | None = None,
+    analysed: bool | None = None,
 ) -> ReviewQueue:
     """What to review in ``state``'s masks over ``tracks``, for a video ``duration`` seconds long.
 
-    ``frame_times`` is passed on to ``audit_masks``.
+    ``frame_times`` and ``analysed`` are passed on to ``audit_masks``.
     """
     tracks = list(tracks)
     labels: dict[str, str] = {}
     for track in tracks:
         labels.setdefault(track.track_id, track.label)
-    audit = audit_masks(state, tracks, duration=duration, frame_times=frame_times)
+    audit = audit_masks(
+        state, tracks, duration=duration, frame_times=frame_times, analysed=analysed
+    )
 
     items: list[ReviewItem] = []
     held_seconds = 0.0
     for span in audit.spans:
-        reviewed = _cover(state, span.track_id)
+        # Confirmations are per track and a rule change doesn't erase them, so they only
+        # count for explicit masks: confirming one never hides a rule's stretch.
+        reviewed = _cover(state, span.track_id) if span.rule_id is None else []
         for start, end in ((s.start, s.end) for s in span.stretches if s.kind == "held"):
             held_seconds += sum(b - a for a, b in _subtract(start, end, reviewed))
         for kind, a, b in _merge_flagged(span, reviewed):
@@ -107,7 +121,11 @@ def review_queue(
 def _item(
     span: SpanAudit, kind: ReviewKind, start: float, end: float, label: str | None
 ) -> ReviewItem:
-    digest = hashlib.sha1(f"{span.track_id}|{kind}|{start!r}|{end!r}".encode()).hexdigest()
+    # A rule's item names the rule too, so it never shares an id with a mask's item on the same
+    # stretch. Explicit masks keep the ids they always had.
+    rule = f"{span.rule_id}|" if span.rule_id is not None else ""
+    key = f"{span.track_id}|{rule}{kind}|{start!r}|{end!r}"
+    digest = hashlib.sha1(key.encode()).hexdigest()
     return ReviewItem(
         item_id="rv_" + digest[:12],
         kind=kind,
@@ -118,6 +136,7 @@ def _item(
         effect=span.effect,
         op_id=span.op_id,
         request_id=span.request_id,
+        rule_id=span.rule_id,
     )
 
 

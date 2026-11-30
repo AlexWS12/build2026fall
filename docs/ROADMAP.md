@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Status (2026-11-17):** sprints are weekly, and **demo day is 2026-12-04**. **Sprints 1–4 closed as v0.1.0–v0.4.0** (v0.2.0 and v0.3.0 were tagged late, on 2026-11-17, at the last merge of their closing day). See [Sprints](#sprints).
+> **Status (2026-11-30):** sprints are weekly, and **demo day is 2026-12-04**. **Sprints 1–4 closed as v0.1.0–v0.4.0**; Sprints 5 and 6 closed as v0.5.0 (tagged late) and v0.6.0 on 2026-11-30; **Sprint 7, the demo sprint (feature freeze), runs 2026-12-01 → 12-03**. See [Sprints](#sprints).
 
 ## How this file works
 - **Backlog** lists every feature we know of, with an ID. IDs never change or get reused, so handoffs, branches and PRs can refer to them (`F-32`).
@@ -34,7 +34,7 @@ Status: `idea` → `planned` → `in progress` → `done` (or `dropped`, with a 
 | F-11 | Blur / pixelate / black-box targets | Must | F-04, F-10 | done | Mask audit: jonathan, `jonathan/f11-mask-effects`; cached tracks + export tests: christopher, `christopher/f11-track-loading` (merged into #29) |
 | F-12 | Time-bounded edits ("first half", "after 0:30") | Must | F-05 | done | `resolve_time` / `resolve_range` (jean/f12-time-bounded-edits) |
 | F-13 | Targeting by description ("the person in red", "everyone except me") | Must | F-10 | in progress | VLM yes/no per track |
-| F-14 | Click / draw a box to target, tracked through the clip | Should | F-10 | idea | |
+| F-14 | Click / draw a box to target, tracked through the clip | Should | F-10 | done | christopher, `christopher/f14-draw-box-target`: Target mode in the player (click an outlined target, or drag a box), CPU box follower (`modules/vision/follow.py`, no model), `POST /api/projects/{id}/targets`, hand-only `mask_targets` tool. Ready for review (#50). Merged in #50. |
 | F-15 | Segmentation masks instead of boxes | Should | F-10 | idea | SAM 2 / SAM 3 |
 | F-16 | Remove a person or object with background fill (video inpainting) | Should | F-15 | idea | Heaviest compute; preview before applying |
 
@@ -61,13 +61,13 @@ Status: `idea` → `planned` → `in progress` → `done` (or `dropped`, with a 
 | F-41 | Review queue for low-confidence results | Must | F-02, F-07 | done | paulallain, `paulallain/f41-review-queue`; Knight Hacks "Check" |
 | F-42 | Hand fixes: select, change effect, remove, drag/correct box | Must | F-07, F-11 | in progress | Through the same toolbox. Remove a mask: eduardo, `eduardo/f10b-vision` (#44); change effect and correct a box still open |
 | F-43 | Undo per request + version history | Must | F-02 | done | alex, `alex/demo-wiring-redesign`: undo/redo done. jonathan, `jonathan/f43-history-list`: history list in the UI, ready for review |
-| F-44 | Preview-before-apply for heavy edits (inpainting, cuts) | Should | F-04 | idea | |
+| F-44 | Preview-before-apply for heavy edits (inpainting, cuts) | Should | F-04 | done | pablo, `pablo/f44-preview-before-apply`: cut/keep preview, merged in #43. |
 
 ### Live mode (top-priority stretch)
 | ID | Feature | Priority | Depends on | Status | Notes |
 |---|---|---|---|---|---|
-| F-50 | **Live feasibility spike**: per-frame latency of the detector + tracker + identity check on the RTX 5070, 720p/1080p | Stretch★ | F-08 | idea | **Do early.** Its result decides whether live moves up |
-| F-51 | Standing rules in the contract and renderer (also usable offline) | Stretch★ | F-02, F-04 | idea | Contract v0 should already include rules |
+| F-50 | **Live feasibility spike**: per-frame latency of the detector + tracker + identity check on the RTX 5070, 720p/1080p | Stretch★ | F-08 | done | **Do early.** Its result decides whether live moves up. nickolas, `nickolas/f50-live-spike`: 30 fps at 720p on the RTX 5070 with detection every 2–3 frames, merged in #39. |
+| F-51 | Standing rules in the contract and renderer (also usable offline) | Stretch★ | F-02, F-04 | in review | pablo, `pablo/f51-standing-rules`, PR #67: rules render in preview and export, audited and reviewable, add/remove from chat; PR after the demo freeze unless the lead agrees. |
 | F-52 | Identity enrollment + "only I am visible" (everyone else masked, unsure = masked) | Stretch★ | F-10 | idea | Embeddings stored locally |
 | F-53 | Live pipeline: capture → per-frame analysis → render → delay buffer | Stretch★ | F-50, F-51 | idea | |
 | F-54 | Virtual camera output for OBS / streaming apps | Stretch★ | F-53 | idea | |
@@ -77,9 +77,10 @@ Status: `idea` → `planned` → `in progress` → `done` (or `dropped`, with a 
 | ID | Feature | Priority | Depends on | Status | Notes |
 |---|---|---|---|---|---|
 | F-60 | Photos as one-frame videos | Stretch | F-11 | idea | Done before at Knight Hacks |
-| F-61 | Captions / subtitles from the transcript | Stretch | F-31 | idea | |
+| F-61 | Captions / subtitles from the transcript | Stretch | F-31 | done | paulallain, `paulallain/f61-captions`: `.srt` / `.vtt` downloads and a CC toggle in the player, following cuts and mutes; burn-in is a follow-up. Merged in #51. |
 | F-62 | Multi-clip projects (join, reorder) | Stretch | F-20 | idea | |
 | F-63 | Background replacement and other generative edits | Stretch | F-15 | idea | |
+| F-65 | **Generated tools**: for a request no tool covers, a model writes a per-frame function that is checked, run apart and previewed (Gemini free tier; Claude as a paid opt-in later) | Stretch | F-04, F-44 | in progress | alex, `alex/f65-generated-tools`: phase 1 (module, sandbox, stub + Gemini, CLI preview; off by default). Phase 2 after the demo: an op, the planner fallback, the UI, a Claude backend, real isolation. ARCHITECTURE "Generated tools", D-025 (Proposed) |
 
 ## Notes for whoever plans the sprints
 - **There are 10 people and no sub-teams.** Each sprint assigns features (or parts of them) to individuals. Two people on one feature should split it by files, not share them.
@@ -241,6 +242,72 @@ Weekly sprints, Tuesday → Tuesday: each Tuesday closes one sprint and starts t
 - Team decisions pending: D-006, D-012 and D-015 are still Proposed, and the license posture (R-3) is open.
 
 **Closed (v0.4.0, 2026-11-17):** shipped the plan executor, the export route and the other new routes, F-40 plain-words replies, F-41 review queue, F-43 undo/redo and history list (#32, #36, #37), and the carried-over F-11, F-12, F-20 and F-31 (+ F-21 `find_speech`). F-13 first cut merged (#33) with the colour stub; D-020 proposes the VLM. F-09b has 9 clips, 5 labelled (#35). Moved to Sprint 5: the F-13 VLM judge, the rest of F-09b, F-10b, F-33b, F-42, R-1b and F-50. The F-50 live go/no-go didn't happen (no numbers yet).
+
+### Sprint 5: real vision and audio in the app   (2026-11-17 → 2026-11-24)  · version at close: v0.5.0 (tagged late)
+
+Recorded after the fact (2026-11-30) from merged PRs and handoffs; the sprint wasn't planned in this file at the time.
+
+**Goal:** the carry-overs from Sprint 4: real detectors behind Analyse (F-10b), the F-13 VLM judge, the renderer's audio filters (F-33b), F-42, R-1b and the F-50 live numbers.
+
+**Sprint lead:** Alex.
+
+| Card | Owner | Branch | Exit check | Status |
+|---|---|---|---|---|
+| F-33b Renderer applies denoise | nickolas | nickolas/f33b-render-audio-filters | Export is denoised where the op says | done (#40) |
+| F-34 isolate_voice (phase A) | nickolas | nickolas/f34-isolate-voice | Voices kept, taps/clicks/fans turned down (stub) | merged into the F-33b branch (#41); reached main in Sprint 6 (#42) |
+| F-10b Analyse runs vision detectors, D-022 default | eduardo | eduardo/f10b-vision | Analyse runs on stub/local/remote | carried → merged in Sprint 6 (#44) |
+| F-13 VLM description judge + measurement | luis | luis/f13-vlm-judge | First measured numbers | carried → merged in Sprint 6 (#46) |
+| F-50 Live feasibility spike (RTX 5070) | nickolas | nickolas/f50-live-spike | fps and latency per stage, hardware stated | carried → merged in Sprint 6 (#39) |
+| R-1b Free planner LLM options | paul | paul/r1b-research | Results write-up | carried → merged in Sprint 6 (#45) |
+| F-42 Hand fixes (remove a mask) | eduardo | eduardo/f10b-vision | Remove a mask in the player, undoable | carried → merged in Sprint 6 (#44) |
+
+**Closed (v0.5.0, 2026-11-24; tagged late on 2026-11-30 at #40):** shipped F-33b render denoise (#40). F-34 and everything else above moved to Sprint 6.
+
+### Sprint 6: everything into the app before the freeze   (2026-11-24 → 2026-12-01)  · version at close: v0.6.0
+
+Recorded on 2026-11-30 from merged PRs and handoffs.
+
+**Goal:** land the Sprint 5 carry-overs and the remaining Should/Stretch features before the 2026-12-01 feature freeze.
+
+**Sprint lead:** Alex.
+
+| Card | Owner | Branch | Exit check | Status |
+|---|---|---|---|---|
+| F-50 Live feasibility spike | nickolas | nickolas/f50-live-spike | fps per stage on the 5070 | done (#39) |
+| F-34 isolate_voice onto main | nickolas (merged by eduardo) | nickolas/f33b-render-audio-filters | | done (#42) |
+| F-13 VLM judge + measurement script | luis | luis/f13-vlm-judge | First measured numbers | done (#46); truth file still a draft |
+| F-20/F-42 Trim handles, draggable playhead | luis | luis/timeline-trim-handles | Trim from the timeline, undoable | done (#48) |
+| F-10b Analyse runs vision detectors; F-42 remove a mask; F-09b labels | eduardo | eduardo/f10b-vision | Analyse on stub/local/remote; remove a mask | done (#44) |
+| R-1b Free planner LLM options (D-023) | paul | paul/r1b-research | Results write-up | done (#45) |
+| F-44 Preview-before-apply (cut/keep) | pablo | pablo/f44-preview-before-apply | Cut shown before it's written | done (#43) |
+| F-61 Captions (.srt/.vtt, CC) | paulallain | paulallain/f61-captions | Downloads + CC follow cuts and mutes | done (#51) |
+| F-14 Click / draw a box to target | christopher | christopher/f14-draw-box-target | Drawn box followed and masked, undoable | done (#50); follow-up: user tracks must mask the whole clip (review on #50) |
+| F-10 Analyse on upload, ByteTrack one-frame copies fix | luis | luis/f10-analysis-on-upload | Analysis starts after upload | done (#47 via #55) |
+| Demo dry run, Windows fixes, demo-path bug fixes | alex | alex/demo-dry-run, alex/windows-fixes, alex/demo-fixes | Runbook + ranked bugs; bugs 1, 2, 5 fixed | done (#52, #53, #54) |
+| F-15 Segmentation masks (spike) | luis | luis/f15-shapes | | draft PR #49, after the demo |
+| F-32 Diarization + mute a speaker | jonathan | | | in progress (Trello) |
+| F-21 Cut by transcript (topics) | _open_ | | | in progress (Trello) |
+| F-53 Live pipeline | paulallain | | | in progress (Trello) |
+| F-60 Photos as one-frame videos | jean | | | planned (Trello) |
+
+**Risks / dependencies:** the freeze starts 2026-12-01; anything not merged by then waits until after the demo unless it fixes a demo bug. On `local`, analysis on upload locks the UI until it finishes (#55 review): analyse the demo clip ahead of time.
+
+**Closed (v0.6.0, 2026-11-30, a day early for the freeze):** shipped F-50 (#39), F-34 (#42), F-13 VLM judge (#46), trim handles (#48), F-10b + F-42 remove a mask (#44), R-1b / D-023 (#45), F-44 (#43), F-61 (#51), F-14 (#50), F-10 analysis on upload (#55), F-65 phase 1 (#60), and the demo dry run with 9 of its 12 bugs fixed (#52–#54, #57–#59). Moved on: F-15 (draft #49), F-32, F-21, F-53, F-60 to after the demo; dry-run bugs 3, 4 and 6 and the F-14 privacy follow-up to Sprint 7.
+
+### Sprint 7: demo   (2026-12-01 → 2026-12-03)  · version at close: v0.7.0
+
+**Goal:** a rehearsed, reliable demo on Friday 2026-12-04. **Feature freeze:** bug fixes only.
+
+**Sprint lead:** Alex.
+
+| Card | Owner | Branch | Exit check | Status |
+|---|---|---|---|---|
+| Demo bugs 3, 4, 6–11 from [the dry run](handoffs/2026-11-30-alex-demo-dry-run.md) | _open_ | | Each bug's repro no longer reproduces | planned |
+| F-14 follow-up: hand-drawn user tracks mask the whole clip (privacy fails closed) | christopher | | Undo + redraw keeps the whole clip masked | planned |
+| Demo clip, cache filled the evening before, machine and window size (1920×1080) | _open_ | | Runbook steps all pass on the demo machine | planned |
+| Rehearsal: two full run-throughs with the runbook | everyone | | Timed run-through with no surprises | planned |
+
+**Closed:** (filled in at sprint close)
 
 ### Sprint template
 Copy this for each new sprint, above this template, so the newest sprint is last.

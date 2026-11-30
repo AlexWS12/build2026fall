@@ -109,6 +109,32 @@ test('without a remove handler, masks are just drawn', () => {
   expect(screen.queryByRole('button', { name: /Select the mask/ })).not.toBeInTheDocument()
 })
 
+test('target mode (F-14) drops the selection, and masks are not selectable under it', () => {
+  const onRemoveMasks = vi.fn()
+  render(
+    <Player
+      src="blob:video"
+      state={state}
+      tracks={tracks}
+      onDuration={() => {}}
+      onRemoveMasks={onRemoveMasks}
+      onTarget={vi.fn()}
+      editable
+    />,
+  )
+  fireEvent.click(screen.getByRole('button', { name: 'Select the mask on face 1' }), {
+    clientX: 25,
+    clientY: 25,
+  })
+
+  fireEvent.click(screen.getByRole('button', { name: 'Target' }))
+
+  expect(screen.queryByRole('group', { name: 'Selected mask' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: /Select the mask/ })).not.toBeInTheDocument()
+  fireEvent.keyDown(window, { key: 'Delete' })
+  expect(onRemoveMasks).not.toHaveBeenCalled()
+})
+
 test('Delete while typing in a text box removes nothing', () => {
   const onRemoveMasks = setup()
   fireEvent.click(screen.getByRole('button', { name: 'Select the mask on face 1' }), {
@@ -120,4 +146,90 @@ test('Delete while typing in a text box removes nothing', () => {
   fireEvent.keyDown(box, { key: 'Backspace' })
   expect(onRemoveMasks).not.toHaveBeenCalled()
   box.remove()
+})
+
+// F-61: a subtitle track and a CC toggle, only when there are subtitles.
+
+test('with subtitles the player has a track and a CC toggle that flips', () => {
+  render(<Player src="blob:video" captionsSrc="/c.vtt" captionsLang="fr" onDuration={() => {}} />)
+  const video = document.querySelector('video')
+  const track = video?.querySelector('track')
+  expect(track).toHaveAttribute('src', '/c.vtt')
+  expect(track).toHaveAttribute('kind', 'subtitles')
+  expect(track).toHaveAttribute('srclang', 'fr')
+  const cc = screen.getByRole('button', { name: 'CC' })
+  expect(cc).toHaveAttribute('aria-pressed', 'false')
+  expect(cc).toHaveAttribute('title', 'Show subtitles')
+  fireEvent.click(cc)
+  expect(cc).toHaveAttribute('aria-pressed', 'true')
+  expect(cc).toHaveAttribute('title', 'Hide subtitles')
+})
+
+test('CC is hidden in Original mode and its choice holds when Preview comes back', () => {
+  render(
+    <Player
+      src="blob:video"
+      state={state}
+      tracks={tracks}
+      captionsSrc="/c.vtt"
+      onDuration={() => {}}
+    />,
+  )
+  fireEvent.click(screen.getByRole('button', { name: 'CC' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Original' }))
+  expect(screen.queryByRole('button', { name: 'CC' })).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Preview' }))
+  expect(screen.getByRole('button', { name: 'CC' })).toHaveAttribute('aria-pressed', 'true')
+})
+
+test('without subtitles there is no track and no CC button', () => {
+  render(<Player src="blob:video" onDuration={() => {}} />)
+  expect(document.querySelector('track')).toBeNull()
+  expect(screen.queryByRole('button', { name: 'CC' })).toBeNull()
+})
+
+test('says so when the browser cannot play the video', () => {
+  const { container } = render(<Player src="blob:video" onDuration={() => {}} />)
+  expect(screen.queryByRole('alert')).toBeNull()
+  fireEvent.error(container.querySelector('video')!)
+  expect(screen.getByRole('alert').textContent).toMatch(/can.t play this video.s format/)
+})
+
+// F-51: standing rules show in the preview too, next to explicit masks, and can't be clicked.
+
+const faceRule = {
+  rule_id: 'rule_1',
+  category: 'face',
+  except_identities: [],
+  effect: { type: 'pixelate' as const, padding: 0, strength: null },
+  time_range: null,
+}
+const ruled: TimelineState = { ...state, rules: [faceRule] }
+
+test('a rule mask is drawn next to the explicit mask on its track, and is not clickable', () => {
+  const { container } = render(
+    <Player
+      src="blob:video"
+      state={ruled}
+      tracks={tracks}
+      analysed
+      onDuration={() => {}}
+      onRemoveMasks={vi.fn()}
+      editable
+    />,
+  )
+  // Two explicit masks (buttons) plus the rule on both faces (spans, not buttons).
+  expect(screen.getAllByRole('button', { name: /Select the mask/ })).toHaveLength(2)
+  const drawn = container.querySelectorAll('[class*="pixelate"]')
+  expect(drawn).toHaveLength(2)
+  drawn.forEach((el) => expect(el.tagName).toBe('SPAN'))
+})
+
+test('without being told the video was analysed, a rule covers the whole frame', () => {
+  const { container } = render(
+    <Player src="blob:video" state={ruled} tracks={tracks} onDuration={() => {}} />,
+  )
+  const [whole] = Array.from(container.querySelectorAll<HTMLElement>('[class*="pixelate"]'))
+  expect(whole).toBeDefined()
+  expect(whole.style.inset).toBe('0px') // the whole frame
 })

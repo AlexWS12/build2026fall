@@ -36,6 +36,29 @@ _MASK = re.compile(
     r"(?:all\s+(?:the\s+)?|the\s+|every\s+|each\s+)?"
     r"(faces?|people|persons?|everyone|everybody|license plates?|plates?)\b(.*)"
 )
+_MASK_VERB = r"(blur|pixelate|black ?box|box|hide)(?:\s+out)?"
+_TARGETS = (
+    r"(?:all\s+(?:the\s+)?|the\s+|every\s+|each\s+)?"
+    r"(faces?|people|persons?|everyone|everybody|license plates?|plates?)"
+)
+_RULE_ALWAYS = re.compile(rf"always\s+{_MASK_VERB}\s+{_TARGETS}\b(.*)")
+_RULE_FROM_NOW = re.compile(
+    rf"(?:from now on\s+{_MASK_VERB}\s+{_TARGETS}|{_MASK_VERB}\s+{_TARGETS}\s+from now on)"
+)
+_RULE_WHENEVER = re.compile(
+    rf"{_MASK_VERB}\s+{_TARGETS}\s+whenever\s+(?:they|it|one|someone|anyone)?\s*"
+    r"(?:appears?|shows? up|(?:is|are) (?:visible|on screen)|comes? (?:on|into view))"
+)
+"""A standing rule (F-51): mask every track with that label on every frame, from now on. Only
+explicit "always" / "from now on" / "whenever" phrasings: plain "blur faces" stays ``add_mask``.
+Offline, "from now on" means the whole clip: a request doesn't carry the playhead. Before
+``_MASK``, which would take "blur everyone" and fail on the rest. Nobody is excepted: "everyone
+except me" doesn't match, and the planner says it needs enrollment (F-52)."""
+_RULE_STOP = re.compile(
+    rf"(?:stop\s+(?:blurring|pixelating|hiding|boxing|masking|covering)\s+{_TARGETS}"
+    rf"|(?:remove|delete|drop|cancel|turn off)\s+(?:the\s+)?(?:standing\s+)?rules?\s+"
+    rf"(?:for|on|about)\s+{_TARGETS})"
+)
 _MUTE = re.compile(r"(?:mute|silence)(?:\s+(?:the\s+)?(?:audio|sound|video|clip))?\b(.*)")
 """No "it": "mute it" may mean a person or a sound the user is pointing at, not the whole clip,
 so it goes to the LLM or gets asked about, like other pronouns ("mute him")."""
@@ -386,6 +409,28 @@ def _for_speaker(tool: str, rest: str, steps: _Steps) -> Matched:
     return _scope(when)
 
 
+def _effect(verb: str) -> dict[str, str]:
+    return {"type": _EFFECTS[verb.replace("black", "").strip()]}
+
+
+def _rule(match: re.Match[str], steps: _Steps) -> Matched:
+    """``add_rule`` for the label, over the whole clip or the time after "always ... "."""
+    groups = [g for g in match.groups() if g is not None]
+    verb, noun, rest = (*groups, "")[:3]
+    when = _time(rest)
+    if when is None:
+        return None
+    args = {"category": _LABELS[noun], "effect": _effect(verb), **_time_args(when, steps)}
+    steps.add("add_rule", args)
+    return _scope(when)
+
+
+def _stop_rule(match: re.Match[str], steps: _Steps) -> Matched:
+    noun = next(g for g in match.groups() if g is not None)
+    steps.add("remove_rule", {"category": _LABELS[noun]})
+    return "untimed"
+
+
 def _mute(match: re.Match[str], steps: _Steps) -> Matched:
     if _speaker(match.group(1)) is not None:
         return _for_speaker("mute", match.group(1), steps)
@@ -468,6 +513,10 @@ def _history(match: re.Match[str], steps: _Steps) -> Matched:
 
 
 _TEMPLATES: tuple[tuple[re.Pattern[str], Callable[[re.Match[str], _Steps], Matched]], ...] = (
+    (_RULE_ALWAYS, _rule),
+    (_RULE_FROM_NOW, _rule),
+    (_RULE_WHENEVER, _rule),
+    (_RULE_STOP, _stop_rule),
     (_MASK, _mask),
     (_MUTE, _mute),
     (_UNMUTE, _unmute),
@@ -482,12 +531,16 @@ _TEMPLATES: tuple[tuple[re.Pattern[str], Callable[[re.Match[str], _Steps], Match
 
 _POLITE_START = re.compile(r"^(?:(?:please|can you|could you|would you|pls)\s+)+")
 _POLITE_END = re.compile(r"(?:,?\s+(?:please|pls|thanks|thank you))+$")
+# "cut where he says thanks": the polite word is the word to find, not politeness.
+_SAID_LAST = re.compile(r"\b(?:says?|said|saying)\s+(?:please|pls|thanks|thank you)$")
 
 
 def normalize(text: str) -> str:
     """Lowercase, single spaces, and no polite words or end punctuation around the request."""
     text = re.sub(r"\s+", " ", text.strip().lower())
-    text = _POLITE_END.sub("", re.sub(r"[.!?]+$", "", text))
+    text = re.sub(r"[.!?]+$", "", text)
+    if not _SAID_LAST.search(text):
+        text = _POLITE_END.sub("", text)
     return re.sub(r"[,.!?]+$", "", _POLITE_START.sub("", text))
 
 
@@ -500,6 +553,8 @@ def parse(text: str) -> Plan | None:
     text = normalize(text)
     if not text:
         return None
+    # "from now on, blur every face" is one clause: don't let the comma split it.
+    text = re.sub(r"^from now on,\s*", "from now on ", text)
     steps = _Steps()
     scopes: set[Matched] = set()
     for clause in _CLAUSE_SPLIT.split(text):

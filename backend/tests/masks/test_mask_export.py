@@ -208,12 +208,33 @@ def test_a_covered_track_is_clean_with_no_issues(clip: Path, tmp_path: Path) -> 
     assert result.issues == ()
 
 
-def test_a_standing_rule_is_still_refused_and_writes_nothing(clip: Path, tmp_path: Path) -> None:
-    rule = Rule(rule_id="rule_1", category="person", effect=Effect(type="blur"))
+def test_a_standing_rule_without_analysis_is_refused_and_writes_nothing(
+    clip: Path, tmp_path: Path
+) -> None:
+    rule = Rule(rule_id="rule_1", category="face", effect=BLACK)
     log = masked(AddRule(request_id="r_2", source="agent", rule=rule))
-    with pytest.raises(UnsupportedEdit):
-        export(clip, log.state(), [track(0, 1)], tmp_path / "out.mp4")
+    with pytest.raises(UnsupportedEdit, match="analysed"):
+        export(clip, log.state(), [track(0, 1)], tmp_path / "out.mp4", analysed=False)
     assert list(tmp_path.iterdir()) == []
+
+
+def test_a_standing_rule_masks_the_tracks_with_its_label(
+    textured_clip: Path, tmp_path: Path
+) -> None:
+    rule = Rule(rule_id="rule_1", category="face", effect=BLACK)
+    log = OpLog()
+    log.append(AddRule(request_id="r_1", source="agent", rule=rule))
+    times = [i / 2 for i in range(int(END * 2) + 1)]
+    result = export(
+        textured_clip, log.state(), [track(*times)], tmp_path / "out.mp4", analysed=True
+    )
+    out, src = frame_at(result.path, MIDDLE), frame_at(textured_clip, MIDDLE)
+    assert out[INSIDE].mean() < 5  # the rule's black box
+    assert src[INSIDE].mean() > 30  # and the clip isn't dark there to begin with
+    assert result.issues == ()
+    assert result.audit.rules_not_audited == ()
+    assert [(s.track_id, s.rule_id) for s in result.audit.spans] == [("trk_1", "rule_1")]
+    assert result.audit.clean
 
 
 def test_the_cli_prints_the_audit(

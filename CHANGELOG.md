@@ -6,6 +6,37 @@ This file is written at **sprint close** (`/b-release`), from that sprint's hand
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-11-30
+Sprint 6: everything into the app before the freeze. Closed a day early (2026-11-30); the Sprint 7 demo sprint and its feature freeze start 2026-12-01.
+
+### Added
+- Live feasibility spike: per-stage latency on real clips; on the RTX 5070, live fits 30 fps at 720p if detection runs every 2–3 frames (F-50, #39).
+- The Analyse button runs vision detectors through stub / local / remote; app default D-022 (Proposed): people + grown YuNet faces + head boxes, every 3rd frame; track stitching; an offline bake-off runner; a page to draw ground-truth boxes and face labels for 3 clips (F-10b, F-09b, #44).
+- Analysis starts right after upload, and `VIBE_TRANSCRIBE_BACKEND` picks the transcription backend (F-10, F-31, #47 via #55).
+- Click a mask in the player and remove it, undoable (F-42, #44); trim handles and a draggable playhead on the timeline, with chat times read as on-screen times (F-42, F-20, F-12, #48).
+- Target mode: click an outlined target or draw a box in the player to mask it, followed through the clip on CPU, undoable (F-14, #50).
+- Preview-before-apply for cuts and keeps (F-44, #43).
+- `isolate_voice`: keeps the voices and turns down taps, clicks and fans (stub) (F-34, #41 via #42).
+- VLM description judge and a measurement script, with first measured numbers (F-13, #46).
+- Captions: `.srt` / `.vtt` downloads and a CC toggle, following cuts and mutes; D-024 (Proposed) (F-61, #51).
+- Generated tools, phase 1, off by default: for a request no tool covers, a model writes a per-frame function that is checked against allowlists, run in a separate process and previewed; stub and Gemini backends; D-025 (Proposed) (F-65, #60).
+- Demo runbook and a ranked bug list from a full dry run (#52).
+
+### Changed
+- Planner LLM: no hosted model; D-023 Accepted (templates first, Gemma 4 E4B on local Ollama, Gemini free tier opt-in); the Claude planner was dropped (R-1b, #45, #44).
+- Blurring faces, people or plates follows each tracked target instead of covering the whole clip (#44).
+
+### Fixed
+- ByteTrack no longer leaves one-frame copies of a track (F-10, #47 via #55).
+- Demo path: the hand-edit bars stay visible on short windows; an unplayable video says so; a stopped backend reads as plain words and turns the badge red; undo notes, failure notes, the Target bar during a preview, track names in the export's spots to check, and "everyone except" replies read in plain words (#54, #57, #58, #59).
+- Windows: the root `npm install` no longer loops; `doctor` puts a 12 GB RTX 5070 in tier 2; pytest collects on Windows (#53).
+
+## [0.5.0] - 2026-11-24
+Sprint 5: real vision and audio in the app. Tagged late (2026-11-30) at the last merge of the sprint (#40); everything else moved to Sprint 6.
+
+### Added
+- The renderer applies denoise in exports (F-33b, #40).
+
 ## [0.4.0] - 2026-11-17
 Sprint 4: the app really edits + human in the loop.
 

@@ -18,7 +18,7 @@ from fastapi.testclient import TestClient
 
 from vibe.api import projects
 from vibe.api.app import app
-from vibe.contract import AddMask, Effect, Track, Undo
+from vibe.contract import AddMask, AddRule, Effect, Rule, Track, Undo
 from vibe.modules.transcribe import Segment, Transcript, TranscriptAnalysis, Word
 from vibe.modules.vision import save_tracks
 from vibe.modules.vision.cache import default_tracks_key
@@ -1069,6 +1069,38 @@ def test_export_with_denoise_is_a_playable_mp4_and_caches_the_noise_profile(
     assert list((storage.cache_dir / sha256 / "noise_profile").glob("*.json"))
 
 
+def standing_rule(category: str = "face") -> AddRule:
+    rule = Rule(rule_id="rule_1", category=category, effect=Effect(type="blur"))
+    return AddRule(request_id="r_rule", source="agent", rule=rule)
+
+
+def test_export_of_a_standing_rule_on_an_unanalysed_video_is_422_and_writes_nothing(
+    client: TestClient, storage: Storage, long_clip: Path
+) -> None:
+    project_id = upload(client, long_clip)["project_id"]
+    storage.open_project(project_id).append(standing_rule())
+
+    response = client.post(f"/api/projects/{project_id}/exports")
+
+    assert response.status_code == 422
+    assert response.json()["detail"].startswith("can't export this timeline: ")
+    assert "hasn't been analysed" in response.json()["detail"]
+    assert list(storage.open_project(project_id).exports_dir.iterdir()) == []
+    assert projects._busy == set()
+
+
+def test_export_of_a_standing_rule_on_an_analysed_video_renders(
+    client: TestClient, storage: Storage, long_clip: Path
+) -> None:
+    project_id = upload(client, long_clip)["project_id"]
+    analysed(storage, project_id)
+    storage.open_project(project_id).append(standing_rule("face"))
+
+    made = export(client, project_id)
+
+    assert (storage.open_project(project_id).exports_dir / made["name"]).exists()
+
+
 @pytest.mark.parametrize(
     ("requests", "reason"),
     [
@@ -1284,7 +1316,7 @@ def test_an_unreadable_cached_transcript_is_503_and_the_log_names_it(
 def test_unreadable_audio_is_a_logged_500(
     client: TestClient, clip: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def no_frames(*_: object) -> None:
+    def no_frames(*_: object, **__: object) -> None:
         raise ValueError("need at least one array to concatenate")
 
     monkeypatch.setattr(projects, "transcribe_video", no_frames)
@@ -1588,3 +1620,41 @@ def test_export_with_a_speaker_mute_and_no_diarization_is_422(
     assert response.status_code == 422
     assert "no speaker turns" in response.json()["detail"]
     assert list(storage.open_project(project_id).exports_dir.iterdir()) == []
+
+
+# --- VIBE_TRANSCRIBE_BACKEND: transcripts on another backend than the rest ------------------
+
+
+def test_transcripts_can_run_here_while_the_rest_goes_remote(
+    client: TestClient, long_clip: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The judge goes to a remote GPU; Whisper runs on this machine.
+    monkeypatch.setenv("VIBE_BACKEND", "remote")
+    monkeypatch.delenv("VIBE_REMOTE_URL", raising=False)
+    monkeypatch.setenv("VIBE_TRANSCRIBE_BACKEND", "local")
+    ran: list[Path] = []
+
+    def whisper(self: TranscriptAnalysis, video: Path) -> dict:
+        ran.append(video)
+        return {"model": self.settings["model"], "language": "en", "segments": []}
+
+    monkeypatch.setattr(TranscriptAnalysis, "compute", whisper)
+    project_id = upload(client, long_clip)["project_id"]
+
+    response = client.post(f"/api/projects/{project_id}/transcript")
+
+    assert response.status_code == 200
+    assert response.json()["language"] == "en"
+    assert len(ran) == 1
+
+
+def test_without_the_override_transcripts_follow_vibe_backend(
+    client: TestClient, long_clip: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("VIBE_BACKEND", "remote")
+    monkeypatch.delenv("VIBE_REMOTE_URL", raising=False)
+    monkeypatch.delenv("VIBE_TRANSCRIBE_BACKEND", raising=False)
+    project_id = upload(client, long_clip)["project_id"]
+
+    # Remote with no model server configured: transcripts aren't available, as before.
+    assert client.post(f"/api/projects/{project_id}/transcript").status_code == 503

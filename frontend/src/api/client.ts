@@ -10,6 +10,8 @@ import type {
   ProjectInfo,
   ReviewAction,
   ReviewReply,
+  TargetReply,
+  TargetRequest,
   TimelineState,
   TracksReply,
   Transcript,
@@ -28,6 +30,11 @@ export interface ApiClient {
   getProject(projectId: string): Promise<ProjectDetail>
   /** Where the project's source video plays from. */
   videoUrl(projectId: string): string
+  /**
+   * The project's subtitles as a file (F-61). `output` timing fits an export of the current
+   * timeline (the default); `source` fits the original video, which is what the player plays.
+   */
+  captionsUrl(projectId: string, format: 'srt' | 'vtt', timing?: 'output' | 'source'): string
   /** Send a chat request; the agent plans it and the server applies it to the timeline. */
   sendRequest(projectId: string, text: string): Promise<ChatReply>
   /** The cut or keep waiting for a go-ahead, or null when none waits (F-44). */
@@ -50,6 +57,8 @@ export interface ApiClient {
   ): Promise<ReviewReply>
   /** Stop masking these tracks over the whole clip, as a hand edit (F-42). Undo brings them back. */
   removeMasks(projectId: string, trackIds: string[]): Promise<HistoryReply>
+  /** Mask the target clicked or boxed on the frame at `t` (F-14); undo takes it back. */
+  addTarget(projectId: string, target: TargetRequest): Promise<TargetReply>
   /** Undo the latest request still in effect. */
   undo(projectId: string): Promise<HistoryReply>
   /** Keep only `start`..`end` of the source (the timeline's trim handles), as a hand edit. */
@@ -91,10 +100,20 @@ async function errorMessage(response: Response, fallback: string): Promise<strin
   return fallback
 }
 
+/** What the chat says when the backend can't be reached (it's stopped, or the proxy has nothing). */
+export const SERVER_DOWN = "the editor's server isn't answering"
+
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, init)
+  let response: Response
+  try {
+    response = await fetch(path, init)
+  } catch {
+    throw new ApiError(0, SERVER_DOWN)
+  }
   if (!response.ok) {
-    const fallback = `${init?.method ?? 'GET'} ${path} failed: ${response.status}`
+    // The dev proxy answers 502/503/504 with no JSON when the backend is down.
+    const gateway = response.status === 502 || response.status === 503 || response.status === 504
+    const fallback = gateway ? SERVER_DOWN : `${init?.method ?? 'GET'} ${path} failed: ${response.status}`
     throw new ApiError(response.status, await errorMessage(response, fallback))
   }
   return (await response.json()) as T
@@ -114,6 +133,8 @@ export const httpClient: ApiClient = {
   },
   getProject: (projectId) => call(project(projectId)),
   videoUrl: (projectId) => project(projectId, '/video'),
+  captionsUrl: (projectId, format, timing = 'output') =>
+    project(projectId, `/captions?format=${format}&timing=${timing}`),
   sendRequest: (projectId, text) =>
     call(project(projectId, '/requests'), {
       method: 'POST',
@@ -146,6 +167,12 @@ export const httpClient: ApiClient = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ targets: trackIds }),
+    }),
+  addTarget: (projectId, target) =>
+    call(project(projectId, '/targets'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(target),
     }),
   undo: (projectId) => post(project(projectId, '/undo')),
   trim: (projectId, start, end) =>

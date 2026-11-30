@@ -103,3 +103,10 @@ export function keptRange(state: TimelineState, total: number): [number, number]
   }
   return start < end ? [Math.max(0, start), Math.min(total, end)] : [0, total]
 }
+
+/** The renderer names a track by its id ("trk_9902_5: lost…"); show the timeline's name instead. */
+export function namedIssue(issue: string, names: Map<string, string>): string {
+  const colon = issue.indexOf(': ')
+  const name = colon > 0 ? names.get(issue.slice(0, colon)) : undefined
+  return name ? `${name}${issue.slice(colon)}` : issue
+}

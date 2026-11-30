@@ -296,6 +296,82 @@
         }
       }
     },
+    "/api/projects/{project_id}/captions": {
+      "get": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Get Captions",
+        "description": "Subtitles (F-61) made from the cached transcript and the timeline as it is now.\n\n``timing=output`` (default) times the cues for the cut video, so they fit an export;\n``source`` keeps the original video's times. Cut words are dropped and muted words are\nhidden. Read-only, like ``/state``: it never transcribes (404 until the video has a\ntranscript; 503 when the cached one is unreadable), takes no lock, and it does not refuse\nwhile a preview is waiting: captions follow the timeline that has been applied, not the\nproposal.",
+        "operationId": "get_captions_api_projects__project_id__captions_get",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "srt",
+                "vtt"
+              ],
+              "type": "string",
+              "default": "vtt",
+              "title": "Format"
+            }
+          },
+          {
+            "name": "timing",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "output",
+                "source"
+              ],
+              "type": "string",
+              "default": "output",
+              "title": "Timing"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The captions file.",
+            "content": {
+              "application/x-subrip": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "text/vtt": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/projects/{project_id}/transcript": {
       "post": {
         "tags": [
@@ -613,7 +689,7 @@
           "projects"
         ],
         "summary": "Act On Review Item",
-        "description": "Confirm one review item or cut it out, as a hand edit, and return the new queue.\n\n404 if the item is no longer in the queue (someone else's edit changed it); 400 if the\ntoolbox refuses.",
+        "description": "Confirm one review item or cut it out, as a hand edit, and return the new queue.\n\n404 if the item is no longer in the queue (someone else's edit changed it); 400 if the\ntoolbox refuses, or for confirming a standing rule's stretch (F-51), which can only be cut.",
         "operationId": "act_on_review_item_api_projects__project_id__review__item_id__post",
         "parameters": [
           {
@@ -968,6 +1044,59 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HistoryReply"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/targets": {
+      "post": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Add Target",
+        "description": "Mask the target clicked (``point``) or boxed (``box``) on the frame at ``t``, as a hand\nedit (F-14). 400 if nothing is under a click, ``t`` is past the end, or the toolbox refuses.\n409 while the project is busy or a cut or keep waits for its go-ahead (F-44).",
+        "operationId": "add_target_api_projects__project_id__targets_post",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TargetRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TargetReply"
                 }
               }
             }
@@ -1798,11 +1927,23 @@
           "op_id": {
             "type": "string",
             "title": "Op Id",
-            "description": "The mask op whose span this stretch is in."
+            "description": "The op whose mask this stretch is in: the mask op, or the op that added the standing rule."
           },
           "request_id": {
             "type": "string",
             "title": "Request Id"
+          },
+          "rule_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rule Id",
+            "description": "The standing rule (F-51) masking this stretch, or null for an explicit mask. A rule's stretch can be cut but not confirmed."
           }
         },
         "additionalProperties": false,
@@ -1900,6 +2041,26 @@
         ],
         "title": "Rule",
         "description": "A standing rule, evaluated on every frame against whatever the detectors find.\n\n\"Only I am visible\" is ``category=\"person\", except_identities=[\"id_me\"]``. Fail closed:\na detection whose identity is unknown or unsure is **not** excepted, so it gets masked."
+      },
+      "RuleSource": {
+        "properties": {
+          "op_id": {
+            "type": "string",
+            "title": "Op Id"
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "op_id",
+          "request_id"
+        ],
+        "title": "RuleSource",
+        "description": "Which op and request added a standing rule, so the review queue and the UI can say where\na rule's mask came from (F-51)."
       },
       "Segment": {
         "properties": {
@@ -2016,6 +2177,167 @@
         "title": "StepReport",
         "description": "One tool call as it ran."
       },
+      "TargetReply": {
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "title": "Request Id"
+          },
+          "how": {
+            "type": "string",
+            "enum": [
+              "picked",
+              "matched",
+              "followed"
+            ],
+            "title": "How",
+            "description": "picked: the clicked target; matched: an already followed target the box fills; followed: a new hand-drawn track."
+          },
+          "track_id": {
+            "type": "string",
+            "title": "Track Id"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "followed": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TimeRange"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For a followed box: from its first keyframe to its last."
+          },
+          "lost_before": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lost Before",
+            "description": "Followed box: following back stopped here (lost, or the follow limit); null = it reached the clip's start."
+          },
+          "lost_after": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lost After",
+            "description": "Followed box: following forward stopped here (lost, or the follow limit); null = it reached the clip's end."
+          },
+          "reply": {
+            "type": "string",
+            "title": "Reply",
+            "description": "What happened, in plain words."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "request_id",
+          "how",
+          "track_id",
+          "label",
+          "reply"
+        ],
+        "title": "TargetReply"
+      },
+      "TargetRequest": {
+        "properties": {
+          "t": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "T",
+            "description": "Source time of the frame the user clicked or drew on."
+          },
+          "point": {
+            "anyOf": [
+              {
+                "prefixItems": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ],
+                "type": "array",
+                "maxItems": 2,
+                "minItems": 2
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Point",
+            "description": "A click, normalized [x, y]: mask the target under it."
+          },
+          "box": {
+            "anyOf": [
+              {
+                "prefixItems": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ],
+                "type": "array",
+                "maxItems": 4,
+                "minItems": 4
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Box",
+            "description": "A drawn box, normalized [x1, y1, x2, y2]: mask what's in it."
+          },
+          "effect": {
+            "type": "string",
+            "enum": [
+              "blur",
+              "pixelate",
+              "box"
+            ],
+            "title": "Effect",
+            "default": "blur"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 40,
+            "minLength": 1,
+            "pattern": "^[a-z][a-z0-9 _-]*$",
+            "title": "Label",
+            "description": "What a newly followed box is called, e.g. \"person\". Not used otherwise.",
+            "default": "object"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "t"
+        ],
+        "title": "TargetRequest"
+      },
       "TimeRange": {
         "properties": {
           "start": {
@@ -2103,6 +2425,14 @@
             "type": "array",
             "title": "Rules",
             "description": "Active standing rules."
+          },
+          "rule_provenance": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/RuleSource"
+            },
+            "type": "object",
+            "title": "Rule Provenance",
+            "description": "Per active rule id: the op and request that added it."
           }
         },
         "additionalProperties": false,

@@ -20,6 +20,18 @@ def model_backend() -> Backend:
     return value
 
 
+def transcribe_backend() -> Backend:
+    """The backend for transcripts only (F-31), from ``VIBE_TRANSCRIBE_BACKEND``; unset means
+    ``VIBE_BACKEND``. For a machine that sends the description judge to a remote GPU
+    (``remote``) but runs Whisper itself (``local``)."""
+    value = os.environ.get("VIBE_TRANSCRIBE_BACKEND", "").strip()
+    if not value:
+        return model_backend()
+    if value not in _BACKENDS:
+        raise ValueError(f"VIBE_TRANSCRIBE_BACKEND must be one of {_BACKENDS}, got {value!r}")
+    return value
+
+
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 
 

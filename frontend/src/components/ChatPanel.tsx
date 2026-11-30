@@ -206,7 +206,7 @@ function Message({
       <li className={`${styles.agent} ${styles.error}`} role="alert">
         <div className={styles.line}>
           {STATUS_ICON.error}
-          <span>{entry.text} Nothing was changed.</span>
+          <span>{withStop(entry.text)} Nothing was changed.</span>
         </div>
       </li>
     )
@@ -250,4 +250,9 @@ function describeStep(step: StepReport): string {
   const call = `${step.tool}(${JSON.stringify(step.args)})`
   if (!step.ok) return `${call} → refused`
   return step.result ? `${call} → ${JSON.stringify(step.result)}` : call
+}
+
+/** End a server message with a full stop before the next sentence follows it. */
+function withStop(text: string): string {
+  return /[.!?…]$/.test(text.trimEnd()) ? text : `${text.trimEnd()}.`
 }

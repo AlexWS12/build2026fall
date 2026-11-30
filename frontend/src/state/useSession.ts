@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ApiClient } from '../api'
 import { ApiError } from '../api/client'
-import type { PreviewReply, ReviewReply } from '../api/types'
+import type { PreviewReply, ReviewReply, TargetRequest } from '../api/types'
 import {
   initialSession,
   transition,
@@ -39,6 +39,8 @@ export interface SessionCommands {
   removeMasks(trackIds: string[], label: string): Promise<void>
   /** Keep only `start`..`end` of the source (the timeline's trim handles). */
   trim(start: number, end: number): Promise<void>
+  /** Mask the target clicked or boxed in the player (F-14). */
+  target(target: TargetRequest): Promise<void>
   /** Leave the open project and go back to the start screen. */
   close(): void
 }
@@ -124,17 +126,38 @@ export function useSession(api: ApiClient): { session: Session; commands: Sessio
       }
     }
 
+    /**
+     * Make sure the video is analysed (F-10). `afterUpload`: started by the UI itself, so a
+     * server that can't analyse (503) settles quietly instead of failing; anything else fails.
+     */
+    const analyse = (afterUpload: boolean) =>
+      run({ type: 'analysis_started' }, async (id) => {
+        let quiet = false
+        try {
+          await api.analyse(id)
+        } catch (error) {
+          if (!(afterUpload && error instanceof ApiError && error.status === 503)) throw error
+          quiet = true
+        }
+        const [{ analysed, tracks }, review] = await Promise.all([api.getTracks(id), reviewOf(id)])
+        return { type: 'analysis_settled', analysed, tracks, quiet, ...review }
+      })
+
     return {
       async upload(file) {
         if (!dispatch({ type: 'open_started', label: `Uploading ${file.name}…` })) return
+        let loaded: Snapshot
         try {
           const created = await api.createProject(file)
           // The player plays the local file: no need to download what was just uploaded.
-          const loaded = await snapshot(created.project_id, () => URL.createObjectURL(file))
-          dispatch({ type: 'open_succeeded', snapshot: loaded })
+          loaded = await snapshot(created.project_id, () => URL.createObjectURL(file))
         } catch (error) {
           dispatch({ type: 'open_failed', message: `Upload failed: ${errorText(error)}` })
+          return
         }
+        dispatch({ type: 'open_succeeded', snapshot: loaded })
+        // A new video gets analysed right away, so "blur the person in red" has people to look at.
+        if (!loaded.analysed) await analyse(true)
       },
       async open(id) {
         if (!dispatch({ type: 'open_started', label: 'Opening the project…' })) return
@@ -168,15 +191,7 @@ export function useSession(api: ApiClient): { session: Session; commands: Sessio
           const [timeline, review] = await Promise.all([api.getState(id), reviewOf(id)])
           return { type: 'remove_settled', sync: { history, timeline, ...review, ...NOTHING_WAITING } }
         }),
-      analyse: () =>
-        run({ type: 'analysis_started' }, async (id) => {
-          await api.analyse(id)
-          const [{ analysed, tracks }, review] = await Promise.all([
-            api.getTracks(id),
-            reviewOf(id),
-          ])
-          return { type: 'analysis_settled', analysed, tracks, ...review }
-        }),
+      analyse: () => analyse(false),
       exportVideo: () =>
         run({ type: 'export_started' }, async (id) => ({
           type: 'export_settled',
@@ -225,6 +240,23 @@ export function useSession(api: ApiClient): { session: Session; commands: Sessio
         run({ type: 'reject_started' }, async (id) => {
           const reply = await api.rejectPreview(id)
           return { type: 'preview_settled', reply, sync: await sync(id) }
+        }),
+      target: (target) =>
+        run({ type: 'target_started' }, async (id) => {
+          const reply = await api.addTarget(id, target)
+          // The mask is written now: a read that fails after this must not say the target
+          // failed. What could be read is shown, and the chat says what couldn't be.
+          const [synced, read] = await Promise.allSettled([sync(id), api.getTracks(id)])
+          const failed = [synced, read].find(
+            (r): r is PromiseRejectedResult => r.status === 'rejected',
+          )
+          return {
+            type: 'target_settled',
+            reply,
+            sync: synced.status === 'fulfilled' ? synced.value : null,
+            tracks: read.status === 'fulfilled' ? read.value.tracks : null,
+            refreshError: failed ? errorText(failed.reason) : null,
+          }
         }),
       close() {
         if (dispatch({ type: 'closed' })) window.history.replaceState(null, '', ' ')

@@ -90,3 +90,28 @@ def test_nothing_before_the_start_names_only_what_the_user_typed() -> None:
         parse_time_phrase("before 0:00")
 
     assert str(caught.value) == "There's nothing before 0:00. Give a time after the start."
+
+
+# --- Demo dry run bug 4: phrasings that used to get a misleading question -------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("2 seconds starting at 0:03", TimeRange(start=3, end=5)),
+        ("starting at 0:03 for 2 seconds", TimeRange(start=3, end=5)),
+        ("from 1:00 for 30 seconds", TimeRange(start=60, end=90)),
+    ],
+)
+def test_a_start_with_a_length(text: str, expected: TimeRange) -> None:
+    assert parse_time_phrase(text) == expected
+
+
+def test_a_single_moment_asks_for_a_stretch() -> None:
+    with pytest.raises(TimeParseError, match="from 0:05 to when"):
+        parse_time_phrase("at 0:05")
+
+
+def test_a_bare_start_with_a_clock_end_is_still_asked() -> None:
+    with pytest.raises(TimeParseError, match="seconds or minutes"):
+        parse_time_phrase("from 5 to 1:30")

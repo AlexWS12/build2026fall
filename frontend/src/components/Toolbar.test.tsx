@@ -3,6 +3,7 @@ import type { ComponentProps } from 'react'
 import { describe, expect, test } from 'vitest'
 import type { HistoryReply } from '../api/types'
 import { Toolbar } from './Toolbar'
+import { namedIssue } from './timeline'
 
 const history: HistoryReply = {
   requests: [
@@ -88,4 +89,12 @@ describe('Toolbar history list', () => {
     fireEvent.pointerDown(screen.getByRole('button', { name: 'Export' }))
     expect(panel()).not.toBeInTheDocument()
   })
+})
+
+test('export spots to check name the track the way the timeline does', () => {
+  const names = new Map([['trk_99025415_5', 'face 3']])
+  expect(namedIssue('trk_99025415_5: lost, so its nearest known box stays masked (0:13.7–0:13.8)', names)).toBe(
+    'face 3: lost, so its nearest known box stays masked (0:13.7–0:13.8)',
+  )
+  expect(namedIssue('trk_unknown: lost (0:01–0:02)', names)).toBe('trk_unknown: lost (0:01–0:02)')
 })

@@ -1,5 +1,6 @@
 """The offline bake-off runner (F-10b): timed detector runs cached where ``report`` scores them."""
 
+import sys
 from pathlib import Path
 
 import pytest
@@ -23,7 +24,10 @@ def test_a_run_is_timed_and_cached_under_the_cli_keys(entry: ClipEntry, storage:
     assert row.frames == 5  # 1 s at 10 fps, every 2nd frame
     assert {"decode", "track", "total"} <= set(row.seconds)
     assert row.seconds_per_frame is not None and row.seconds_per_frame > 0
-    assert row.peak_rss_mb and row.peak_rss_mb > 0
+    if sys.platform == "win32":  # no ``resource`` module: the report shows "-"
+        assert row.peak_rss_mb is None
+    else:
+        assert row.peak_rss_mb and row.peak_rss_mb > 0
     assert row.tracks_key in cache.track_keys(storage, entry.video.sha256)
     assert sum(row.tracks_by_label.values()) == len(
         cache.load_tracks(storage, entry.video.sha256, row.tracks_key) or []

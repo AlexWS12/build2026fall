@@ -36,3 +36,14 @@
   font-size: 0.8rem;
   color: var(--faint);
 }
+
+.downloads {
+  display: flex;
+  gap: 14px;
+  margin: 0 0 6px;
+  font-size: 0.83rem;
+}
+
+.downloads a {
+  color: var(--muted);
+}

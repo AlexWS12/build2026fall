@@ -21,6 +21,7 @@ export function createAutoClient(
     getProject: (id) => pick().then((c) => c.getProject(id)),
     // Only used to reopen a stored project, which demo data never has.
     videoUrl: (id) => real.videoUrl(id),
+    captionsUrl: (id, format, timing) => real.captionsUrl(id, format, timing),
     sendRequest: (id, text) => pick().then((c) => c.sendRequest(id, text)),
     getPreview: (id) => pick().then((c) => c.getPreview(id)),
     acceptPreview: (id) => pick().then((c) => c.acceptPreview(id)),
@@ -32,6 +33,7 @@ export function createAutoClient(
     getReview: (id) => pick().then((c) => c.getReview(id)),
     reviewItem: (id, itemId, action) => pick().then((c) => c.reviewItem(id, itemId, action)),
     removeMasks: (id, trackIds) => pick().then((c) => c.removeMasks(id, trackIds)),
+    addTarget: (id, target) => pick().then((c) => c.addTarget(id, target)),
     undo: (id) => pick().then((c) => c.undo(id)),
     trim: (id, start, end) => pick().then((c) => c.trim(id, start, end)),
     redo: (id) => pick().then((c) => c.redo(id)),

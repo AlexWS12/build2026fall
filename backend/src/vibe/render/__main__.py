@@ -72,7 +72,7 @@ def _load_tracks(path: Path) -> list[Track]:
         raise CliError(f"can't read tracks {path}: {exc}") from None
 
 
-def _cached_tracks(storage: Storage, project: Project, key: str | None) -> list[Track]:
+def _cached_tracks(storage: Storage, project: Project, key: str | None) -> list[Track] | None:
     """The detector tracks cached for the project's video (F-10): ``key``'s, or the default set.
 
     Read here, before the render starts, so the per-frame path never touches the cache. A video
@@ -90,7 +90,7 @@ def _cached_tracks(storage: Storage, project: Project, key: str | None) -> list[
     if tracks is not None:
         return tracks
     if key is None:
-        return []
+        return None
     cached = ", ".join(cache.track_keys(storage, sha256)) or "none, the video isn't analysed"
     raise CliError(f"no cached tracks {key!r} for video {sha256[:12]} (cached: {cached})")
 
@@ -102,7 +102,9 @@ def _run(args: argparse.Namespace) -> RenderResult:
             raise CliError("--analysis picks a project's cached tracks; use it with --project")
         if args.source is None or args.output is None:
             raise CliError("with --log, pass the clip to render and -o/--output")
-        return export(args.source, _load_state(args.log), tracks, args.output)
+        # Tracks given by hand vouch for an analysis; without them, standing rules are refused.
+        analysed = args.tracks is not None
+        return export(args.source, _load_state(args.log), tracks, args.output, analysed=analysed)
 
     if args.source is not None:
         raise CliError("--project renders the project's own video; don't pass a clip as well")
@@ -110,7 +112,9 @@ def _run(args: argparse.Namespace) -> RenderResult:
     try:
         project = storage.open_project(args.project)
         state = project.state()
-        tracks = _cached_tracks(storage, project, args.analysis) + project.user_tracks() + tracks
+        cached = _cached_tracks(storage, project, args.analysis)
+        tracks = (cached or []) + project.user_tracks() + tracks
+        analysed = cached is not None or args.tracks is not None
     except (StorageError, ValueError) as exc:
         raise CliError(str(exc)) from None
     output = args.output or project.exports_dir / f"{new_id('export')}.mp4"
@@ -126,6 +130,7 @@ def _run(args: argparse.Namespace) -> RenderResult:
         output,
         noise_profile=lambda rate, layout: cached_noise_profile(storage, video, rate, layout),
         diarization=diarization,
+        analysed=analysed,
     )
 
 

@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { describe, expect, test, vi } from 'vitest'
 import App from './App'
 import type { ApiClient } from './api'
+import { ApiError } from './api/client'
 import type { HistoryReply, ReviewItem, ReviewReply, TimelineState } from './api/types'
 import { createMockClient } from './api/mock'
 import { TranscriptPanel } from './components/TranscriptPanel'
@@ -11,6 +12,12 @@ const mock = () => createMockClient({ delayMs: 0 })
 function upload(name = 'street.mp4') {
   const input = screen.getByLabelText('Video file')
   fireEvent.change(input, { target: { files: [new File(['fake'], name, { type: 'video/mp4' })] } })
+}
+
+/** The uploaded video is open, and the analysis the UI starts by itself after an upload is over. */
+async function opened(name = 'street') {
+  await screen.findByText(name)
+  await waitFor(() => expect(screen.queryByText('Analysing the video…')).not.toBeInTheDocument())
 }
 
 describe('App shell', () => {
@@ -56,7 +63,7 @@ describe('App shell', () => {
   test('the logo leads back to the landing page', async () => {
     render(<App api={mock()} />)
     upload()
-    await screen.findByText('street')
+    await opened()
     fireEvent.click(screen.getByRole('button', { name: 'Back to the start screen' }))
     expect(await screen.findByLabelText('Video file')).toBeInTheDocument()
     expect(screen.queryByLabelText('Request')).not.toBeInTheDocument()
@@ -87,7 +94,7 @@ describe('App shell', () => {
   test('transcribing shows the transcript with its times', async () => {
     render(<App api={mock()} />)
     upload()
-    await screen.findByText('street')
+    await opened()
     fireEvent.click(screen.getByRole('button', { name: 'Transcribe' }))
 
     const segments = within(await screen.findByRole('list', { name: 'Transcript segments' }))
@@ -102,7 +109,7 @@ describe('App shell', () => {
     }
     render(<App api={failing} />)
     upload()
-    await screen.findByText('street')
+    await opened()
     fireEvent.click(screen.getByRole('button', { name: 'Transcribe' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('Transcription failed: 503')
   })
@@ -113,7 +120,7 @@ describe('App shell', () => {
     render(<App api={pending} />)
     upload()
     const input = await screen.findByLabelText('Request')
-    await screen.findByText('street')
+    await opened()
     fireEvent.change(input, { target: { value: 'blur faces' } })
     expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
 
@@ -129,7 +136,7 @@ describe('App shell', () => {
     const api: ApiClient = { ...mock(), sendRequest: () => new Promise(() => {}) }
     render(<App api={api} />)
     upload()
-    await screen.findByText('street')
+    await opened()
     const button = screen.getByRole('button', { name: 'Transcribe' })
     expect(button).toBeEnabled()
 
@@ -157,11 +164,36 @@ describe('App shell', () => {
     }
   })
 
+  test('subtitle downloads show only with a transcript and links', () => {
+    const at = (start: number) => ({ start, end: start + 1, text: 'hi', words: [] })
+    const transcript = { model: 'test', language: 'en', segments: [at(1)] }
+    const captions = { srt: '/c?format=srt', vtt: '/c?format=vtt' }
+    const panel = (t: typeof transcript | null, c: typeof captions | null) => (
+      <TranscriptPanel
+        transcript={t}
+        disabled={false}
+        busy={false}
+        error={null}
+        captions={c}
+        onTranscribe={() => {}}
+      />
+    )
+    const { rerender } = render(panel(transcript, captions))
+    expect(screen.getByRole('link', { name: 'Download .srt' })).toHaveAttribute('href', captions.srt)
+    expect(screen.getByRole('link', { name: 'Download .vtt' })).toHaveAttribute('href', captions.vtt)
+    rerender(panel(null, captions))
+    expect(screen.queryByRole('link', { name: 'Download .srt' })).toBeNull()
+    rerender(panel(transcript, { srt: '', vtt: '' }))
+    expect(screen.queryByRole('link', { name: 'Download .vtt' })).toBeNull()
+    rerender(panel({ ...transcript, segments: [] }, captions))
+    expect(screen.queryByRole('link', { name: 'Download .srt' })).toBeNull()
+  })
+
   test('sending a request shows it and the reply', async () => {
     render(<App api={mock()} />)
     upload()
     const input = await screen.findByLabelText('Request')
-    await screen.findByText('street')
+    await opened()
 
     fireEvent.change(input, { target: { value: 'blur all faces' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
@@ -237,7 +269,7 @@ describe('App wired to a backend', () => {
 
   async function sendMute() {
     upload()
-    await screen.findByText('street')
+    await opened()
     fireEvent.change(screen.getByLabelText('Request'), { target: { value: 'mute the first 5 seconds' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await screen.findByText('Muted 0:00–0:05.')
@@ -274,7 +306,7 @@ describe('App wired to a backend', () => {
     })
     render(<App api={api} />)
     upload()
-    await screen.findByText('street')
+    await opened()
 
     fireEvent.change(screen.getByLabelText('Trim start'), { target: { value: '2' } })
     fireEvent.change(screen.getByLabelText('Trim end'), { target: { value: '8' } })
@@ -289,12 +321,12 @@ describe('App wired to a backend', () => {
     await sendMute()
 
     fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
-    expect(await screen.findByText('Undid: "mute the first 5 seconds"')).toBeInTheDocument()
+    expect(await screen.findByText('Undid: "mute the first 5 seconds".')).toBeInTheDocument()
     expect(screen.queryByTitle(/mute all audio/)).not.toBeInTheDocument()
     expect(screen.getByText('Undone.')).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'Redo' }))
-    expect(await screen.findByText('Redid: "mute the first 5 seconds"')).toBeInTheDocument()
+    expect(await screen.findByText('Redid: "mute the first 5 seconds".')).toBeInTheDocument()
     expect(screen.getByTitle(/mute all audio/)).toBeInTheDocument()
   })
 
@@ -324,7 +356,7 @@ describe('App wired to a backend', () => {
     })
     render(<App api={failing} />)
     upload()
-    await screen.findByText('street')
+    await opened()
     fireEvent.change(screen.getByLabelText('Request'), { target: { value: 'blur faces' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
 
@@ -336,7 +368,7 @@ describe('App wired to a backend', () => {
   test('export offers the file, then marks it stale once the timeline changes', async () => {
     render(<App api={backend()} />)
     upload()
-    await screen.findByText('street')
+    await opened()
 
     fireEvent.click(screen.getByRole('button', { name: 'Export' }))
     const link = await screen.findByRole('link', { name: 'Download export (0:15)' })
@@ -353,7 +385,7 @@ describe('App wired to a backend', () => {
     })
     render(<App api={failing} />)
     upload()
-    await screen.findByText('street')
+    await opened()
     fireEvent.click(screen.getByRole('button', { name: 'Export' }))
     expect(await screen.findByRole('alert')).toHaveTextContent(
       "Export failed: the renderer can't apply audio filters yet",
@@ -382,6 +414,78 @@ describe('App wired to a backend', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'interview' }))
     expect(await screen.findByText('interview', { selector: 'strong' })).toBeInTheDocument()
     expect(screen.getByLabelText('Request')).toBeEnabled()
+  })
+
+  describe('analysing a new video', () => {
+    test('an uploaded video is analysed without asking, and the chat says what was found', async () => {
+      let done = false
+      const analyse = vi.fn(() => {
+        done = true
+        return Promise.resolve({ analysed: true, tracks: 0 })
+      })
+      render(<App api={backend({ analyse, getTracks: () => Promise.resolve({ analysed: done, tracks: [] }) })} />)
+      upload()
+      await opened()
+      expect(analyse).toHaveBeenCalledWith('prj_mock')
+      expect(await screen.findByText('Analysed the video: 0 targets found.')).toBeInTheDocument()
+      expect(screen.getByText(/Analysed · 0 targets/)).toBeInTheDocument()
+    })
+
+    test("a server that can't analyse is not an error: the header still offers it", async () => {
+      const analyse = vi.fn(() => Promise.reject(new ApiError(503, 'no detector here')))
+      render(<App api={backend({ analyse })} />)
+      upload()
+      await opened()
+      expect(analyse).toHaveBeenCalledTimes(1)
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+      expect(screen.queryByText('The video could not be analysed.')).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: /Analyse video/ })).toBeEnabled()
+    })
+
+    test('an analysis that fails for another reason says so', async () => {
+      const analyse = vi.fn(() => Promise.reject(new ApiError(500, "couldn't analyse this project's video")))
+      render(<App api={backend({ analyse })} />)
+      upload()
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        "Analysis failed: couldn't analyse this project's video",
+      )
+    })
+
+    test('the 503 is only quiet right after an upload: the button reports it', async () => {
+      const analyse = vi.fn(() => Promise.reject(new ApiError(503, 'no detector here')))
+      render(<App api={backend({ analyse })} />)
+      upload()
+      await opened()
+      fireEvent.click(screen.getByRole('button', { name: /Analyse video/ }))
+      expect(await screen.findByRole('alert')).toHaveTextContent('Analysis failed: no detector here')
+      expect(analyse).toHaveBeenCalledTimes(2)
+    })
+
+    test('reopening a project does not start an analysis', async () => {
+      const info = {
+        storage_version: 1,
+        project_id: 'prj_old',
+        name: 'interview',
+        created_at: '2026-11-13T00:00:00Z',
+        video: { sha256: 'b'.repeat(64), ext: '.mp4', original_name: 'upload.mp4' },
+      }
+      const analyse = vi.fn(() => Promise.resolve({ analysed: true, tracks: 0 }))
+      const stored = backend({
+        analyse,
+        listProjects: () => Promise.resolve([info]),
+        getProject: () =>
+          Promise.resolve({
+            info,
+            video: { duration: 20, width: 640, height: 360, fps: 24, has_audio: true },
+            analysed: false,
+          }),
+        videoUrl: () => '',
+      })
+      render(<App api={stored} />)
+      fireEvent.click(await screen.findByRole('button', { name: 'interview' }))
+      expect(await screen.findByText('interview', { selector: 'strong' })).toBeInTheDocument()
+      expect(analyse).not.toHaveBeenCalled()
+    })
   })
 
   describe('the review panel', () => {
@@ -417,7 +521,7 @@ describe('App wired to a backend', () => {
     async function open(api: ApiClient) {
       render(<App api={api} />)
       upload()
-      await screen.findByText('street')
+      await opened()
       return screen.getByRole('region', { name: 'Review' })
     }
 
@@ -482,7 +586,9 @@ describe('App wired to a backend', () => {
       const panel = within(await open(api))
       expect(await panel.findByText('Nothing to check.')).toBeInTheDocument()
       expect(panel.getByText(/1\.3 s of boxes held/)).toBeInTheDocument()
-      expect(panel.getByText("Standing rules can't be checked here.")).toBeInTheDocument()
+      expect(
+        panel.getByText("Standing rules can't be checked until the video is analysed."),
+      ).toBeInTheDocument()
     })
 
     test('a video that was not analysed says what that means for the masks', async () => {
@@ -569,7 +675,7 @@ describe('preview before apply (F-44)', () => {
 
   async function proposeCut() {
     upload()
-    await screen.findByText('street')
+    await opened()
     fireEvent.change(screen.getByLabelText('Request'), { target: { value: 'cut 0:02 to 0:04' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await screen.findByRole('group', { name: 'Preview of the proposed edit' })
@@ -682,5 +788,72 @@ describe('preview before apply (F-44)', () => {
       expect(screen.queryByRole('group', { name: 'Preview of the proposed edit' })).toBeNull(),
     )
     expect(screen.getByLabelText('Request')).toBeEnabled()
+  })
+})
+
+describe('targets by hand (F-14)', () => {
+  const masked: TimelineState = {
+    schema_version: 1,
+    masks: {
+      usr_1: [
+        {
+          start: 0,
+          end: null,
+          op_id: 'op_1',
+          request_id: 'r_1',
+          effect: { type: 'blur', padding: 0.15, strength: null },
+        },
+      ],
+    },
+    reviewed: {},
+    cuts: [],
+    mutes: [],
+    audio_filters: [],
+    rules: [],
+  }
+  const reply = 'Blurred your box and followed it from 0:00 to 0:03.'
+
+  test('a mask the server wrote is not reported failed when the reads after it fail', async () => {
+    let written = false
+    const api: ApiClient = {
+      ...mock(),
+      addTarget: () => {
+        written = true
+        return Promise.resolve({
+          request_id: 'r_1',
+          how: 'followed',
+          track_id: 'usr_1',
+          label: 'object',
+          followed: { start: 0, end: 3 },
+          lost_before: null,
+          lost_after: null,
+          reply,
+        })
+      },
+      getState: (id) => (written ? Promise.resolve(masked) : mock().getState(id)),
+      // The tracks route fails once the mask is written (a 503, say).
+      getTracks: (id) =>
+        written ? Promise.reject(new Error('tracks are unavailable')) : mock().getTracks(id),
+    }
+    render(<App api={api} />)
+    upload()
+    await opened()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Target' }))
+    const surface = screen.getByRole('application')
+    surface.getBoundingClientRect = () =>
+      ({ left: 0, top: 0, width: 200, height: 100, right: 200, bottom: 100 }) as DOMRect
+    fireEvent.pointerDown(surface, { button: 0, pointerId: 1, clientX: 20, clientY: 10 })
+    fireEvent.pointerMove(surface, { pointerId: 1, clientX: 100, clientY: 60 })
+    fireEvent.pointerUp(surface, { pointerId: 1, clientX: 100, clientY: 60 })
+
+    expect(await screen.findByText(reply)).toBeInTheDocument()
+    expect(
+      screen.getByText(/the player couldn't be refreshed: tracks are unavailable/),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/Couldn't mask that/)).not.toBeInTheDocument()
+    // The timeline that could be read is shown: the new mask is on it.
+    const lanes = within(screen.getByRole('list', { name: 'Timeline lanes' }))
+    expect(lanes.getByText('usr_1')).toBeInTheDocument()
   })
 })

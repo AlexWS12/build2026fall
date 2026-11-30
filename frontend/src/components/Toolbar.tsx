@@ -1,9 +1,9 @@
 import { useMemo, useRef } from 'react'
-import type { HistoryReply } from '../api/types'
+import type { HistoryReply, Track } from '../api/types'
 import type { ExportState } from '../state/session'
 import { HistoryMenu } from './HistoryMenu'
 import styles from './Toolbar.module.css'
-import { formatTime } from './timeline'
+import { formatTime, namedIssue, trackNames } from './timeline'
 
 /** Undo, redo, history and export for the open project, and what the last export produced. */
 export function Toolbar({
@@ -13,11 +13,14 @@ export function Toolbar({
   exporting,
   exported,
   history,
+  tracks = [],
   onUndo,
   onRedo,
   onExport,
 }: {
   history: HistoryReply
+  /** The project's tracks, to name them ("face 3") in the export's spots to check. */
+  tracks?: Track[]
   canUndo: boolean
   canRedo: boolean
   canExport: boolean
@@ -33,7 +36,7 @@ export function Toolbar({
   const keepHistoryOpen = useMemo(() => [undoButton, redoButton], [])
   return (
     <div className={styles.toolbar} role="toolbar" aria-label="Project actions">
-      <ExportResult exported={exported} />
+      <ExportResult exported={exported} tracks={tracks} />
       <button
         ref={undoButton}
         type="button"
@@ -81,7 +84,7 @@ export function Toolbar({
   )
 }
 
-function ExportResult({ exported }: { exported: ExportState }) {
+function ExportResult({ exported, tracks }: { exported: ExportState; tracks: Track[] }) {
   if (exported.kind === 'none') return null
   if (exported.kind === 'failed') {
     return (
@@ -91,6 +94,7 @@ function ExportResult({ exported }: { exported: ExportState }) {
     )
   }
   const { result, stale } = exported
+  const names = trackNames(tracks)
   return (
     <span className={styles.result}>
       <a href={result.url} download={result.name}>
@@ -104,7 +108,7 @@ function ExportResult({ exported }: { exported: ExportState }) {
           </summary>
           <ul>
             {result.issues.map((issue) => (
-              <li key={issue}>{issue}</li>
+              <li key={issue}>{namedIssue(issue, names)}</li>
             ))}
           </ul>
         </details>
@@ -112,3 +116,4 @@ function ExportResult({ exported }: { exported: ExportState }) {
     </span>
   )
 }
+

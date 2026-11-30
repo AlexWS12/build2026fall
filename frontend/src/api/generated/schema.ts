@@ -131,6 +131,33 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/projects/{project_id}/captions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Captions
+         * @description Subtitles (F-61) made from the cached transcript and the timeline as it is now.
+         *
+         *     ``timing=output`` (default) times the cues for the cut video, so they fit an export;
+         *     ``source`` keeps the original video's times. Cut words are dropped and muted words are
+         *     hidden. Read-only, like ``/state``: it never transcribes (404 until the video has a
+         *     transcript; 503 when the cached one is unreadable), takes no lock, and it does not refuse
+         *     while a preview is waiting: captions follow the timeline that has been applied, not the
+         *     proposal.
+         */
+        get: operations["get_captions_api_projects__project_id__captions_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/projects/{project_id}/transcript": {
         parameters: {
             query?: never;
@@ -289,7 +316,7 @@ export interface paths {
          * @description Confirm one review item or cut it out, as a hand edit, and return the new queue.
          *
          *     404 if the item is no longer in the queue (someone else's edit changed it); 400 if the
-         *     toolbox refuses.
+         *     toolbox refuses, or for confirming a standing rule's stretch (F-51), which can only be cut.
          */
         post: operations["act_on_review_item_api_projects__project_id__review__item_id__post"];
         delete?: never;
@@ -452,6 +479,28 @@ export interface paths {
          *     cuts already removed).
          */
         post: operations["trim_api_projects__project_id__trim_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{project_id}/targets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Add Target
+         * @description Mask the target clicked (``point``) or boxed (``box``) on the frame at ``t``, as a hand
+         *     edit (F-14). 400 if nothing is under a click, ``t`` is past the end, or the toolbox refuses.
+         *     409 while the project is busy or a cut or keep waits for its go-ahead (F-44).
+         */
+        post: operations["add_target_api_projects__project_id__targets_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -848,11 +897,16 @@ export interface components {
             effect: components["schemas"]["Effect"];
             /**
              * Op Id
-             * @description The mask op whose span this stretch is in.
+             * @description The op whose mask this stretch is in: the mask op, or the op that added the standing rule.
              */
             op_id: string;
             /** Request Id */
             request_id: string;
+            /**
+             * Rule Id
+             * @description The standing rule (F-51) masking this stretch, or null for an explicit mask. A rule's stretch can be cut but not confirmed.
+             */
+            rule_id?: string | null;
         };
         /** ReviewReply */
         ReviewReply: {
@@ -899,6 +953,17 @@ export interface components {
             except_identities?: string[];
             effect: components["schemas"]["Effect"];
             time_range?: components["schemas"]["TimeRange"] | null;
+        };
+        /**
+         * RuleSource
+         * @description Which op and request added a standing rule, so the review queue and the UI can say where
+         *     a rule's mask came from (F-51).
+         */
+        RuleSource: {
+            /** Op Id */
+            op_id: string;
+            /** Request Id */
+            request_id: string;
         };
         /**
          * Segment
@@ -954,6 +1019,76 @@ export interface components {
             /** Ok */
             ok: boolean;
         };
+        /** TargetReply */
+        TargetReply: {
+            /** Request Id */
+            request_id: string;
+            /**
+             * How
+             * @description picked: the clicked target; matched: an already followed target the box fills; followed: a new hand-drawn track.
+             * @enum {string}
+             */
+            how: "picked" | "matched" | "followed";
+            /** Track Id */
+            track_id: string;
+            /** Label */
+            label: string;
+            /** @description For a followed box: from its first keyframe to its last. */
+            followed?: components["schemas"]["TimeRange"] | null;
+            /**
+             * Lost Before
+             * @description Followed box: following back stopped here (lost, or the follow limit); null = it reached the clip's start.
+             */
+            lost_before?: number | null;
+            /**
+             * Lost After
+             * @description Followed box: following forward stopped here (lost, or the follow limit); null = it reached the clip's end.
+             */
+            lost_after?: number | null;
+            /**
+             * Reply
+             * @description What happened, in plain words.
+             */
+            reply: string;
+        };
+        /** TargetRequest */
+        TargetRequest: {
+            /**
+             * T
+             * @description Source time of the frame the user clicked or drew on.
+             */
+            t: number;
+            /**
+             * Point
+             * @description A click, normalized [x, y]: mask the target under it.
+             */
+            point?: [
+                number,
+                number
+            ] | null;
+            /**
+             * Box
+             * @description A drawn box, normalized [x1, y1, x2, y2]: mask what's in it.
+             */
+            box?: [
+                number,
+                number,
+                number,
+                number
+            ] | null;
+            /**
+             * Effect
+             * @default blur
+             * @enum {string}
+             */
+            effect: "blur" | "pixelate" | "box";
+            /**
+             * Label
+             * @description What a newly followed box is called, e.g. "person". Not used otherwise.
+             * @default object
+             */
+            label: string;
+        };
         /**
          * TimeRange
          * @description A span of **source** time in seconds, start included, end excluded.
@@ -1008,6 +1143,13 @@ export interface components {
              * @description Active standing rules.
              */
             rules?: components["schemas"]["Rule"][];
+            /**
+             * Rule Provenance
+             * @description Per active rule id: the op and request that added it.
+             */
+            rule_provenance?: {
+                [key: string]: components["schemas"]["RuleSource"];
+            };
         };
         /** Track */
         Track: {
@@ -1326,6 +1468,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TimelineState"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_captions_api_projects__project_id__captions_get: {
+        parameters: {
+            query?: {
+                format?: "srt" | "vtt";
+                timing?: "output" | "source";
+            };
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The captions file. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/x-subrip": string;
+                    "text/vtt": string;
                 };
             };
             /** @description Validation Error */
@@ -1805,6 +1982,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HistoryReply"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    add_target_api_projects__project_id__targets_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TargetRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TargetReply"];
                 };
             };
             /** @description Validation Error */

@@ -5,11 +5,17 @@
   height: 100%;
 }
 
+/* The bars under the video (selection, Target, clock) never shrink: on a short window the
+   video gets smaller instead, so Remove blur and Done stay reachable. */
+.player > :not(.well) {
+  flex: none;
+}
+
 .well {
   flex: 1;
   display: grid;
   place-items: center;
-  min-height: 240px;
+  min-height: 120px;
   border-radius: 10px;
   background: #0d0b11;
   container-type: size;
@@ -144,6 +150,28 @@
   margin-left: auto;
 }
 
+.actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.target {
+  padding: 3px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: none;
+  color: var(--muted);
+  font-size: 0.83rem;
+  cursor: pointer;
+}
+
+.target[aria-pressed='true'] {
+  border-color: rgb(250 204 21 / 0.8);
+  background: rgb(250 204 21 / 0.12);
+  color: var(--text);
+}
+
 .modes {
   display: inline-flex;
   padding: 2px;
@@ -175,4 +203,31 @@
   border-radius: 10px;
   background: var(--sunken);
   color: var(--muted);
+}
+
+/* F-61: the subtitles toggle, styled like the mode buttons. */
+.cc {
+  margin-right: 8px;
+  padding: 3px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: none;
+  color: var(--muted);
+  font-size: 0.83rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.cc[aria-pressed='true'] {
+  background: var(--border);
+  color: var(--text);
+}
+
+.unplayable {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--danger);
+  border-radius: 10px;
+  font-size: 0.87rem;
+  color: var(--text);
 }

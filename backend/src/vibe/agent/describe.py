@@ -17,6 +17,7 @@ _NOUNS = {
     "license_plate": ("license plate", "license plates"),
 }
 _MASKED = {"blur": "Blurred", "pixelate": "Pixelated", "box": "Covered"}
+_RULED = {"blur": "blurred", "pixelate": "pixelated", "box": "covered with a black box"}
 
 
 def clock(seconds: float) -> str:
@@ -45,11 +46,29 @@ def _counted(label: str | None, count: int) -> str:
     return f"{count} {one if count == 1 else many}"
 
 
-def _label(plan: Plan, step: StepReport, steps: dict[str, StepReport]) -> str | None:
-    """The label a mask's targets were found by, if they came from a ``find_objects`` step."""
+_FINDERS = ("find_objects", "find_by_description")
+
+
+def _found(plan: Plan, step: StepReport, steps: dict[str, StepReport]) -> StepReport | None:
+    """The step a mask's targets came from, if it was a finder."""
     call = next(c for c in plan.calls if c.step_id == step.step_id)
     found = steps.get(as_ref(call.args.get("targets")) or "")
-    return found.args.get("label") if found is not None and found.tool == "find_objects" else None
+    return found if found is not None and found.tool in _FINDERS else None
+
+
+def _label(plan: Plan, step: StepReport, steps: dict[str, StepReport]) -> str | None:
+    """The label a mask's targets were found by ("face", "person"), if a finder found them."""
+    found = _found(plan, step, steps)
+    return found.args.get("label") if found is not None else None
+
+
+def _left_visible(plan: Plan, step: StepReport, steps: dict[str, StepReport]) -> str:
+    """ ", leaving the person in red visible" for "everyone except the person in red"."""
+    found = _found(plan, step, steps)
+    if found is None or found.tool != "find_by_description" or not found.args.get("exclude"):
+        return ""
+    one = _NOUNS.get(found.args.get("label", ""), ("target",))[0]
+    return f", leaving the {one} {found.args['description']} visible"
 
 
 def _sentence(plan: Plan, step: StepReport, steps: dict[str, StepReport]) -> str:
@@ -62,7 +81,8 @@ def _sentence(plan: Plan, step: StepReport, steps: dict[str, StepReport]) -> str
             tail = " with a black box" if effect == "box" else ""
             # A followed mask isn't on for the whole range: each target only while it's seen.
             follow = ", each while on screen" if args.get("while_tracked") else ""
-            return f"{_MASKED.get(effect, 'Hid')} {what}{tail}{follow} ({when})."
+            kept = _left_visible(plan, step, steps)
+            return f"{_MASKED.get(effect, 'Hid')} {what}{tail}{follow}{kept} ({when})."
         case "confirm_mask":
             what = _counted(_label(plan, step, steps), len(args["targets"]))
             return f"Marked {what} as checked ({when})."
@@ -80,6 +100,15 @@ def _sentence(plan: Plan, step: StepReport, steps: dict[str, StepReport]) -> str
             return f"Added noise reduction to {when}."
         case "isolate_voice":
             return f"Turned down everything but the voices over {when}."
+        case "add_rule":
+            one = _NOUNS.get(args["category"], (args["category"],))[0]
+            effect = _RULED.get(args["effect"]["type"], "hidden")
+            return f"From now on, every {one} is {effect} ({when})."
+        case "remove_rule":
+            many = _NOUNS.get(args["category"], ("", args["category"]))[1]
+            removed = (step.result or {}).get("removed") or [None]
+            ranges = "; ".join(_when(r) for r in removed)
+            return f"Stopped the standing rule for {many} ({ranges})."
         case "undo":
             return "Undid the last edit."
         case "redo":
