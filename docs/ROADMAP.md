@@ -76,7 +76,7 @@ Status: `idea` → `planned` → `in progress` → `done` (or `dropped`, with a 
 ### Other stretches
 | ID | Feature | Priority | Depends on | Status | Notes |
 |---|---|---|---|---|---|
-| F-60 | Photos as one-frame videos | Stretch | F-11 | idea | Done before at Knight Hacks |
+| F-60 | Photos as one-frame videos | Stretch | F-11 | in progress | Done before at Knight Hacks. jean, `jean/f60-photos-as-one-frame-videos`: JPEG/PNG/WebP → one-frame MP4 on upload and CLI |
 | F-61 | Captions / subtitles from the transcript | Stretch | F-31 | done | paulallain, `paulallain/f61-captions`: `.srt` / `.vtt` downloads and a CC toggle in the player, following cuts and mutes; burn-in is a follow-up. Merged in #51. |
 | F-62 | Multi-clip projects (join, reorder) | Stretch | F-20 | idea | |
 | F-63 | Background replacement and other generative edits | Stretch | F-15 | idea | |
