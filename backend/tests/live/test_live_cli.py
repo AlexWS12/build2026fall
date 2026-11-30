@@ -1,0 +1,181 @@
+"""The live CLI (``python -m vibe.live``) end to end on a generated clip: a gray frame with a red
+square, the colour stub detector and a person rule. No model, GPU or network. The offline runs
+are unpaced, so nothing here asserts a duration; the one run with a time limit only needs to end."""
+
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from vibe.contract import AddRule, Effect, OpLog, Rule
+from vibe.live.__main__ import main
+from vibe.live.sink import FileSink
+from vibe.video import VideoReader
+
+WIDTH, HEIGHT, FPS, FRAMES = 160, 120, 30, 60
+GRAY = (128, 128, 128)
+RED = (255, 0, 0)
+SQUARE = (slice(40, 60), slice(10, 30))  # rows, columns
+
+
+@pytest.fixture(scope="session")
+def square_clip(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Two seconds of a gray frame with a red square in the same place every frame."""
+    path = tmp_path_factory.mktemp("live_cli") / "square.mp4"
+    with FileSink(path, fps=FPS, size=(WIDTH, HEIGHT)) as sink:
+        for index in range(FRAMES):
+            image = np.full((HEIGHT, WIDTH, 3), GRAY, dtype=np.uint8)
+            image[SQUARE] = RED
+            sink.write(image, index / FPS)
+    return path
+
+
+@pytest.fixture
+def person_rule_log(tmp_path: Path) -> Path:
+    """A timeline with one standing rule: box every person (a box leaves black pixels)."""
+    rule = Rule(category="person", effect=Effect(type="box"))
+    op = AddRule(request_id="r_1", source="agent", rule=rule)
+    path = tmp_path / "rules.jsonl"
+    path.write_text(OpLog([op]).to_jsonl(), encoding="utf-8")
+    return path
+
+
+def is_red(region: np.ndarray) -> np.ndarray:
+    return np.abs(region.astype(np.int16) - np.array(RED, dtype=np.int16)).max(axis=-1) < 30
+
+
+def test_offline_run_covers_the_square_and_writes_every_frame(
+    square_clip: Path, person_rule_log: Path, tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    out = tmp_path / "out.mp4"
+    code = main(
+        [
+            str(square_clip),
+            "--log",
+            str(person_rule_log),
+            "--detectors",
+            "stub:color=red",
+            "--every",
+            "3",
+            "--delay",
+            "1.0",
+            "-o",
+            str(out),
+        ]
+    )
+    assert code == 0
+    summary = capsys.readouterr().out
+    assert f"frames in {FRAMES}, out {FRAMES}" in summary
+    assert "masked whole: 0" in summary
+
+    with VideoReader(out) as reader:
+        assert len(reader) == FRAMES
+        for n in range(len(reader)):
+            image = reader.read(n).image
+            assert not is_red(image[SQUARE]).any(), f"red left on output frame {n}"
+
+
+def test_null_sink_runs_without_writing(
+    square_clip: Path, person_rule_log: Path, capsys: pytest.CaptureFixture
+) -> None:
+    code = main(
+        [
+            str(square_clip),
+            "--log",
+            str(person_rule_log),
+            "--detectors",
+            "stub:color=red",
+            "--sink",
+            "null",
+        ]
+    )
+    assert code == 0
+    assert f"frames in {FRAMES}, out {FRAMES}" in capsys.readouterr().out
+
+
+def test_metrics_json_has_hardware_metrics_and_pipeline(
+    square_clip: Path, person_rule_log: Path, tmp_path: Path
+) -> None:
+    metrics_path = tmp_path / "metrics.json"
+    code = main(
+        [
+            str(square_clip),
+            "--log",
+            str(person_rule_log),
+            "--detectors",
+            "stub:color=red",
+            "--sink",
+            "null",
+            "--metrics-json",
+            str(metrics_path),
+        ]
+    )
+    assert code == 0
+    report = json.loads(metrics_path.read_text(encoding="utf-8"))
+    assert set(report) == {"hardware", "metrics", "pipeline"}
+    assert "cpu" in report["hardware"]
+    assert {"stages", "latency", "frames_out", "dropped", "output_fps", "wall_s"} <= set(
+        report["metrics"]
+    )
+    assert {"frames_in", "frames_out", "analysis_errors", "masked_whole"} <= set(report["pipeline"])
+    assert report["pipeline"]["frames_out"] == FRAMES
+
+
+def test_an_unknown_detector_is_exit_2(
+    square_clip: Path, tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    out = tmp_path / "out.mp4"
+    code = main([str(square_clip), "--detectors", "nope:x", "-o", str(out)])
+    assert code == 2
+    assert capsys.readouterr().err.startswith("error: ")
+    assert not out.exists()
+
+
+def test_a_plate_rule_without_a_plate_detector_is_exit_2(
+    square_clip: Path, tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    rule = Rule(category="license_plate", effect=Effect(type="pixelate"))
+    log = tmp_path / "plate.jsonl"
+    log.write_text(OpLog([AddRule(request_id="r_1", source="agent", rule=rule)]).to_jsonl())
+    out = tmp_path / "out.mp4"
+    code = main(
+        [str(square_clip), "--log", str(log), "--detectors", "stub:color=red", "-o", str(out)]
+    )
+    assert code == 2
+    assert "license plate" in capsys.readouterr().err
+    assert not out.exists()
+
+
+def test_the_file_sink_needs_an_output(square_clip: Path, capsys: pytest.CaptureFixture) -> None:
+    code = main([str(square_clip), "--detectors", "stub:color=red"])
+    assert code == 2
+    assert "-o/--output" in capsys.readouterr().err
+
+
+def test_no_detector_is_exit_2(
+    square_clip: Path, tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    code = main([str(square_clip), "--sink", "null"])
+    assert code == 2
+    assert "--detectors" in capsys.readouterr().err
+
+
+def test_a_looping_realtime_run_ends_at_max_seconds(
+    square_clip: Path, capsys: pytest.CaptureFixture
+) -> None:
+    code = main(
+        [
+            str(square_clip),
+            "--detectors",
+            "stub:color=red",
+            "--sink",
+            "null",
+            "--loop",
+            "--realtime",
+            "--max-seconds",
+            "0.3",
+        ]
+    )
+    assert code == 0
+    assert "frames in " in capsys.readouterr().out
