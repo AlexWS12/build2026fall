@@ -17,9 +17,10 @@ from fastapi.testclient import TestClient
 
 from vibe.api import projects
 from vibe.api.app import app
-from vibe.contract import Track, Undo
+from vibe.contract import AddMask, Effect, Track, Undo
 from vibe.modules.transcribe import Segment, Transcript, TranscriptAnalysis, Word
 from vibe.modules.vision import save_tracks
+from vibe.modules.vision.cache import default_tracks_key
 from vibe.storage import Storage
 from vibe.toolbox import ToolContext, call_tool
 from vibe.video import extract_audio, probe
@@ -209,8 +210,13 @@ def test_errors_dont_reveal_server_paths(
 
 
 def ask(client: TestClient, project_id: str, text: str) -> dict:
+    """Send a request. A cut or keep is only proposed (F-44), so this accepts the proposal and
+    returns the reply to that; ``test_api_preview`` covers the two steps on their own."""
     response = client.post(f"/api/projects/{project_id}/requests", json={"text": text})
     assert response.status_code == 200, response.text
+    if response.json()["status"] == "preview":
+        response = client.post(f"/api/projects/{project_id}/preview/accept")
+        assert response.status_code == 200, response.text
     return response.json()
 
 
@@ -406,12 +412,16 @@ def test_blur_with_tracks_in_the_cache_is_applied(
     client: TestClient, storage: Storage, long_clip: Path
 ) -> None:
     project_id = upload(client, long_clip)["project_id"]
-    track_id = analysed(storage, project_id)
+    # A face on screen for the whole clip: "blur faces" follows each track (while_tracked).
+    kf = face().keyframes[0]
+    whole = face().model_copy(update={"keyframes": [kf, kf.model_copy(update={"t": 10})]})
+    sha = storage.open_project(project_id).info.video.sha256
+    track_id = save_tracks(storage, sha, "k-aaaa1111", [whole])[0].track_id
 
     reply = ask(client, project_id, "blur faces from 0:02 to 0:04")
 
     assert reply["status"] == "applied"
-    assert reply["reply"] == "Blurred 1 face (0:02–0:04)."
+    assert reply["reply"] == "Blurred 1 face, each while on screen (0:02–0:04)."
     (span,) = get(client, project_id, "state")["masks"][track_id]
     assert (span["start"], span["end"], span["effect"]["type"]) == (2, 4, "blur")
     assert span["request_id"] == reply["request_id"]
@@ -609,7 +619,10 @@ def test_the_chat_persists_with_every_kind_of_reply(
     assert [m["text"] for m in messages] == texts
     assert [m["status"] for m in messages] == ["clarify", "applied", "not_applied"]
     for message, reply in zip(messages, replies, strict=True):
-        assert {k: message[k] for k in reply} == reply
+        # `preview` is only on the live reply; a reload gets it from GET /preview instead.
+        assert {k: message[k] for k in reply if k != "preview"} == {
+            k: v for k, v in reply.items() if k != "preview"
+        }
         assert message["at"].startswith("20")
     assert [r.request_id for r in reopened.open_project(project_id).chat()] == [
         r["request_id"] for r in replies
@@ -840,142 +853,101 @@ def test_analysis_replays_what_is_cached(
     assert response.json() == {"analysed": True, "tracks": 1}
 
 
+def _nothing_cached(storage: Storage, project_id: str) -> bool:
+    sha = storage.open_project(project_id).info.video.sha256
+    return not (storage.cache_dir / sha).exists()
+
+
 @pytest.mark.parametrize(
-    ("backend", "detectors"),
-    [("stub", None), ("local", None), ("remote", None), ("stub", "stub:color=red")],
+    ("backend", "detail"),
+    [
+        # Stub only replays: say so, never "0 tracks".
+        ("stub", projects._NO_ANALYSIS),
+        # Local, but YuNet's weights aren't downloaded (and OpenCV may be missing): say how.
+        ("local", projects._NO_VISION),
+        # Remote, with no model server configured: the server log has the reason.
+        ("remote", projects._VISION_FAILED),
+    ],
 )
-def test_analysis_with_nothing_cached_is_503_not_an_empty_result(
+def test_analysis_that_cant_run_is_503_not_an_empty_result(
     client: TestClient,
     storage: Storage,
     long_clip: Path,
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
     backend: str,
-    detectors: str | None,
+    detail: str,
 ) -> None:
-    # A server with no detector configured, or on the stub backend (which never runs a model),
-    # can't analyse: say so, never "0 tracks".
     monkeypatch.setenv("VIBE_BACKEND", backend)
-    if detectors is None:
-        monkeypatch.delenv("VIBE_DETECTORS", raising=False)
-    else:
-        monkeypatch.setenv("VIBE_DETECTORS", detectors)
+    # Faces only: building tv-frcnn-mobile would download its weights where PyTorch is installed.
+    monkeypatch.setenv("VIBE_VISION_DETECTORS", "yunet:weights=@yunet,grow=2.6")
+    monkeypatch.setenv("VIBE_MODELS_DIR", str(tmp_path / "no-models"))
+    monkeypatch.delenv("VIBE_REMOTE_URL", raising=False)
     project_id = upload(client, long_clip)["project_id"]
 
     response = client.post(f"/api/projects/{project_id}/analysis")
 
     assert response.status_code == 503
-    assert response.json() == {"detail": projects._NO_ANALYSIS}
+    assert response.json() == {"detail": detail}
     assert get(client, project_id, "tracks")["analysed"] is False
-    assert not (storage.cache_dir / storage.open_project(project_id).info.video.sha256).exists()
+    assert _nothing_cached(storage, project_id)
     assert projects._busy == set()
 
 
+def test_a_bad_detector_spec_is_503(
+    client: TestClient, storage: Storage, long_clip: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("VIBE_BACKEND", "local")
+    monkeypatch.setenv("VIBE_VISION_DETECTORS", "nope")
+    project_id = upload(client, long_clip)["project_id"]
+
+    response = client.post(f"/api/projects/{project_id}/analysis")
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": projects._VISION_FAILED}
+    assert _nothing_cached(storage, project_id)
+
+
 @pytest.fixture(scope="module")
-def red_clip(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """Two seconds of grey with a red square moving right: one target for the stub detector."""
+def red_square_clip(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Two seconds, 64x48 at 10 fps: a red square drifting right, which the stub detector finds."""
     path = tmp_path_factory.mktemp("clips") / "red square.mp4"
     with av.open(str(path), "w") as out:
         stream = out.add_stream("mpeg4", rate=10)
-        stream.width, stream.height, stream.pix_fmt = 64, 64, "yuv420p"
+        stream.width, stream.height, stream.pix_fmt = 64, 48, "yuv420p"
+        stream.bit_rate = 2_000_000
         for i in range(20):
-            image = np.full((64, 64, 3), 128, dtype=np.uint8)
-            image[16:48, 4 + i : 28 + i] = (255, 0, 0)
+            image = np.zeros((48, 64, 3), dtype=np.uint8)
+            image[12:28, 4 + i : 20 + i] = (255, 0, 0)
             out.mux(stream.encode(av.VideoFrame.from_ndarray(image, format="rgb24")))
         out.mux(stream.encode())
     return path
 
 
-@pytest.fixture
-def detecting(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A server set up to analyse: the local backend and the stub detector (no model, no GPU)."""
-    monkeypatch.setenv("VIBE_BACKEND", "local")
-    monkeypatch.setenv("VIBE_DETECTORS", "stub:color=red")
-    monkeypatch.delenv("VIBE_TRACKER", raising=False)
-    monkeypatch.delenv("VIBE_DETECT_EVERY", raising=False)
-
-
-@pytest.mark.usefixtures("detecting")
-def test_analysis_runs_the_configured_detector_and_caches_it_as_the_default(
-    client: TestClient, storage: Storage, red_clip: Path
+def test_analysis_runs_the_detectors_locally_then_blur_is_applied(
+    client: TestClient,
+    storage: Storage,
+    red_square_clip: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    project_id = upload(client, red_clip)["project_id"]
-    sha = storage.open_project(project_id).info.video.sha256
-    assert get(client, project_id, "tracks")["analysed"] is False
+    monkeypatch.setenv("VIBE_BACKEND", "local")
+    monkeypatch.setenv("VIBE_VISION_DETECTORS", "stub:color=red,label=face")
+    project_id = upload(client, red_square_clip)["project_id"]
+    assert ask(client, project_id, "blur faces")["status"] == "not_applied"
 
     response = client.post(f"/api/projects/{project_id}/analysis")
 
     assert response.status_code == 200
     assert response.json() == {"analysed": True, "tracks": 1}
-    tracks = get(client, project_id, "tracks")
-    assert tracks["analysed"] is True
-    assert [t["label"] for t in tracks["tracks"]] == ["person"]
-    assert (storage.cache_dir / sha / "default" / "tracks.json").is_file()
-    assert projects._busy == set()
-    # The toolbox sees it too: "blur people" now has someone to blur.
-    assert ask(client, project_id, "blur people")["status"] == "applied"
-
-
-@pytest.mark.usefixtures("detecting")
-def test_analysis_runs_once_then_replays_the_cache(
-    client: TestClient, storage: Storage, red_clip: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    project_id = upload(client, red_clip)["project_id"]
-    assert client.post(f"/api/projects/{project_id}/analysis").status_code == 200
-
-    def no_second_run(*_: object, **__: object) -> None:
-        raise AssertionError("analysed again although the tracks are cached")
-
-    monkeypatch.setattr(projects, "analyse_for_app", no_second_run)
-    response = client.post(f"/api/projects/{project_id}/analysis")
-
-    assert response.status_code == 200 and response.json()["analysed"] is True
-
-
-@pytest.mark.usefixtures("detecting")
-def test_analysis_with_the_tracker_and_stride_from_the_environment(
-    client: TestClient, storage: Storage, red_clip: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("VIBE_TRACKER", "iou:max_gap=0.5")
-    monkeypatch.setenv("VIBE_DETECT_EVERY", "2")
-    project_id = upload(client, red_clip)["project_id"]
     sha = storage.open_project(project_id).info.video.sha256
-
-    assert client.post(f"/api/projects/{project_id}/analysis").status_code == 200
-
-    [key] = [p.stem for p in (storage.cache_dir / sha / "tracks").glob("*.json")]
-    assert "-k2-" in key and "-iou-" in key
-
-
-@pytest.mark.usefixtures("detecting")
-@pytest.mark.parametrize(
-    ("variable", "value"),
-    [
-        ("VIBE_DETECTORS", "no-such-detector"),
-        ("VIBE_DETECTORS", "stub:color=purple"),
-        ("VIBE_TRACKER", "sort"),
-        ("VIBE_TRACKER", "iou:min_conf=high"),
-        ("VIBE_DETECT_EVERY", "0"),
-    ],
-)
-def test_analysis_with_bad_settings_is_503_and_reads_no_frame(
-    client: TestClient,
-    storage: Storage,
-    red_clip: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    variable: str,
-    value: str,
-) -> None:
-    monkeypatch.setenv(variable, value)
-    project_id = upload(client, red_clip)["project_id"]
-    sha = storage.open_project(project_id).info.video.sha256
-
-    response = client.post(f"/api/projects/{project_id}/analysis")
-
-    assert response.status_code == 503
-    assert response.json() == {"detail": projects._CANT_DETECT}
-    assert not (storage.cache_dir / sha).exists()
-    assert get(client, project_id, "tracks")["analysed"] is False
+    assert default_tracks_key(storage, sha) is not None  # a later CLI run won't make it ambiguous
     assert projects._busy == set()
+    reply = ask(client, project_id, "blur faces")
+    assert reply["status"] == "applied", reply
+    assert get(client, project_id, "state")["masks"]
+    # The stub backend now replays it: no detector runs a second time.
+    monkeypatch.setenv("VIBE_BACKEND", "stub")
+    assert client.post(f"/api/projects/{project_id}/analysis").json() == response.json()
 
 
 def test_an_analysis_that_cant_be_trusted_is_503_everywhere_it_matters(
@@ -987,14 +959,14 @@ def test_an_analysis_that_cant_be_trusted_is_503_everywhere_it_matters(
         save_tracks(storage, sha, key, [face()])
     base = f"/api/projects/{project_id}"
 
-    responses = [
-        client.get(f"{base}/tracks"),
-        client.post(f"{base}/analysis"),
-        client.post(f"{base}/exports"),
-    ]
+    responses = [client.get(f"{base}/tracks"), client.post(f"{base}/exports")]
+    # Analyse doesn't guess between them: it runs the app's own detectors, which the stub
+    # backend can't, so it says that instead.
+    analyse = client.post(f"{base}/analysis")
 
-    assert [r.status_code for r in responses] == [503] * 3
+    assert [r.status_code for r in responses] == [503] * 2
     assert {r.json()["detail"] for r in responses} == {projects._BAD_ANALYSIS}
+    assert (analyse.status_code, analyse.json()["detail"]) == (503, projects._NO_ANALYSIS)
     assert get(client, project_id, "")["analysed"] is False
     blur = ask(client, project_id, "blur faces")
     assert blur["status"] == "not_applied" and "analysis can't be used" in blur["reply"]
@@ -1062,7 +1034,16 @@ def test_export_masks_with_the_cached_tracks_and_reports_what_it_had_to_guess(
 ) -> None:
     project_id = upload(client, long_clip)["project_id"]
     track_id = analysed(storage, project_id)  # one keyframe at 0 s: lost for the rest
-    ask(client, project_id, "blur faces")
+    # A whole-clip mask (as "everyone except ..." writes): past its track, the box is held.
+    # "blur faces" follows the track instead, so it ends with it and holds nothing.
+    storage.open_project(project_id).append(
+        AddMask(
+            request_id="r_whole",
+            source="agent",
+            targets=[track_id],
+            effect=Effect(type="blur"),
+        )
+    )
     ask(client, project_id, "keep 0:00 to 0:02")
 
     made = export(client, project_id)
@@ -1090,7 +1071,8 @@ def test_export_with_denoise_is_a_playable_mp4_and_caches_the_noise_profile(
 @pytest.mark.parametrize(
     ("requests", "reason"),
     [
-        (["cut the first half", "cut the second half"], "nothing to render"),
+        # On screen, after the first cut, 0:00-0:05 is everything left.
+        (["cut the first half", "cut 0:00 to 0:05"], "nothing to render"),
     ],
 )
 def test_export_the_renderer_refuses_is_422_with_the_reason_and_no_file(
@@ -1346,6 +1328,212 @@ def test_a_request_by_what_is_said_needs_a_transcript(
     assert reply["status"] == "not_applied"
     assert "no transcript yet" in reply["reply"]
     assert log_bytes(storage, project_id) == before
+
+
+def test_analysis_after_a_model_comparison_runs_the_apps_detectors_and_makes_them_default(
+    client: TestClient,
+    storage: Storage,
+    red_square_clip: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("VIBE_BACKEND", "local")
+    monkeypatch.setenv("VIBE_VISION_DETECTORS", "stub:color=red,label=face")
+    project_id = upload(client, red_square_clip)["project_id"]
+    sha = storage.open_project(project_id).info.video.sha256
+    for key in ("k-aaaa1111", "k-bbbb2222"):  # a bake-off left two sets and no default
+        save_tracks(storage, sha, key, [face()])
+
+    response = client.post(f"/api/projects/{project_id}/analysis")
+
+    assert response.status_code == 200
+    assert response.json() == {"analysed": True, "tracks": 1}
+    assert default_tracks_key(storage, sha) not in (None, "k-aaaa1111", "k-bbbb2222")
+    assert get(client, project_id, "tracks")["analysed"] is True
+
+
+# --- POST /api/projects/{id}/masks/remove (F-42) -------------------------------------------
+
+
+def test_removing_a_mask_by_hand_unmasks_it_and_undo_brings_it_back(
+    client: TestClient, storage: Storage, long_clip: Path
+) -> None:
+    project_id = upload(client, long_clip)["project_id"]
+    track_id = analysed(storage, project_id)
+    assert ask(client, project_id, "blur faces")["status"] == "applied"
+    assert track_id in get(client, project_id, "state")["masks"]
+    base = f"/api/projects/{project_id}"
+
+    response = client.post(f"{base}/masks/remove", json={"targets": [track_id]})
+
+    assert response.status_code == 200
+    history = response.json()
+    assert history["requests"][-1]["source"] == "user"
+    assert history["requests"][-1]["kinds"] == ["remove_mask"]
+    assert get(client, project_id, "state")["masks"].get(track_id, []) == []
+    assert client.post(f"{base}/undo").status_code == 200
+    assert get(client, project_id, "state")["masks"][track_id]
+    assert projects._busy == set()
+
+
+def test_removing_a_mask_that_isnt_there_is_400_and_writes_nothing(
+    client: TestClient, storage: Storage, long_clip: Path
+) -> None:
+    project_id = upload(client, long_clip)["project_id"]
+    track_id = analysed(storage, project_id)
+    before = log_bytes(storage, project_id)
+
+    response = client.post(f"/api/projects/{project_id}/masks/remove", json={"targets": [track_id]})
+
+    assert response.status_code == 400
+    assert "isn't masked" in response.json()["detail"]
+    assert log_bytes(storage, project_id) == before
+
+
+def test_removing_masks_needs_at_least_one_target(
+    client: TestClient, storage: Storage, long_clip: Path
+) -> None:
+    project_id = upload(client, long_clip)["project_id"]
+    response = client.post(f"/api/projects/{project_id}/masks/remove", json={"targets": []})
+    assert response.status_code == 422
+
+
+# --- POST /api/projects/{id}/trim: the timeline's trim handles -----------------------------
+
+
+def test_trim_keeps_only_the_range_as_one_hand_edit_that_undo_takes_back(
+    client: TestClient, storage: Storage, long_clip: Path
+) -> None:
+    project_id = upload(client, long_clip)["project_id"]
+    base = f"/api/projects/{project_id}"
+
+    response = client.post(f"{base}/trim", json={"start": 2, "end": 6})
+
+    assert response.status_code == 200
+    cuts = client.get(f"{base}/state").json()["cuts"]
+    # Everything before 2 s and from 6 s on is cut: two cuts, written as one request.
+    assert [c["start"] for c in cuts] == [0, 6] and cuts[0]["end"] == 2
+    (request,) = response.json()["requests"]
+    assert request["source"] == "user" and request["kinds"] == ["cut", "cut"]
+    assert response.json()["can_undo"] is True
+
+    client.post(f"{base}/undo")
+    assert client.get(f"{base}/state").json()["cuts"] == []
+
+
+def test_trimmed_export_is_as_long_as_the_kept_range(
+    client: TestClient, storage: Storage, long_clip: Path
+) -> None:
+    project_id = upload(client, long_clip)["project_id"]
+    assert (
+        client.post(f"/api/projects/{project_id}/trim", json={"start": 2, "end": 6}).status_code
+        == 200
+    )
+
+    made = export(client, project_id)
+
+    assert made["duration"] == pytest.approx(4, abs=0.15)
+
+
+@pytest.mark.parametrize(
+    ("body", "status"),
+    [
+        ({"start": 5, "end": 5}, 400),  # empty
+        ({"start": 6, "end": 2}, 400),  # backwards
+        ({"start": 2, "end": 60}, 400),  # past the end
+        ({"start": -1, "end": 2}, 422),  # not a time
+    ],
+)
+def test_a_trim_the_toolbox_refuses_writes_nothing(
+    client: TestClient, storage: Storage, long_clip: Path, body: dict, status: int
+) -> None:
+    project_id = upload(client, long_clip)["project_id"]
+
+    response = client.post(f"/api/projects/{project_id}/trim", json=body)
+
+    assert response.status_code == status
+    assert client.get(f"/api/projects/{project_id}/state").json()["cuts"] == []
+    assert projects._busy == set()
+
+
+# --- A chat request's times are what the user sees: earlier cuts are taken out -------------
+
+
+def trimmed_project(client: TestClient, clip: Path) -> str:
+    """A project of the 10 s clip, trimmed to keep 0:03-0:09 (6 s on screen)."""
+    project_id = upload(client, clip)["project_id"]
+    trim = client.post(f"/api/projects/{project_id}/trim", json={"start": 3, "end": 9})
+    assert trim.status_code == 200
+    return project_id
+
+
+def mutes(client: TestClient, project_id: str) -> list[tuple[float, float | None]]:
+    state = client.get(f"/api/projects/{project_id}/state").json()
+    return [(m["start"], m["end"]) for m in state["mutes"]]
+
+
+def test_after_a_trim_the_first_seconds_are_the_first_ones_on_screen(
+    client: TestClient, long_clip: Path
+) -> None:
+    project_id = trimmed_project(client, long_clip)
+
+    reply = ask(client, project_id, "mute the first 5 seconds")
+
+    assert reply["status"] == "applied"
+    assert mutes(client, project_id) == [(3, 8)]  # source time, 3 s in
+    assert "0:00–0:05" in reply["reply"]  # the reply speaks the user's times
+
+
+def test_after_a_trim_a_written_range_is_read_on_screen_too(
+    client: TestClient, long_clip: Path
+) -> None:
+    project_id = trimmed_project(client, long_clip)
+
+    assert ask(client, project_id, "mute 0:01 to 0:02")["status"] == "applied"
+
+    assert mutes(client, project_id) == [(4, 5)]
+
+
+def test_a_range_to_the_end_of_what_is_on_screen_runs_to_the_end(
+    client: TestClient, long_clip: Path
+) -> None:
+    project_id = trimmed_project(client, long_clip)
+
+    assert ask(client, project_id, "mute 0:04 to 0:06")["status"] == "applied"
+
+    assert mutes(client, project_id) == [(7, None)]
+
+
+def test_halves_are_halves_of_what_is_left(client: TestClient, long_clip: Path) -> None:
+    project_id = upload(client, long_clip)["project_id"]
+    ask(client, project_id, "cut the first half")  # 5 s left
+
+    assert ask(client, project_id, "cut the second half")["status"] == "applied"
+
+    made = export(client, project_id)
+    assert made["duration"] == pytest.approx(2.5, abs=0.15)
+
+
+def test_a_time_past_the_end_of_what_is_on_screen_is_refused(
+    client: TestClient, long_clip: Path
+) -> None:
+    project_id = trimmed_project(client, long_clip)  # 6 s on screen
+
+    reply = ask(client, project_id, "mute 0:07 to 0:08")
+
+    assert reply["status"] == "not_applied"
+    assert mutes(client, project_id) == []
+
+
+def test_hand_edits_stay_in_source_time(client: TestClient, long_clip: Path) -> None:
+    project_id = trimmed_project(client, long_clip)
+    base = f"/api/projects/{project_id}"
+
+    # The trim handles send source times: 4-8 of the original, inside what was kept.
+    assert client.post(f"{base}/trim", json={"start": 4, "end": 8}).status_code == 200
+
+    cuts = client.get(f"{base}/state").json()["cuts"]
+    # Kept 4-8 of the original as sent; read on screen it would have been 7-..., not this.
+    assert [(c["start"], c["end"]) for c in cuts][-2:] == [(0, 4), (8, None)]
 
 
 # --- VIBE_TRANSCRIBE_BACKEND: transcripts on another backend than the rest ------------------

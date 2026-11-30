@@ -4,9 +4,11 @@ import type {
   ExportReply,
   HistoryEntry,
   HistoryReply,
+  PreviewReply,
   ProjectDetail,
   ReviewReply,
   StepReport,
+  TargetReply,
   TimelineState,
   Track,
   Transcript,
@@ -25,7 +27,8 @@ import type {
  *   empty ──open_started──► opening ──open_succeeded──► open(idle)
  *     ▲                        │                          │  ▲
  *     └──────open_failed───────┘        *_started ────────┘  └──── *_settled / activity_failed
- *                         (requesting | undoing | redoing | analysing | transcribing | exporting | reviewing)
+ *                         (requesting | undoing | redoing | analysing | transcribing | exporting | reviewing
+ *                          | targeting)
  */
 
 export type ChatEntry =
@@ -53,6 +56,14 @@ export type Activity =
   | { kind: 'transcribing' }
   | { kind: 'exporting' }
   | { kind: 'reviewing' }
+  /** A hand edit from the player: removing the masks a person clicked (F-42). */
+  | { kind: 'removing'; label: string }
+  | { kind: 'trimming' }
+  /** Applying or discarding the waiting cut or keep (F-44). */
+  | { kind: 'accepting' }
+  | { kind: 'rejecting' }
+  /** A click or a drawn box in the player (F-14): a drawn box is followed, which takes a while. */
+  | { kind: 'targeting' }
 
 export type ExportState =
   | { kind: 'none' }
@@ -69,8 +80,16 @@ export interface ReviewData {
   reviewError: string | null
 }
 
+/** The cut or keep waiting for a go-ahead, as the server holds it (F-44); null when none. */
+export interface PendingData {
+  pending: PreviewReply | null
+  /** Reading it failed (anything but "none waiting"): the project still opens, requests wait
+   * as if one were waiting, and only a discard is offered. */
+  pendingError: string | null
+}
+
 /** What the server knows about a project, fetched together when it opens. */
-export interface Snapshot extends ReviewData {
+export interface Snapshot extends ReviewData, PendingData {
   detail: ProjectDetail
   videoUrl: string
   timeline: TimelineState
@@ -80,7 +99,7 @@ export interface Snapshot extends ReviewData {
   messages: ChatRecord[]
 }
 
-export interface OpenProject extends ReviewData {
+export interface OpenProject extends ReviewData, PendingData {
   detail: ProjectDetail
   videoUrl: string
   timeline: TimelineState
@@ -101,7 +120,7 @@ export type Session =
   | { status: 'open'; project: OpenProject; error: string | null }
 
 /** The timeline, its history and the review queue travel together, so they can't drift apart. */
-export interface Sync extends ReviewData {
+export interface Sync extends ReviewData, PendingData {
   timeline: TimelineState
   history: HistoryReply
 }
@@ -116,6 +135,8 @@ export type SessionEvent =
   | { type: 'undo_started' }
   | { type: 'redo_started' }
   | { type: 'history_settled'; sync: Sync }
+  | { type: 'remove_started'; label: string }
+  | { type: 'remove_settled'; sync: Sync }
   | { type: 'analysis_started' }
   /**
    * `quiet`: the analysis the UI starts by itself after an upload, on a server that can't analyse.
@@ -126,8 +147,25 @@ export type SessionEvent =
   | { type: 'transcript_settled'; transcript: Transcript }
   | { type: 'export_started' }
   | { type: 'export_settled'; result: ExportReply }
+  | { type: 'trim_started' }
+  | { type: 'trim_settled'; sync: Sync; start: number; end: number }
+  | { type: 'accept_started' }
+  | { type: 'reject_started' }
+  /** The waiting edit was applied or discarded; `reply` says which, in the chat's words. */
+  | { type: 'preview_settled'; reply: ChatReply; sync: Sync }
   | { type: 'review_started' }
   | { type: 'review_settled'; sync: Sync; gone: boolean }
+  | { type: 'target_started' }
+  /** `tracks` come back too: a followed box is a new hand-drawn track. The mask is written once
+   * the server replied, so a `sync` or `tracks` that couldn't be read afterwards is null (the old
+   * one is kept) and `refreshError` says why, instead of the target being reported as failed. */
+  | {
+      type: 'target_settled'
+      reply: TargetReply
+      sync: Sync | null
+      tracks: Track[] | null
+      refreshError: string | null
+    }
   /** The activity in flight failed. `sync`, when the server could still be read, is the truth. */
   | { type: 'activity_failed'; message: string; sync?: Sync }
 
@@ -172,7 +210,7 @@ function projectTransition(project: OpenProject, event: ProjectEvent): OpenProje
   const idle = activity.kind === 'idle'
   switch (event.type) {
     case 'request_started':
-      if (!idle) return project
+      if (!idle || waiting(project)) return project
       return {
         ...project,
         activity: { kind: 'requesting', text: event.text },
@@ -201,10 +239,10 @@ function projectTransition(project: OpenProject, event: ProjectEvent): OpenProje
       )
     }
     case 'undo_started':
-      if (!idle || !project.history.can_undo) return project
+      if (!idle || waiting(project) || !project.history.can_undo) return project
       return { ...project, activity: { kind: 'undoing' } }
     case 'redo_started':
-      if (!idle || !project.history.can_redo) return project
+      if (!idle || waiting(project) || !project.history.can_redo) return project
       return { ...project, activity: { kind: 'redoing' } }
     case 'history_settled': {
       if (activity.kind !== 'undoing' && activity.kind !== 'redoing') return project
@@ -220,8 +258,23 @@ function projectTransition(project: OpenProject, event: ProjectEvent): OpenProje
         event.sync,
       )
     }
+    case 'remove_started':
+      if (!idle || waiting(project)) return project
+      return { ...project, activity: { kind: 'removing', label: event.label } }
+    case 'remove_settled': {
+      if (activity.kind !== 'removing') return project
+      const text = `Removed the blur on ${activity.label}. Undo brings it back.`
+      return synced(
+        {
+          ...project,
+          activity: IDLE,
+          chat: [...project.chat, { kind: 'note', id: nextId(project), text }],
+        },
+        event.sync,
+      )
+    }
     case 'analysis_started':
-      if (!idle) return project
+      if (!idle || waiting(project)) return project
       return { ...project, activity: { kind: 'analysing' } }
     case 'analysis_settled': {
       if (activity.kind !== 'analysing') return project
@@ -241,13 +294,14 @@ function projectTransition(project: OpenProject, event: ProjectEvent): OpenProje
       }
     }
     case 'transcript_started':
-      if (!idle) return project
+      if (!idle || waiting(project)) return project
       return { ...project, activity: { kind: 'transcribing' } }
     case 'transcript_settled':
       if (activity.kind !== 'transcribing') return project
       return { ...project, activity: IDLE, transcript: event.transcript }
     case 'export_started':
-      if (!idle) return project
+      // The player shows the proposed edit; an export now would leave it out.
+      if (!idle || waiting(project)) return project
       return { ...project, activity: { kind: 'exporting' } }
     case 'export_settled':
       if (activity.kind !== 'exporting') return project
@@ -256,8 +310,47 @@ function projectTransition(project: OpenProject, event: ProjectEvent): OpenProje
         activity: IDLE,
         export: { kind: 'ready', result: event.result, stale: false },
       }
+    case 'trim_started':
+      if (!idle || waiting(project)) return project
+      return { ...project, activity: { kind: 'trimming' } }
+    case 'trim_settled': {
+      if (activity.kind !== 'trimming') return project
+      const text = `Trimmed to ${clock(event.start)}–${clock(event.end)}.`
+      return synced(
+        { ...project, activity: IDLE, chat: [...project.chat, { kind: 'note', id: nextId(project), text }] },
+        event.sync,
+      )
+    }
+    case 'accept_started':
+      // A proposal the timeline no longer allows can't be applied, only discarded.
+      if (!idle || !project.pending || project.pending.problem) return project
+      return { ...project, activity: { kind: 'accepting' } }
+    case 'reject_started':
+      if (!idle || !waiting(project)) return project
+      return { ...project, activity: { kind: 'rejecting' } }
+    case 'preview_settled': {
+      if (activity.kind !== 'accepting' && activity.kind !== 'rejecting') return project
+      const { reply } = event
+      const settled: ChatEntry = {
+        kind: 'agent',
+        id: '',
+        requestId: reply.request_id,
+        status: reply.status,
+        text: reply.reply,
+        steps: reply.steps ?? [],
+      }
+      // The proposal's own chat entry becomes its outcome; there is one line per request.
+      const index = project.chat.findLastIndex(
+        (entry) => entry.kind === 'agent' && entry.requestId === reply.request_id,
+      )
+      const chat =
+        index < 0
+          ? [...project.chat, { ...settled, id: nextId(project) }]
+          : project.chat.map((entry, i) => (i === index ? { ...settled, id: entry.id } : entry))
+      return synced({ ...project, activity: IDLE, chat }, event.sync)
+    }
     case 'review_started':
-      if (!idle) return project
+      if (!idle || waiting(project)) return project
       return { ...project, activity: { kind: 'reviewing' } }
     case 'review_settled':
       if (activity.kind !== 'reviewing') return project
@@ -278,6 +371,34 @@ function projectTransition(project: OpenProject, event: ProjectEvent): OpenProje
         },
         event.sync,
       )
+    case 'target_started':
+      if (!idle || waiting(project)) return project
+      return { ...project, activity: { kind: 'targeting' } }
+    case 'target_settled': {
+      if (activity.kind !== 'targeting') return project
+      const said: OpenProject = {
+        ...project,
+        activity: IDLE,
+        tracks: event.tracks ?? project.tracks,
+        chat: [...project.chat, { kind: 'note', id: nextId(project), text: event.reply.reply }],
+      }
+      const settled: OpenProject = event.refreshError
+        ? {
+            ...said,
+            chat: [
+              ...said.chat,
+              {
+                kind: 'error',
+                id: nextId(said),
+                text:
+                  "The mask is applied, but the player couldn't be refreshed: " +
+                  `${event.refreshError}. Reopen the project to see it.`,
+              },
+            ],
+          }
+        : said
+      return event.sync ? synced(settled, event.sync) : settled
+    }
     case 'activity_failed': {
       if (idle) return project
       const failed: OpenProject =
@@ -317,6 +438,8 @@ function fromSnapshot(snapshot: Snapshot): OpenProject {
     analysed: snapshot.analysed,
     review: snapshot.review,
     reviewError: snapshot.reviewError,
+    pending: snapshot.pending,
+    pendingError: snapshot.pendingError,
     transcript: null,
     chat,
     activity: IDLE,
@@ -330,6 +453,14 @@ const withProject = (
 ): Session => (project === session.project ? session : { ...session, project, error: null })
 
 /** Takes the server's timeline and history, and marks a finished export stale if they moved. */
+/** Seconds as M:SS, with tenths when there are some: 2 -> "0:02", 8.5 -> "0:08.5". */
+function clock(seconds: number): string {
+  const tenths = Math.round(seconds * 10)
+  const whole = Math.floor(tenths / 10)
+  const text = `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`
+  return tenths % 10 ? `${text}.${tenths % 10}` : text
+}
+
 function synced(project: OpenProject, sync: Sync): OpenProject {
   const moved = JSON.stringify(sync.timeline) !== JSON.stringify(project.timeline)
   const exported =
@@ -340,6 +471,8 @@ function synced(project: OpenProject, sync: Sync): OpenProject {
     history: sync.history,
     review: sync.review,
     reviewError: sync.reviewError,
+    pending: sync.pending,
+    pendingError: sync.pendingError,
     export: exported,
   }
 }
@@ -365,6 +498,11 @@ function failureText(activity: Activity, message: string): string {
     analysing: 'Analysis failed',
     transcribing: 'Transcription failed',
     reviewing: 'Review failed',
+    removing: 'Removing the blur failed',
+    trimming: 'Trim failed',
+    accepting: 'Applying the preview failed',
+    rejecting: 'Discarding the preview failed',
+    targeting: "Couldn't mask that",
   }
   const label = activity.kind === 'idle' || activity.kind === 'exporting' ? '' : what[activity.kind]
   return `${label}: ${message}`
@@ -383,10 +521,26 @@ export const isBusy = (session: Session): boolean =>
 const idleProject = (session: Session): OpenProject | null =>
   session.status === 'open' && session.project.activity.kind === 'idle' ? session.project : null
 
-export const canSend = (session: Session): boolean => idleProject(session) !== null
-export const canUndo = (session: Session): boolean => !!idleProject(session)?.history.can_undo
-export const canRedo = (session: Session): boolean => !!idleProject(session)?.history.can_redo
-export const canExport = (session: Session): boolean => idleProject(session) !== null
+/** A new request, an undo or a redo waits while a cut or keep waits for its go-ahead (F-44). */
+/** Something waits for a go-ahead, or it couldn't be read whether something does. */
+const waiting = (project: OpenProject): boolean =>
+  project.pending !== null || project.pendingError !== null
+
+const idleAndSettled = (session: Session): OpenProject | null => {
+  const project = idleProject(session)
+  return project && !waiting(project) ? project : null
+}
+
+export const canSend = (session: Session): boolean => idleAndSettled(session) !== null
+export const canUndo = (session: Session): boolean => !!idleAndSettled(session)?.history.can_undo
+export const canRedo = (session: Session): boolean => !!idleAndSettled(session)?.history.can_redo
+/** True when a waiting cut or keep can be accepted or discarded right now. */
+export const canDecide = (session: Session): boolean => {
+  const project = idleProject(session)
+  return project !== null && waiting(project)
+}
+export const canExport = (session: Session): boolean => idleAndSettled(session) !== null
+export const canEditByHand = (session: Session): boolean => idleAndSettled(session) !== null
 export const canOpen = (session: Session): boolean => !isBusy(session)
 
 const ACTIVITY_LABEL: Record<Activity['kind'], string | null> = {
@@ -398,6 +552,11 @@ const ACTIVITY_LABEL: Record<Activity['kind'], string | null> = {
   transcribing: 'Waiting for the transcript…',
   exporting: 'Rendering the export…',
   reviewing: 'Applying review…',
+  removing: 'Removing the blur…',
+  trimming: 'Trimming…',
+  accepting: 'Applying the preview…',
+  rejecting: 'Discarding the preview…',
+  targeting: 'Following your target…',
 }
 
 /** One line saying what's in flight, or null when idle. */

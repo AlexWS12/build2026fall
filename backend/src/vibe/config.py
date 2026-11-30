@@ -54,6 +54,44 @@ def models_dir() -> Path:
     return Path(value) if value else data_dir() / "models"
 
 
+DEFAULT_VISION_DETECTORS = ("tv-frcnn-mobile", "yunet:weights=@yunet,threshold=0.6,grow=2.2")
+"""People (torchvision's Faster R-CNN MobileNet, BSD-3) and faces (YuNet, MIT), with head boxes for
+faces YuNet misses (D-022, Proposed). YuNet's threshold is 0.6 and its boxes are grown 2.2x to the
+whole face: on the three face-labelled clips that left 0 face boxes exposed and masked the least
+of the settings that did (17-42% of the frame vs 20-58% at threshold 0.3 grow 2.6; 1.8x leaked one
+face). Needs PyTorch (`uv sync --extra cpu` or `cu128`) and OpenCV (`--extra vision`); set
+VIBE_VISION_DETECTORS="yunet:weights=@yunet,grow=2.6" to run faces only, without PyTorch (it then
+misses faces hidden by hair: 8/23 exposed on one clip)."""
+
+DEFAULT_VISION_EVERY = 3
+"""Detect on every 3rd frame (the tracker carries boxes between): still 0 faces exposed on the
+labelled clips, at a third of the time (D-022)."""
+
+
+def vision_detectors() -> list[str]:
+    """Detector specs the app's Analyse button runs (``VIBE_VISION_DETECTORS``, ``;``-separated).
+
+    E.g. ``rfdetr-s;yunet:weights=@yunet``. See ``python -m vibe.modules.vision detectors``.
+    """
+    value = os.environ.get("VIBE_VISION_DETECTORS", "")
+    specs = [s.strip() for s in value.split(";") if s.strip()]
+    return specs or list(DEFAULT_VISION_DETECTORS)
+
+
+def vision_every() -> int:
+    """Detect on every Nth frame in the app's analysis (``VIBE_VISION_EVERY``, default 3)."""
+    value = os.environ.get("VIBE_VISION_EVERY", "").strip()
+    if not value:
+        return DEFAULT_VISION_EVERY
+    try:
+        every = int(value)
+    except ValueError:
+        raise ValueError(f"VIBE_VISION_EVERY must be a whole number, got {value!r}") from None
+    if every < 1:
+        raise ValueError(f"VIBE_VISION_EVERY must be at least 1, got {every}")
+    return every
+
+
 def remote_url() -> str | None:
     """The model server the ``remote`` backend calls, e.g. ``http://alex-5070:8765``."""
     return os.environ.get("VIBE_REMOTE_URL") or None
@@ -73,33 +111,14 @@ def remote_token() -> str | None:
     return os.environ.get("VIBE_REMOTE_TOKEN") or None
 
 
-def detectors() -> list[str]:
-    """Detectors the app runs on a video that has no analysis yet (F-10), from ``VIBE_DETECTORS``:
-    one or more specs ``name[:option=value,...]`` separated by ``;``, e.g. ``tv-frcnn-mobile`` or
-    ``rfdetr-s;yunet:weights=data/models/yunet.onnx``. ``python -m vibe.modules.vision
-    detectors`` lists them.
-
-    Empty (the default) means the app only replays the analysis cache. There is no default
-    detector: which one is D-015, still Proposed, and not a choice to make silently."""
-    value = os.environ.get("VIBE_DETECTORS", "")
-    return [spec.strip() for spec in value.split(";") if spec.strip()]
+def vlm_url() -> str:
+    """The server the F-13 description judge asks (``VIBE_VLM_URL``): anything that speaks the
+    OpenAI chat API with images, such as Ollama (the default, port 11434), llama.cpp or vLLM."""
+    return os.environ.get("VIBE_VLM_URL") or "http://localhost:11434"
 
 
-def tracker() -> str:
-    """The tracker for those analyses, from ``VIBE_TRACKER``: ``iou`` (the default) or
-    ``bytetrack``, optionally with ``TrackerSettings`` as ``:name=value,...``, e.g.
-    ``bytetrack:min_conf=0.85,iou_match=0.2,max_gap=3``."""
-    return os.environ.get("VIBE_TRACKER", "").strip() or "iou"
+def vlm_model() -> str | None:
+    """The model the description judge asks for (``VIBE_VLM_MODEL``, e.g. ``gemma3:12b``).
 
-
-def detect_every() -> int:
-    """Detect on every how many frames when the app analyses a video (``VIBE_DETECT_EVERY``,
-    default 1: every frame). Higher is faster and may miss short appearances."""
-    value = os.environ.get("VIBE_DETECT_EVERY", "").strip() or "1"
-    try:
-        every = int(value)
-    except ValueError:
-        every = 0
-    if every < 1:
-        raise ValueError(f"VIBE_DETECT_EVERY must be a whole number of at least 1, got {value!r}")
-    return every
+    No default: which VLM to use is D-020, still Proposed, and not a choice to make silently."""
+    return os.environ.get("VIBE_VLM_MODEL") or None

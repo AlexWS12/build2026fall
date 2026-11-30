@@ -30,6 +30,15 @@ export type ReviewAction = Schemas['ReviewAction']
 export type ExportReply = Required<Schemas['ExportReply']>
 /** The video's transcript with word timestamps (`POST /api/projects/{id}/transcript`, F-31). */
 export type Transcript = Schemas['Transcript']
+/** Body of `POST /api/projects/{id}/targets` (F-14): a click (`point`) or a drawn `box`. The
+ * generated type marks `effect` and `label` required, but the server has defaults for both. */
+export type TargetRequest = Omit<Schemas['TargetRequest'], 'effect' | 'label'> &
+  Partial<Pick<Schemas['TargetRequest'], 'effect' | 'label'>>
+/** What clicking or boxing a target did (F-14). */
+export type TargetReply = Required<Schemas['TargetReply']>
+
+/** What a proposed edit does to the length (F-44). */
+export type PreviewSummary = Schemas['PreviewSummary']
 
 /** Normalized `[x1, y1, x2, y2]`, each 0..1. */
 export type Box = [number, number, number, number]
@@ -106,3 +115,10 @@ export interface TimelineState {
   audio_filters: AudioFilterSpan[]
   rules: Rule[]
 }
+
+/**
+ * A cut or keep waiting to be accepted or rejected (`GET /api/projects/{id}/preview`, F-44).
+ * `state` is the timeline as it would be, which the player previews; `problem` is set when the
+ * timeline moved on and the edit can only be discarded.
+ */
+export type PreviewReply = Omit<Schemas['PreviewReply'], 'state'> & { state: TimelineState }

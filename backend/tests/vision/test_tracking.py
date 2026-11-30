@@ -174,10 +174,38 @@ def test_bytetrack_is_version_2_in_the_cache_key(fake_libraries):
     tracker = ByteTracker(TrackerSettings())
     assert tracker.version == 2
     v1 = cache.tracks_key("det-k1-aaaa1111", "bytetrack", TrackerSettings())
-    v2 = cache.tracks_key("det-k1-aaaa1111", "bytetrack", TrackerSettings(), tracker.version)
+    v2 = cache.tracks_key(
+        "det-k1-aaaa1111", "bytetrack", TrackerSettings(), version=tracker.version
+    )
     assert v1 != v2  # results from before the hand-over are never served for it
     # Version 1 is the key from before versions existed, so older caches stay valid.
-    assert v1 == cache.tracks_key("det-k1-aaaa1111", "bytetrack", TrackerSettings(), 1)
+    assert v1 == cache.tracks_key("det-k1-aaaa1111", "bytetrack", TrackerSettings(), version=1)
+    # With stitching or head boxes (F-10b) too: the version still tells the runs apart.
+    post: dict[str, object] = {"stitch": {}}
+    p1 = cache.tracks_key("det-k1-aaaa1111", "bytetrack", TrackerSettings(), post)
+    p2 = cache.tracks_key(
+        "det-k1-aaaa1111", "bytetrack", TrackerSettings(), post, version=tracker.version
+    )
+    assert p1 != p2 and p1 != v1 and p2 != v2
+    assert p1 == cache.tracks_key(
+        "det-k1-aaaa1111", "bytetrack", TrackerSettings(), post, version=1
+    )
+
+
+def test_the_apps_bytetrack_analysis_key_has_the_tracker_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from vibe.modules.vision.analysis import VisionAnalysis
+
+    fixed = VisionAnalysis(["stub"], tracker="bytetrack").key
+    iou = VisionAnalysis(["stub"], tracker="iou").key
+    monkeypatch.setattr(ByteTracker, "version", 1)
+    # An app analysis cached before the hand-over fix is never replayed for it...
+    assert VisionAnalysis(["stub"], tracker="bytetrack").key != fixed
+    # ...and iou (no version) keeps the key it had. The settings the model server rebuilds the
+    # analysis from don't carry the version: it's the tracker's code, not a setting.
+    assert VisionAnalysis(["stub"], tracker="iou").key == iou
+    assert "tracker_version" not in VisionAnalysis(["stub"], tracker="bytetrack").settings
 
 
 def test_bytetrack_keeps_a_weak_face_it_never_returns_next_to_a_confirmed_one(fake_libraries):

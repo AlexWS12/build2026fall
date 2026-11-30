@@ -164,6 +164,31 @@ describe('App shell', () => {
     }
   })
 
+  test('subtitle downloads show only with a transcript and links', () => {
+    const at = (start: number) => ({ start, end: start + 1, text: 'hi', words: [] })
+    const transcript = { model: 'test', language: 'en', segments: [at(1)] }
+    const captions = { srt: '/c?format=srt', vtt: '/c?format=vtt' }
+    const panel = (t: typeof transcript | null, c: typeof captions | null) => (
+      <TranscriptPanel
+        transcript={t}
+        disabled={false}
+        busy={false}
+        error={null}
+        captions={c}
+        onTranscribe={() => {}}
+      />
+    )
+    const { rerender } = render(panel(transcript, captions))
+    expect(screen.getByRole('link', { name: 'Download .srt' })).toHaveAttribute('href', captions.srt)
+    expect(screen.getByRole('link', { name: 'Download .vtt' })).toHaveAttribute('href', captions.vtt)
+    rerender(panel(null, captions))
+    expect(screen.queryByRole('link', { name: 'Download .srt' })).toBeNull()
+    rerender(panel(transcript, { srt: '', vtt: '' }))
+    expect(screen.queryByRole('link', { name: 'Download .vtt' })).toBeNull()
+    rerender(panel({ ...transcript, segments: [] }, captions))
+    expect(screen.queryByRole('link', { name: 'Download .srt' })).toBeNull()
+  })
+
   test('sending a request shows it and the reply', async () => {
     render(<App api={mock()} />)
     upload()
@@ -258,6 +283,37 @@ describe('App wired to a backend', () => {
     expect(screen.getByTitle('mute all audio (op_1, r_1): 0:00–0:05')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Undo' })).toBeEnabled()
     expect(screen.getByRole('button', { name: 'Redo' })).toBeDisabled()
+  })
+
+  test('the trim handles keep a range through the server, and the chat says so', async () => {
+    const trim = vi.fn((_id: string, _start: number, _end: number) =>
+      Promise.resolve({ requests: [], can_undo: true, can_redo: false }),
+    )
+    const api = backend({
+      trim,
+      getProject: () =>
+        Promise.resolve({
+          info: {
+            storage_version: 1,
+            project_id: 'prj_mock',
+            name: 'street',
+            created_at: '2026-11-13T00:00:00Z',
+            video: { sha256: 'a'.repeat(64), ext: '.mp4', original_name: 'street.mp4' },
+          },
+          video: { duration: 10, width: 640, height: 360, fps: 24, has_audio: true },
+          analysed: true,
+        }),
+    })
+    render(<App api={api} />)
+    upload()
+    await opened()
+
+    fireEvent.change(screen.getByLabelText('Trim start'), { target: { value: '2' } })
+    fireEvent.change(screen.getByLabelText('Trim end'), { target: { value: '8' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Trim to 0:02–0:08' }))
+
+    await waitFor(() => expect(trim).toHaveBeenCalledWith('prj_mock', 2, 8))
+    expect(await screen.findByText('Trimmed to 0:02–0:08.')).toBeInTheDocument()
   })
 
   test('undo takes the request back and redo restores it', async () => {
@@ -547,5 +603,255 @@ describe('App wired to a backend', () => {
         "Couldn't load the review queue: 503",
       )
     })
+  })
+})
+
+describe('preview before apply (F-44)', () => {
+  const empty: TimelineState = {
+    schema_version: 1,
+    masks: {},
+    reviewed: {},
+    cuts: [],
+    mutes: [],
+    audio_filters: [],
+    rules: [],
+  }
+  const cut: TimelineState = { ...empty, cuts: [{ start: 2, end: 4 }] }
+  const summary = { duration_before: 10, duration_after: 8, removed: [{ start: 2, end: 4 }] }
+
+  /** A backend that proposes a cut and keeps it waiting until accepted or rejected. */
+  function proposing(overrides: Partial<ApiClient> = {}) {
+    let waiting = false
+    let applied = false
+    const pending = (problem: string | null = null) => ({
+      request_id: 'r_cut',
+      text: 'cut 0:02 to 0:04',
+      reply: 'Cut 0:02–0:04.',
+      steps: [],
+      state: cut,
+      preview: summary,
+      problem,
+    })
+    const api: ApiClient = {
+      ...mock(),
+      health: () => Promise.resolve({ status: 'ok', backend: 'stub' }),
+      sendRequest: () => {
+        waiting = true
+        return Promise.resolve({
+          request_id: 'r_cut',
+          status: 'preview' as const,
+          reply: 'Cut 0:02–0:04. Nothing is changed until you apply it.',
+          steps: [],
+          preview: summary,
+        })
+      },
+      getPreview: () => Promise.resolve(waiting ? pending() : null),
+      acceptPreview: () => {
+        waiting = false
+        applied = true
+        return Promise.resolve({
+          request_id: 'r_cut',
+          status: 'applied' as const,
+          reply: 'Cut 0:02–0:04.',
+          steps: [],
+        })
+      },
+      rejectPreview: () => {
+        waiting = false
+        return Promise.resolve({
+          request_id: 'r_cut',
+          status: 'not_applied' as const,
+          reply: 'Discarded the preview. Nothing was changed.',
+          steps: [],
+        })
+      },
+      getState: () => Promise.resolve(applied ? cut : empty),
+      ...overrides,
+    }
+    return api
+  }
+
+  async function proposeCut() {
+    upload()
+    await opened()
+    fireEvent.change(screen.getByLabelText('Request'), { target: { value: 'cut 0:02 to 0:04' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await screen.findByRole('group', { name: 'Preview of the proposed edit' })
+  }
+
+  test('a proposed cut is previewed, not applied, and the request box waits', async () => {
+    render(<App api={proposing()} />)
+    await proposeCut()
+
+    expect(screen.getByText(/nothing is applied yet/i)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Apply' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Discard' })).toBeEnabled()
+    expect(screen.getByLabelText('Request')).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeDisabled()
+  })
+
+  test('Apply applies it and gives the request box back', async () => {
+    render(<App api={proposing()} />)
+    await proposeCut()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+
+    await waitFor(() =>
+      expect(screen.queryByRole('group', { name: 'Preview of the proposed edit' })).toBeNull(),
+    )
+    expect(screen.getAllByText('Cut 0:02–0:04.')).toHaveLength(1) // one chat line per request
+    expect(screen.getByLabelText('Request')).toBeEnabled()
+  })
+
+  test('Discard throws it away and says nothing was changed', async () => {
+    render(<App api={proposing()} />)
+    await proposeCut()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Discard' }))
+
+    expect(await screen.findByText(/Discarded the preview/)).toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: 'Preview of the proposed edit' })).toBeNull()
+    expect(screen.getByLabelText('Request')).toBeEnabled()
+  })
+
+  test('a failed Apply says so, and the proposal is still there to settle', async () => {
+    const api = proposing({ acceptPreview: () => Promise.reject(new Error('disk full')) })
+    render(<App api={api} />)
+    await proposeCut()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+
+    expect(await screen.findByText(/Applying the preview failed: disk full/)).toBeInTheDocument()
+    expect(screen.getByRole('group', { name: 'Preview of the proposed edit' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Discard' })).toBeEnabled()
+  })
+
+  test('a proposal the timeline no longer allows can only be discarded', async () => {
+    const api = proposing()
+    const stale = {
+      request_id: 'r_cut',
+      text: 'cut 0:02 to 0:04',
+      reply: 'x',
+      steps: [],
+      state: empty,
+      preview: { duration_before: 10, duration_after: 10, removed: [] },
+      problem: 'I couldn’t do that: it changed.',
+    }
+    render(<App api={{ ...api, getPreview: () => Promise.resolve(stale) }} />)
+    upload()
+    await screen.findByRole('group', { name: 'Preview of the proposed edit' })
+
+    expect(screen.getByRole('button', { name: 'Apply' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Discard' })).toBeEnabled()
+    expect(screen.getByRole('alert')).toHaveTextContent('it changed')
+  })
+
+  test('Export waits while a preview waits: it would leave out the cut the player shows', async () => {
+    render(<App api={proposing()} />)
+    await proposeCut()
+
+    expect(screen.getByRole('button', { name: /export/i })).toBeDisabled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: /export/i })).toBeEnabled())
+  })
+
+  test('a preview that fails to load still opens the project, and Discard clears it', async () => {
+    let broken = true
+    const api = proposing({
+      getPreview: () =>
+        broken ? Promise.reject(new Error('couldn’t read this project’s video')) : Promise.resolve(null),
+      rejectPreview: () => {
+        broken = false
+        return Promise.resolve({
+          request_id: 'r_cut',
+          status: 'not_applied' as const,
+          reply: 'Discarded the preview. Nothing was changed.',
+          steps: [],
+        })
+      },
+    })
+    render(<App api={api} />)
+    upload()
+
+    await screen.findByRole('group', { name: 'Preview of the proposed edit' })
+    expect(screen.getByRole('alert')).toHaveTextContent(/Couldn't read the waiting preview/)
+    expect(screen.getByRole('button', { name: 'Apply' })).toBeDisabled()
+    expect(screen.getByLabelText('Request')).toBeDisabled() // something may be waiting
+    expect(screen.getByRole('button', { name: /export/i })).toBeDisabled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Discard' }))
+
+    await waitFor(() =>
+      expect(screen.queryByRole('group', { name: 'Preview of the proposed edit' })).toBeNull(),
+    )
+    expect(screen.getByLabelText('Request')).toBeEnabled()
+  })
+})
+
+describe('targets by hand (F-14)', () => {
+  const masked: TimelineState = {
+    schema_version: 1,
+    masks: {
+      usr_1: [
+        {
+          start: 0,
+          end: null,
+          op_id: 'op_1',
+          request_id: 'r_1',
+          effect: { type: 'blur', padding: 0.15, strength: null },
+        },
+      ],
+    },
+    reviewed: {},
+    cuts: [],
+    mutes: [],
+    audio_filters: [],
+    rules: [],
+  }
+  const reply = 'Blurred your box and followed it from 0:00 to 0:03.'
+
+  test('a mask the server wrote is not reported failed when the reads after it fail', async () => {
+    let written = false
+    const api: ApiClient = {
+      ...mock(),
+      addTarget: () => {
+        written = true
+        return Promise.resolve({
+          request_id: 'r_1',
+          how: 'followed',
+          track_id: 'usr_1',
+          label: 'object',
+          followed: { start: 0, end: 3 },
+          lost_before: null,
+          lost_after: null,
+          reply,
+        })
+      },
+      getState: (id) => (written ? Promise.resolve(masked) : mock().getState(id)),
+      // The tracks route fails once the mask is written (a 503, say).
+      getTracks: (id) =>
+        written ? Promise.reject(new Error('tracks are unavailable')) : mock().getTracks(id),
+    }
+    render(<App api={api} />)
+    upload()
+    await opened()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Target' }))
+    const surface = screen.getByRole('application')
+    surface.getBoundingClientRect = () =>
+      ({ left: 0, top: 0, width: 200, height: 100, right: 200, bottom: 100 }) as DOMRect
+    fireEvent.pointerDown(surface, { button: 0, pointerId: 1, clientX: 20, clientY: 10 })
+    fireEvent.pointerMove(surface, { pointerId: 1, clientX: 100, clientY: 60 })
+    fireEvent.pointerUp(surface, { pointerId: 1, clientX: 100, clientY: 60 })
+
+    expect(await screen.findByText(reply)).toBeInTheDocument()
+    expect(
+      screen.getByText(/the player couldn't be refreshed: tracks are unavailable/),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/Couldn't mask that/)).not.toBeInTheDocument()
+    // The timeline that could be read is shown: the new mask is on it.
+    const lanes = within(screen.getByRole('list', { name: 'Timeline lanes' }))
+    expect(lanes.getByText('usr_1')).toBeInTheDocument()
   })
 })

@@ -1,7 +1,15 @@
 import { describe, expect, test } from 'vitest'
-import type { ChatReply, HistoryReply, ReviewReply, TimelineState } from '../api/types'
+import type {
+  ChatReply,
+  HistoryReply,
+  PreviewReply,
+  ReviewReply,
+  TimelineState,
+} from '../api/types'
 import {
   busyLabel,
+  canEditByHand,
+  canDecide,
   canExport,
   canOpen,
   canRedo,
@@ -77,7 +85,7 @@ const applied: ChatReply = {
   steps: [{ step_id: 's1', tool: 'mute', args: {}, result: { ops: 1 }, ok: true }],
 }
 
-const noReview = { review: null, reviewError: null }
+const noReview = { review: null, reviewError: null, pending: null, pendingError: null }
 
 const afterMute: Sync = { timeline: muted, history: history('applied'), ...noReview }
 
@@ -162,6 +170,7 @@ describe('one thing at a time', () => {
     { type: 'transcript_started' },
     { type: 'export_started' },
     { type: 'review_started' },
+    { type: 'remove_started', label: 'face 3' },
   ]
   const starts: SessionEvent[] = [
     ...busyWith,
@@ -388,5 +397,203 @@ describe('the review queue', () => {
       opened(),
     )
     expect(project(analysed).review).toEqual(queue)
+  })
+})
+
+describe('removing a mask by hand (F-42)', () => {
+  test('is one activity that ends with the fresh timeline and a note naming the target', () => {
+    const started = play([{ type: 'remove_started', label: 'face 3' }], opened())
+    expect(busyLabel(started)).toBe('Removing the blur…')
+    expect(canEditByHand(started)).toBe(false)
+    const settled = play([{ type: 'remove_settled', sync: afterMute }], started)
+    expect(project(settled)).toMatchObject({ activity: { kind: 'idle' }, timeline: muted })
+    expect(project(settled).chat.at(-1)).toMatchObject({
+      kind: 'note',
+      text: 'Removed the blur on face 3. Undo brings it back.',
+    })
+    expect(canEditByHand(settled)).toBe(true)
+  })
+})
+
+describe('trim (the timeline handles)', () => {
+  test('trimming is an activity, and its end says what was kept', () => {
+    const done = play(
+      [
+        { type: 'trim_started' },
+        { type: 'trim_settled', start: 2, end: 8.5, sync: afterMute },
+      ],
+      opened(),
+    )
+    const p = project(done)
+    expect(p.activity.kind).toBe('idle')
+    expect(p.chat.at(-1)).toMatchObject({ kind: 'note', text: 'Trimmed to 0:02–0:08.5.' })
+    expect(p.timeline).toEqual(afterMute.timeline)
+  })
+
+  test('a trim waits while something else runs', () => {
+    const busy = play([{ type: 'analysis_started' }], opened())
+    expect(transition(busy, { type: 'trim_started' })).toBe(busy)
+  })
+})
+
+describe('a cut waiting for a go-ahead (F-44)', () => {
+  const cutTimeline: TimelineState = {
+    ...emptyTimeline,
+    cuts: [{ start: 2, end: 4 }],
+  }
+  const proposed: ChatReply = {
+    request_id: 'r_cut',
+    status: 'preview',
+    reply: 'Cut 0:02–0:04. Nothing is changed until you apply it.',
+    steps: [],
+    preview: { duration_before: 20, duration_after: 18, removed: [{ start: 2, end: 4 }] },
+  }
+  const pending: PreviewReply = {
+    request_id: 'r_cut',
+    text: 'cut 0:02 to 0:04',
+    reply: 'Cut 0:02–0:04.',
+    steps: [],
+    state: cutTimeline,
+    preview: proposed.preview!,
+    problem: null,
+  }
+  const waiting = () =>
+    play(
+      [
+        { type: 'request_started', text: 'cut 0:02 to 0:04' },
+        {
+          type: 'request_settled',
+          reply: proposed,
+          sync: { timeline: emptyTimeline, history: noHistory, ...noReview, pending },
+        },
+      ],
+      opened(),
+    )
+
+  test('a proposal keeps the real timeline and holds the candidate beside it', () => {
+    const state = project(waiting())
+    expect(state.timeline).toEqual(emptyTimeline)
+    expect(state.pending).toEqual(pending)
+    expect(state.chat.at(-1)).toMatchObject({ kind: 'agent', status: 'preview' })
+  })
+
+  test('while it waits, only accept or reject can start', () => {
+    const session = waiting()
+    expect(canSend(session)).toBe(false)
+    expect(canUndo(session)).toBe(false)
+    expect(canRedo(session)).toBe(false)
+    expect(canDecide(session)).toBe(true)
+    expect(transition(session, { type: 'request_started', text: 'mute it' })).toBe(session)
+    expect(transition(session, { type: 'undo_started' })).toBe(session)
+    expect(transition(session, { type: 'review_started' })).toBe(session)
+  })
+
+  test('nothing waiting: nothing to decide', () => {
+    expect(canDecide(opened())).toBe(false)
+    expect(transition(opened(), { type: 'accept_started' })).toEqual(opened())
+  })
+
+  test('accepting settles the same chat entry and clears the proposal', () => {
+    const accepted: ChatReply = { ...proposed, status: 'applied', reply: 'Cut 0:02–0:04.' }
+    const session = play(
+      [
+        { type: 'accept_started' },
+        {
+          type: 'preview_settled',
+          reply: accepted,
+          sync: { timeline: cutTimeline, history: history('applied'), ...noReview },
+        },
+      ],
+      waiting(),
+    )
+    const state = project(session)
+    expect(state.pending).toBeNull()
+    expect(state.timeline).toEqual(cutTimeline)
+    expect(state.chat.filter((entry) => entry.kind === 'agent')).toHaveLength(1)
+    expect(state.chat.at(-1)).toMatchObject({ status: 'applied', text: 'Cut 0:02–0:04.' })
+    expect(canSend(session)).toBe(true)
+  })
+
+  test('rejecting leaves the timeline alone and says nothing changed', () => {
+    const rejected: ChatReply = {
+      request_id: 'r_cut',
+      status: 'not_applied',
+      reply: 'Discarded the preview. Nothing was changed.',
+      steps: [],
+    }
+    const session = play(
+      [
+        { type: 'reject_started' },
+        {
+          type: 'preview_settled',
+          reply: rejected,
+          sync: { timeline: emptyTimeline, history: noHistory, ...noReview },
+        },
+      ],
+      waiting(),
+    )
+    expect(project(session).timeline).toEqual(emptyTimeline)
+    expect(project(session).pending).toBeNull()
+    expect(project(session).chat.at(-1)).toMatchObject({ status: 'not_applied' })
+  })
+
+  test('a failed accept resyncs: the server says whether it is still waiting', () => {
+    const session = play(
+      [
+        { type: 'accept_started' },
+        {
+          type: 'activity_failed',
+          message: 'disk full',
+          sync: { timeline: emptyTimeline, history: noHistory, ...noReview, pending },
+        },
+      ],
+      waiting(),
+    )
+    expect(project(session).pending).toEqual(pending)
+    expect(canDecide(session)).toBe(true)
+    expect(project(session).chat.at(-1)).toMatchObject({
+      kind: 'error',
+      text: 'Applying the preview failed: disk full',
+    })
+  })
+
+  test('a reload brings the waiting proposal back', () => {
+    const session = opened({ pending })
+    expect(project(session).pending).toEqual(pending)
+    expect(canDecide(session)).toBe(true)
+  })
+
+  test('export, trim, mask removal and transcribing wait too', () => {
+    const session = waiting()
+    expect(canExport(session)).toBe(false)
+    expect(canEditByHand(session)).toBe(false)
+    for (const event of [
+      { type: 'export_started' },
+      { type: 'trim_started' },
+      { type: 'remove_started', label: 'face 1' },
+      { type: 'transcript_started' },
+      { type: 'analysis_started' },
+    ] as const) {
+      expect(transition(session, event)).toBe(session)
+    }
+  })
+
+  test('a preview that could not be read still opens: requests wait, only a discard is offered', () => {
+    const session = opened({ pending: null, pendingError: 'couldn’t read the video' })
+    expect(project(session).pendingError).toBe('couldn’t read the video')
+    expect(canSend(session)).toBe(false)
+    expect(canExport(session)).toBe(false)
+    expect(canDecide(session)).toBe(true)
+    expect(transition(session, { type: 'accept_started' })).toBe(session)
+    const discarding = transition(session, { type: 'reject_started' })
+    expect(project(discarding).activity.kind).toBe('rejecting')
+  })
+
+  test('a proposal the timeline no longer allows can only be discarded', () => {
+    const stale = { ...pending, problem: 'cut_range: changed' }
+    const session = opened({ pending: stale })
+    expect(canDecide(session)).toBe(true)
+    expect(transition(session, { type: 'accept_started' })).toBe(session)
+    expect(transition(session, { type: 'reject_started' })).not.toBe(session)
   })
 })

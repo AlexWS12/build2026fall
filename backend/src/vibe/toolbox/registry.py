@@ -164,6 +164,30 @@ _HAND_TOOLS = (
         returns="none",
         run=tools.confirm_mask,
     ),
+    ToolSpec(
+        name="remove_mask",
+        kind="edit",
+        description=(
+            "Stop masking targets a person picked (the whole clip unless a range is given). "
+            "Hand edits only: it takes literal track ids, so the planner never gets it."
+        ),
+        args=tools.RemoveMaskArgs,
+        result=tools.EditResult,
+        returns="none",
+        run=tools.remove_mask,
+    ),
+    ToolSpec(
+        name="mask_targets",
+        kind="edit",
+        description=(
+            "Hide targets a person clicked or drew a box around (F-14), like add_mask. "
+            "Hand edits only: it takes literal track ids, so the planner never gets it."
+        ),
+        args=tools.AddMaskArgs,
+        result=tools.EditResult,
+        returns="none",
+        run=tools.add_mask,
+    ),
 )
 
 HAND_TOOLS: Mapping[str, ToolSpec] = MappingProxyType({t.name: t for t in _HAND_TOOLS})

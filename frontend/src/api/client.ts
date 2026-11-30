@@ -6,9 +6,12 @@ import type {
   Health,
   HistoryReply,
   ProjectDetail,
+  PreviewReply,
   ProjectInfo,
   ReviewAction,
   ReviewReply,
+  TargetReply,
+  TargetRequest,
   TimelineState,
   TracksReply,
   Transcript,
@@ -27,8 +30,19 @@ export interface ApiClient {
   getProject(projectId: string): Promise<ProjectDetail>
   /** Where the project's source video plays from. */
   videoUrl(projectId: string): string
+  /**
+   * The project's subtitles as a file (F-61). `output` timing fits an export of the current
+   * timeline (the default); `source` fits the original video, which is what the player plays.
+   */
+  captionsUrl(projectId: string, format: 'srt' | 'vtt', timing?: 'output' | 'source'): string
   /** Send a chat request; the agent plans it and the server applies it to the timeline. */
   sendRequest(projectId: string, text: string): Promise<ChatReply>
+  /** The cut or keep waiting for a go-ahead, or null when none waits (F-44). */
+  getPreview(projectId: string): Promise<PreviewReply | null>
+  /** Apply the waiting edit. */
+  acceptPreview(projectId: string): Promise<ChatReply>
+  /** Discard the waiting edit; nothing is written. */
+  rejectPreview(projectId: string): Promise<ChatReply>
   getState(projectId: string): Promise<TimelineState>
   getHistory(projectId: string): Promise<HistoryReply>
   getMessages(projectId: string): Promise<ChatRecord[]>
@@ -41,8 +55,14 @@ export interface ApiClient {
     itemId: string,
     action: ReviewAction['action'],
   ): Promise<ReviewReply>
+  /** Stop masking these tracks over the whole clip, as a hand edit (F-42). Undo brings them back. */
+  removeMasks(projectId: string, trackIds: string[]): Promise<HistoryReply>
+  /** Mask the target clicked or boxed on the frame at `t` (F-14); undo takes it back. */
+  addTarget(projectId: string, target: TargetRequest): Promise<TargetReply>
   /** Undo the latest request still in effect. */
   undo(projectId: string): Promise<HistoryReply>
+  /** Keep only `start`..`end` of the source (the timeline's trim handles), as a hand edit. */
+  trim(projectId: string, start: number, end: number): Promise<HistoryReply>
   redo(projectId: string): Promise<HistoryReply>
   /** Find and track people, faces and plates in the video (slow the first time). */
   analyse(projectId: string): Promise<AnalysisReply>
@@ -103,12 +123,24 @@ export const httpClient: ApiClient = {
   },
   getProject: (projectId) => call(project(projectId)),
   videoUrl: (projectId) => project(projectId, '/video'),
+  captionsUrl: (projectId, format, timing = 'output') =>
+    project(projectId, `/captions?format=${format}&timing=${timing}`),
   sendRequest: (projectId, text) =>
     call(project(projectId, '/requests'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ text }),
     }),
+  getPreview: async (projectId) => {
+    try {
+      return await call<PreviewReply>(project(projectId, '/preview'))
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) return null // nothing is waiting
+      throw error
+    }
+  },
+  acceptPreview: (projectId) => post(project(projectId, '/preview/accept')),
+  rejectPreview: (projectId) => post(project(projectId, '/preview/reject')),
   getState: (projectId) => call(project(projectId, '/state')),
   getHistory: (projectId) => call(project(projectId, '/history')),
   getMessages: (projectId) => call(project(projectId, '/messages')),
@@ -120,7 +152,25 @@ export const httpClient: ApiClient = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action }),
     }),
+  removeMasks: (projectId, trackIds) =>
+    call(project(projectId, '/masks/remove'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targets: trackIds }),
+    }),
+  addTarget: (projectId, target) =>
+    call(project(projectId, '/targets'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(target),
+    }),
   undo: (projectId) => post(project(projectId, '/undo')),
+  trim: (projectId, start, end) =>
+    call(project(projectId, '/trim'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ start, end }),
+    }),
   redo: (projectId) => post(project(projectId, '/redo')),
   analyse: (projectId) => post(project(projectId, '/analysis')),
   exportVideo: (projectId) => post(project(projectId, '/exports')),

@@ -67,11 +67,14 @@ def test_refs_are_filled_with_the_earlier_steps_results() -> None:
 
     done = run("blur people for the first half", log)
 
-    (op,) = log.ops
-    assert isinstance(op, AddMask)
-    assert op.targets == PEOPLE and len(PEOPLE) > 0
-    assert op.time_range == TimeRange(start=0, end=30)
-    assert done.ok and done.ops == (op,)
+    # "blur people" follows each track, inside the resolved first half (0-30 s).
+    assert done.ok and done.ops == tuple(log.ops)
+    assert all(isinstance(op, AddMask) for op in log.ops)
+    assert sorted(t for op in log.ops for t in op.targets) == sorted(PEOPLE) and PEOPLE
+    for op in log.ops:
+        assert op.time_range is not None
+        assert 0 <= op.time_range.start and op.time_range.end is not None
+        assert op.time_range.end <= 30
 
 
 def test_step_reports_show_the_resolved_arguments_and_compact_results() -> None:
@@ -85,6 +88,7 @@ def test_step_reports_show_the_resolved_arguments_and_compact_results() -> None:
         "targets": PEOPLE,
         "effect": {"type": "blur"},
         "time_range": {"start": 0.0, "end": 30.0},
+        "while_tracked": True,
     }
     assert mask.result == {"op_ids": [done.ops[0].op_id]}
 
@@ -400,12 +404,13 @@ def test_a_description_with_no_judge_on_this_backend_is_refused(
     storage: Storage, clip: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("VIBE_BACKEND", "local")
+    monkeypatch.delenv("VIBE_VLM_MODEL", raising=False)
     project = storage.create_project(clip)
     save_tracks(storage, project.info.video.sha256, "k-aaaa1111", [person("trk_1", (1.0, 1.2))])
 
     done = execute_request(storage, project, from_text("blur the person in grey"), "r_1")
 
-    assert not done.ok and "isn't built yet" in done.error
+    assert not done.ok and "VIBE_VLM_MODEL" in done.error
     assert len(project.log()) == 0
     # ... and edits that describe nobody still work there.
     assert execute_request(storage, project, from_text("mute the first half"), "r_2").ok
@@ -447,3 +452,36 @@ def test_a_missing_video_propagates(storage: Storage, clip: Path) -> None:
         execute_request(storage, project, from_text("mute the audio"), "r_1")
 
     assert len(project.log()) == 0
+
+
+# --- commit=False: the dry run behind a preview (F-44) ----------------------------------------
+
+
+def test_a_dry_run_reports_the_ops_and_writes_nothing() -> None:
+    timeline = RecordingTimeline()
+
+    done = run("cut 0:02 to 0:04", timeline, commit=False)
+
+    assert done.ok
+    assert [op.kind for op in done.ops] == ["cut"]
+    assert timeline.batches == []
+    assert len(timeline.stored) == 0
+
+
+def test_a_dry_run_then_the_real_run_write_the_same_ops() -> None:
+    timeline = RecordingTimeline()
+    dry = run("cut 0:02 to 0:04", timeline, request_id="r_9", commit=False)
+
+    real = run("cut 0:02 to 0:04", timeline, request_id="r_9")
+
+    assert [op.model_dump(exclude={"op_id"}) for op in dry.ops] == [
+        op.model_dump(exclude={"op_id"}) for op in real.ops
+    ]
+    assert len(timeline.stored) == len(real.ops)
+
+
+def test_a_dry_run_still_refuses_what_the_toolbox_refuses() -> None:
+    done = run("cut 1:10 to 1:20", RecordingTimeline(), duration=60.0, commit=False)
+
+    assert not done.ok
+    assert done.ops == ()

@@ -1,9 +1,11 @@
 import { useEffect, useImperativeHandle, useRef, useState, type CSSProperties, type Ref } from 'react'
-import type { TimelineState, Track } from '../api/types'
+import type { TargetRequest, TimelineState, Track } from '../api/types'
 import { Panel } from './Panel'
 import styles from './Player.module.css'
 import { cutAt, masksAt, mutedAt, outputDuration, type PreviewMask } from './preview'
-import { formatTime } from './timeline'
+import { TargetBar, TargetLayer } from './TargetLayer'
+import type { EffectType } from './targets'
+import { formatTime, trackNames } from './timeline'
 
 export interface PlayerHandle {
   /** Move the playhead to a source time, in seconds. */
@@ -27,6 +29,11 @@ export function Player({
   handle,
   onTime,
   onDuration,
+  onRemoveMasks,
+  onTarget,
+  editable = false,
+  captionsSrc,
+  captionsLang,
 }: {
   src: string | null
   /** Width over height of the picture, when the server knows it. */
@@ -39,6 +46,16 @@ export function Player({
   handle?: Ref<PlayerHandle>
   onTime?: (seconds: number) => void
   onDuration: (seconds: number) => void
+  /** Hand edit (F-42): remove a mask the viewer clicked. Without it, masks aren't clickable. */
+  onRemoveMasks?: (trackIds: string[], label: string) => void
+  /** Hand edit (F-14): mask what was clicked or boxed. Without it, there's no target mode. */
+  onTarget?: (target: TargetRequest) => void
+  /** Whether a hand edit can start now (nothing else in flight). */
+  editable?: boolean
+  /** Subtitles (F-61) as WebVTT timed to the source video; the player skips cuts itself. */
+  captionsSrc?: string | null
+  /** Language of the subtitles, e.g. 'en'. */
+  captionsLang?: string
 }) {
   const video = useRef<HTMLVideoElement>(null)
   const [mode, setMode] = useState<Mode>('preview')
@@ -46,7 +63,10 @@ export function Player({
   const [measuredAspect, setMeasuredAspect] = useState<number | null>(null)
   /** True while the preview, not the viewer, is holding the sound off. */
   const forcedMute = useRef(false)
+  const [targeting, setTargeting] = useState(false)
+  const [effect, setEffect] = useState<EffectType>('blur')
 
+  const [captionsOn, setCaptionsOn] = useState(false)
   const previewing = mode === 'preview' && !!state
 
   useImperativeHandle(handle, () => ({
@@ -102,28 +122,153 @@ export function Player({
     return () => cancelAnimationFrame(frame)
   }, [playing])
 
+  // The CC button decides whether the subtitles show. They follow the edits, so they show over
+  // the edited preview only. A new file after an edit is a new <track> (keyed by its URL), so the
+  // choice is applied again when it loads.
+  const showCaptions = captionsOn && mode === 'preview'
+  const showCaptionsRef = useRef(showCaptions)
+  useEffect(() => {
+    showCaptionsRef.current = showCaptions
+  })
+  useEffect(() => {
+    setTrackMode(video.current, showCaptions)
+  }, [showCaptions, captionsSrc])
+
   // Switching mode, or an edit landing, takes effect on the frame being shown.
   useEffect(() => {
     tickRef.current()
   }, [mode, state])
 
   const masks = previewing ? masksAt(state, tracks ?? [], time) : []
+  const names = trackNames(tracks ?? [])
+  const nameOf = (trackId: string) => names.get(trackId) ?? trackId
+  const [picked, setPicked] = useState<string | null>(null)
+  // A selection only lasts while its mask is still shown (undo, another edit, or time moving on
+  // can take it away), so Remove never acts on something the viewer can't see.
+  const selected = picked && masks.some((m) => m.trackId === picked) ? picked : null
+  // In target mode clicks go to the target layer (F-14), so masks aren't selectable under it.
+  const clickable = !!onRemoveMasks && previewing && !targeting
+
+  function pick(event: React.MouseEvent<HTMLElement>) {
+    // The smallest mask under the click: in a crowd a face sits inside a bigger head box.
+    const stage = event.currentTarget.parentElement?.getBoundingClientRect()
+    if (!stage) return
+    const x = (event.clientX - stage.left) / stage.width
+    const y = (event.clientY - stage.top) / stage.height
+    const hit = masks
+      .filter(({ box }) => !box || (x >= box[0] && x <= box[2] && y >= box[1] && y <= box[3]))
+      .sort((a, b) => area(a) - area(b))[0]
+    setPicked(hit && hit.trackId !== selected ? hit.trackId : null)
+  }
+
+  function remove() {
+    if (!selected || !onRemoveMasks || !editable) return
+    onRemoveMasks([selected], nameOf(selected))
+    setPicked(null)
+  }
+
+  const removeRef = useRef(remove)
+  useEffect(() => {
+    removeRef.current = remove
+  })
+  useEffect(() => {
+    if (!selected) return
+    function onKey(event: KeyboardEvent) {
+      // Typing in the chat must never delete a mask. The target can be the window itself.
+      const target = event.target
+      if (target instanceof Element && target.closest('input, textarea, [contenteditable="true"]'))
+        return
+      if (event.key === 'Delete' || event.key === 'Backspace') {
+        event.preventDefault()
+        removeRef.current()
+      } else if (event.key === 'Escape') {
+        setPicked(null)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [selected])
+
+  function startTargeting() {
+    // A box is drawn on one frame: hold the picture still while the viewer aims.
+    video.current?.pause()
+    // A selected mask can't stay selected under the target layer: Delete would remove it unseen.
+    setPicked(null)
+    setTargeting(true)
+  }
+
+  function target(where: Pick<TargetRequest, 'point' | 'box'>) {
+    if (!onTarget || !editable) return
+    onTarget({ t: video.current?.currentTime ?? time, effect, ...where })
+  }
+
+  useEffect(() => {
+    if (!targeting) return
+    function onKey(event: KeyboardEvent) {
+      const element = event.target
+      if (element instanceof Element && element.closest('input, textarea, [contenteditable="true"]'))
+        return
+      if (event.key === 'Escape') setTargeting(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [targeting])
   const ratio = aspect || measuredAspect
   const output = state && duration ? outputDuration(state, duration) : null
 
+  // Original mode plays the unedited video, which the subtitles don't match, so CC is preview-only.
+  const cc = src && captionsSrc && (!state || mode === 'preview') && (
+    <button
+      type="button"
+      className={styles.cc}
+      aria-pressed={captionsOn}
+      title={captionsOn ? 'Hide subtitles' : 'Show subtitles'}
+      onClick={() => setCaptionsOn((on) => !on)}
+    >
+      CC
+    </button>
+  )
   const modes = src && state && (
-    <div className={styles.modes} role="group" aria-label="What the player shows">
-      <button type="button" aria-pressed={mode === 'preview'} onClick={() => setMode('preview')}>
-        Preview
-      </button>
-      <button type="button" aria-pressed={mode === 'original'} onClick={() => setMode('original')}>
-        Original
-      </button>
+    <div className={styles.actions}>
+      {onTarget && (
+        <button
+          type="button"
+          className={styles.target}
+          aria-pressed={targeting}
+          title="Click a target or draw a box around something to blur it"
+          onClick={() => (targeting ? setTargeting(false) : startTargeting())}
+        >
+          Target
+        </button>
+      )}
+      <div className={styles.modes} role="group" aria-label="What the player shows">
+        <button type="button" aria-pressed={mode === 'preview'} onClick={() => setMode('preview')}>
+          Preview
+        </button>
+        <button
+          type="button"
+          aria-pressed={mode === 'original'}
+          onClick={() => setMode('original')}
+        >
+          Original
+        </button>
+      </div>
     </div>
   )
 
   return (
-    <Panel title="Player" actions={modes} className={className}>
+    <Panel
+      title="Player"
+      actions={
+        cc || modes ? (
+          <>
+            {cc}
+            {modes}
+          </>
+        ) : undefined
+      }
+      className={className}
+    >
       {src ? (
         <div className={styles.player}>
           <div className={styles.well}>
@@ -143,18 +288,75 @@ export function Player({
                 onEnded={() => setPlaying(false)}
                 onTimeUpdate={tick}
                 onSeeked={tick}
-              />
-              <div className={styles.overlay} aria-hidden="true">
-                {masks.map((mask) => (
-                  <span
-                    key={mask.trackId}
-                    className={`${styles.mask} ${styles[mask.effect.type]}`}
-                    style={maskStyle(mask)}
+              >
+                {captionsSrc && (
+                  <track
+                    // A new file is a new track, so every browser loads it after an edit.
+                    key={captionsSrc}
+                    kind="subtitles"
+                    src={captionsSrc}
+                    srcLang={captionsLang ?? 'en'}
+                    label="Subtitles"
+                    onLoad={() => setTrackMode(video.current, showCaptionsRef.current)}
                   />
-                ))}
+                )}
+              </video>
+              <div className={styles.overlay} aria-hidden={clickable ? undefined : true}>
+                {masks.map((mask) =>
+                  clickable ? (
+                    <button
+                      type="button"
+                      key={mask.trackId}
+                      className={`${styles.mask} ${styles[mask.effect.type]} ${styles.pickable}${
+                        mask.trackId === selected ? ` ${styles.selected}` : ''
+                      }`}
+                      style={maskStyle(mask)}
+                      aria-label={`Select the mask on ${nameOf(mask.trackId)}`}
+                      aria-pressed={mask.trackId === selected}
+                      onClick={pick}
+                    />
+                  ) : (
+                    <span
+                      key={mask.trackId}
+                      className={`${styles.mask} ${styles[mask.effect.type]}`}
+                      style={maskStyle(mask)}
+                    />
+                  ),
+                )}
               </div>
+              {targeting && (
+                <TargetLayer
+                  tracks={tracks ?? []}
+                  time={time}
+                  disabled={!editable}
+                  onPoint={(point) => target({ point })}
+                  onBox={(box) => target({ box })}
+                />
+              )}
             </div>
           </div>
+          {selected && (
+            <div className={styles.selection} role="group" aria-label="Selected mask">
+              <span>
+                <strong>{nameOf(selected)}</strong> selected
+              </span>
+              <button type="button" onClick={remove} disabled={!editable}>
+                Remove blur
+              </button>
+              <button type="button" className={styles.quiet} onClick={() => setPicked(null)}>
+                Cancel
+              </button>
+              <span className={styles.hint}>Delete removes it, Esc cancels. Undo brings it back.</span>
+            </div>
+          )}
+          {targeting && (
+            <TargetBar
+              effect={effect}
+              busy={!editable}
+              onEffect={setEffect}
+              onDone={() => setTargeting(false)}
+            />
+          )}
           <div className={styles.bar}>
             <span className={styles.clock}>
               {formatTime(time)}
@@ -190,4 +392,12 @@ function maskStyle({ box }: PreviewMask): CSSProperties {
     width: `${(x2 - x1) * 100}%`,
     height: `${(y2 - y1) * 100}%`,
   }
+}
+
+const area = ({ box }: PreviewMask): number => (box ? (box[2] - box[0]) * (box[3] - box[1]) : 1)
+
+/** Shows or hides the subtitle track (F-61) of a player. */
+function setTrackMode(el: HTMLVideoElement | null, show: boolean) {
+  const track = el?.textTracks?.[0]
+  if (track) track.mode = show ? 'showing' : 'hidden'
 }

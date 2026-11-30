@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { defaultClient, type ApiClient } from './api'
-import type { ProjectInfo } from './api/types'
+import type { ProjectInfo, TimelineState } from './api/types'
 import styles from './App.module.css'
 import { ChatPanel } from './components/ChatPanel'
 import { Landing } from './components/Landing'
@@ -14,6 +14,8 @@ import { Toolbar } from './components/Toolbar'
 import { TranscriptPanel } from './components/TranscriptPanel'
 import {
   busyLabel,
+  canEditByHand,
+  canDecide,
   canExport,
   canOpen,
   canRedo,
@@ -83,6 +85,15 @@ function App({ api = defaultClient }: { api?: ApiClient }) {
   const duration = video.duration || measuredDuration
   const activity = session.status === 'open' ? busyLabel(session) : null
   const targets = project.tracks.length
+  // A waiting cut or keep is shown as if applied, in the player and on the timeline (F-44).
+  const shown = project.pending?.state ?? project.timeline
+  // Subtitle links change after a cut or mute, so a cached copy is never reused (F-61).
+  const captionKey = editKey(project.timeline)
+  const captionsFor = (format: 'srt' | 'vtt', timing: 'output' | 'source') => {
+    const url = api.captionsUrl(info.project_id, format, timing)
+    return url ? `${url}&v=${captionKey}` : ''
+  }
+  const deciding = project.activity.kind === 'accepting' || project.activity.kind === 'rejecting'
 
   return (
     <div className={styles.app}>
@@ -145,19 +156,31 @@ function App({ api = defaultClient }: { api?: ApiClient }) {
           src={videoUrl || null}
           aspect={video.height > 0 && video.duration > 0 ? video.width / video.height : null}
           duration={duration}
-          state={project.timeline}
+          state={shown}
           tracks={project.tracks}
           className={styles.player}
           handle={player}
           onTime={(seconds) => setPosition({ url: videoUrl, seconds })}
           onDuration={(seconds) => setMeasured({ url: videoUrl, seconds })}
+          onRemoveMasks={(ids, label) => void commands.removeMasks(ids, label)}
+          onTarget={commands.target}
+          editable={canEditByHand(session)}
+          captionsSrc={
+            project.transcript?.segments.length ? captionsFor('vtt', 'source') || null : null
+          }
+          captionsLang={project.transcript?.language ?? undefined}
         />
         <div className={styles.side}>
           <ChatPanel
             className={styles.chat}
             entries={project.chat}
             disabled={false}
-            busy={canSend(session) ? null : (activity ?? opening)}
+            busy={canSend(session) || canDecide(session) ? null : (activity ?? opening)}
+            pending={project.pending}
+            pendingError={project.pendingError}
+            deciding={deciding}
+            onAccept={commands.accept}
+            onReject={commands.reject}
             undone={undone}
             focusedRequest={focusedRequest}
             onSend={commands.send}
@@ -177,11 +200,15 @@ function App({ api = defaultClient }: { api?: ApiClient }) {
             disabled={!canSend(session)}
             busy={project.activity.kind === 'transcribing'}
             error={null}
+            captions={{
+              srt: captionsFor('srt', 'output'),
+              vtt: captionsFor('vtt', 'output'),
+            }}
             onTranscribe={commands.transcribe}
           />
         </div>
         <TimelineView
-          state={project.timeline}
+          state={shown}
           duration={duration ?? null}
           tracks={project.tracks}
           time={time}
@@ -189,10 +216,20 @@ function App({ api = defaultClient }: { api?: ApiClient }) {
           className={styles.timeline}
           onSeek={(seconds) => player.current?.seek(seconds)}
           onFocusRequest={setFocusedRequest}
+          onTrim={(start, end) => void commands.trim(start, end)}
+          trimDisabled={!canSend(session)}
         />
       </main>
     </div>
   )
+}
+
+/** A short key for the cuts and mutes in a timeline: it changes whenever they do. */
+function editKey({ cuts, mutes }: TimelineState): string {
+  const text = JSON.stringify([cuts, mutes])
+  let hash = 0
+  for (let i = 0; i < text.length; i++) hash = (Math.imul(hash, 31) + text.charCodeAt(i)) | 0
+  return (hash >>> 0).toString(36)
 }
 
 export default App

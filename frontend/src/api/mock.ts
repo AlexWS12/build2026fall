@@ -82,6 +82,7 @@ export function createMockClient({ delayMs = 300 }: { delayMs?: number } = {}): 
       }
     },
     videoUrl: () => '',
+    captionsUrl: () => '',
     async sendRequest(_projectId, text) {
       await wait(delayMs)
       requests += 1
@@ -91,6 +92,18 @@ export function createMockClient({ delayMs = 300 }: { delayMs?: number } = {}): 
         reply: `(mock) Got "${text}". The agent (F-05) will turn requests like this into edits.`,
         steps: [],
       }
+    },
+    async getPreview() {
+      await wait(delayMs)
+      return null // the mock never proposes an edit
+    },
+    async acceptPreview() {
+      await wait(delayMs)
+      throw new ApiError(404, 'no preview is waiting')
+    },
+    async rejectPreview() {
+      await wait(delayMs)
+      throw new ApiError(404, 'no preview is waiting')
     },
     async getState() {
       await wait(delayMs)
@@ -115,6 +128,18 @@ export function createMockClient({ delayMs = 300 }: { delayMs?: number } = {}): 
     async reviewItem() {
       await wait(delayMs)
       throw unavailable('Reviewing')
+    },
+    async removeMasks() {
+      await wait(delayMs)
+      throw unavailable('Removing a mask')
+    },
+    async trim() {
+      await wait(delayMs)
+      throw unavailable('Trimming')
+    },
+    async addTarget() {
+      await wait(delayMs)
+      throw unavailable('Targeting by hand')
     },
     async undo() {
       await wait(delayMs)
