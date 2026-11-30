@@ -24,6 +24,10 @@ __all__ = ["TimeParseError", "parse_time_phrase", "parse_timestamp"]
 _WHOLE = re.compile(r"(?:the\s+)?(?:whole|entire|full)\s+(?:video|clip|thing)")
 _FIRST = re.compile(rf"(?:the\s+)?first\s+({_TS})")
 _LAST = re.compile(rf"(?:the\s+)?last\s+({_TS})")
+# "2 seconds starting at 0:03" ("for" is already gone) and "starting at 0:03 for 2 seconds".
+_FOR_FROM = re.compile(rf"({_TS})\s+(?:starting|beginning)\s+(?:at|from)\s+({_TS})")
+_FROM_FOR = re.compile(rf"(?:starting\s+at|beginning\s+at|from)\s+({_TS})\s+for\s+({_TS})")
+_AT = re.compile(rf"at\s+({_TS})")
 
 
 def parse_time_phrase(text: str) -> TimeRange | str | None:
@@ -47,6 +51,16 @@ def parse_time_phrase(text: str) -> TimeRange | str | None:
         return f"first {_explicit(match.group(1))}"
     if match := _LAST.fullmatch(text):
         return f"last {_explicit(match.group(1))}"
+    if match := _FOR_FROM.fullmatch(text):
+        return _lasting(start=match.group(2), length=match.group(1))
+    if match := _FROM_FOR.fullmatch(text):
+        return _lasting(start=match.group(1), length=match.group(2))
+    if match := _AT.fullmatch(text):
+        at = match.group(1).strip()
+        raise TimeParseError(
+            f"An edit needs a stretch of time, not one moment: from {at} to when? "
+            f"Try 'from {at} to …', 'after {at}', or 'for 2 seconds starting at {at}'."
+        )
     if match := _AFTER.fullmatch(text):
         return _range(match.group(1), None)
     if match := _BEFORE.fullmatch(text):
@@ -63,6 +77,12 @@ def _explicit(timestamp: str) -> str:
             "or write a clock time like 1:30."
         )
     return timestamp
+
+
+def _lasting(start: str, length: str) -> TimeRange:
+    """ "2 seconds starting at 0:03" is 0:03–0:05."""
+    begin = parse_timestamp(_explicit(start))
+    return TimeRange(start=begin, end=begin + parse_timestamp(_explicit(length)))
 
 
 def _range(start: str | None, end: str | None) -> TimeRange:
