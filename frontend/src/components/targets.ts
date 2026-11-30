@@ -1,15 +1,11 @@
 import type { Box, Effect, Track } from '../api/types'
-import { boxAt, MAX_GAP_SECONDS } from './preview'
+import { boxAt, HOLD_SECONDS, MAX_GAP_SECONDS } from './preview'
 
 // Click or draw a box to target (F-14): the helpers TargetLayer uses, apart so they can be tested
 // and so the component file only exports components.
 
 /** A drag shorter than this (a fraction of the picture) is a click, not a box. */
 export const CLICK_SLOP = 0.01
-
-/** How long a box is held from a keyframe before the target counts as lost: the renderer's
- * rule, which the server's /targets uses too (render/geometry.py, HOLD_SECONDS). */
-const HOLD_SECONDS = 0.5
 
 export type EffectType = Effect['type']
 

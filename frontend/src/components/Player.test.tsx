@@ -194,3 +194,42 @@ test('says so when the browser cannot play the video', () => {
   fireEvent.error(container.querySelector('video')!)
   expect(screen.getByRole('alert').textContent).toMatch(/can.t play this video.s format/)
 })
+
+// F-51: standing rules show in the preview too, next to explicit masks, and can't be clicked.
+
+const faceRule = {
+  rule_id: 'rule_1',
+  category: 'face',
+  except_identities: [],
+  effect: { type: 'pixelate' as const, padding: 0, strength: null },
+  time_range: null,
+}
+const ruled: TimelineState = { ...state, rules: [faceRule] }
+
+test('a rule mask is drawn next to the explicit mask on its track, and is not clickable', () => {
+  const { container } = render(
+    <Player
+      src="blob:video"
+      state={ruled}
+      tracks={tracks}
+      analysed
+      onDuration={() => {}}
+      onRemoveMasks={vi.fn()}
+      editable
+    />,
+  )
+  // Two explicit masks (buttons) plus the rule on both faces (spans, not buttons).
+  expect(screen.getAllByRole('button', { name: /Select the mask/ })).toHaveLength(2)
+  const drawn = container.querySelectorAll('[class*="pixelate"]')
+  expect(drawn).toHaveLength(2)
+  drawn.forEach((el) => expect(el.tagName).toBe('SPAN'))
+})
+
+test('without being told the video was analysed, a rule covers the whole frame', () => {
+  const { container } = render(
+    <Player src="blob:video" state={ruled} tracks={tracks} onDuration={() => {}} />,
+  )
+  const [whole] = Array.from(container.querySelectorAll<HTMLElement>('[class*="pixelate"]'))
+  expect(whole).toBeDefined()
+  expect(whole.style.inset).toBe('0px') // the whole frame
+})
