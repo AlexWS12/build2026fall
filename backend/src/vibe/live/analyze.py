@@ -115,6 +115,11 @@ class LiveAnalyzer:
         return frozenset(found)
 
     @property
+    def keep(self) -> float:
+        """How many seconds of keyframes the tracker keeps behind the newest detection."""
+        return self._keep
+
+    @property
     def last_detection_t(self) -> float | None:
         """Stream time of the newest frame the detectors ran on, or None before the first."""
         return self._last_detection_t

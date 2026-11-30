@@ -102,8 +102,9 @@ class LiveMetrics:
         """Everything recorded so far, as plain numbers.
 
         ``count`` in each stage is the number of calls, and the percentiles are over the most
-        recent samples. ``wall_s`` and ``output_fps`` span the first to the last ``frame_out``
-        and are None when that span is zero or there was no output. Missing numbers are None.
+        recent samples. ``wall_s`` spans the first to the last ``frame_out``, and ``output_fps`` is
+        the rate over those gaps: ``(frames_out - 1) / wall_s``, since N frames make N - 1 gaps.
+        Both are None when that span is zero or there was no output. Missing numbers are None.
         """
         with self._lock:
             stages = {
@@ -119,7 +120,7 @@ class LiveMetrics:
             output_fps = None
         else:
             wall_s = last - first
-            output_fps = frames_out / wall_s
+            output_fps = (frames_out - 1) / wall_s
         return {
             "stages": stages,
             "latency": {key: latency[key] for key in ("p50_ms", "p95_ms", "max_ms")},

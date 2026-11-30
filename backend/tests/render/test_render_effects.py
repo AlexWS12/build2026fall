@@ -211,3 +211,14 @@ def test_reduced_blur_uses_only_pixels_inside_the_region() -> None:
 def test_large_region_blur_is_deterministic() -> None:
     region = noise(300, 420, seed=9)
     assert np.array_equal(_blur(region, 0.3), _blur(region, 0.3))
+
+
+@pytest.mark.parametrize("strength", [0.0, 0.5, 1.0])
+def test_reduced_blur_removes_at_least_as_much_detail_as_the_full_resolution_blur(
+    strength: float,
+) -> None:
+    # On noise the reduced blur averages blocks first, so it leaves less detail than the full
+    # blur, never more. The bound is the direction that matters: fail closed, not soft.
+    region = noise(300, 420, seed=11)  # textured, on the reduced path
+    reduced, full = detail(_blur(region, strength)), detail(old_blur(region, strength))
+    assert reduced <= full, f"detail {reduced:.4f} vs full-resolution {full:.4f}"

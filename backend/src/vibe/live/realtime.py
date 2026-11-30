@@ -30,6 +30,12 @@ logger = logging.getLogger(__name__)
 QUEUE_POLL_S = 0.05
 """How often the main thread wakes up while waiting for a frame, to check ``stop``."""
 
+CAPTURE_JOIN_TIMEOUT_S = 2.0
+"""How long the run waits for the capture thread to finish after ``halt``. A read that blocks
+(a camera that stops answering) can keep it longer; the run then goes on, closes the source (which
+should unblock the read) and logs a warning. The thread is a daemon, so it cannot keep the process
+alive."""
+
 _END = object()
 """Put on the queue once by the capture thread after its last frame or its error."""
 
@@ -60,9 +66,14 @@ class _Capture:
         """Ask the thread to stop after the frame it is reading now."""
         self._halt.set()
 
-    def join(self) -> None:
-        """Wait for the thread to finish. It only blocks on the source, never on the queue."""
-        self._thread.join()
+    def join(self, timeout: float | None = None) -> None:
+        """Wait up to ``timeout`` seconds (forever if None) for the thread to finish. It only
+        blocks on the source, never on the queue."""
+        self._thread.join(timeout)
+
+    def is_alive(self) -> bool:
+        """True while the thread is still running, e.g. stuck in a read after ``join`` timed out."""
+        return self._thread.is_alive()
 
     def _run(self) -> None:
         try:
@@ -108,7 +119,9 @@ def run_realtime(
 
     The run ends when the source is exhausted, when ``stop`` is set, or on Ctrl+C (KeyboardInterrupt
     in the main thread). Each of those flushes the pipeline, so every frame still held is written,
-    then closes the sink and the source. Ctrl+C returns normally, as a stop.
+    then closes the sink and the source. Ctrl+C returns normally, as a stop. The capture thread
+    gets ``CAPTURE_JOIN_TIMEOUT_S`` to finish before the source is closed, so a read that blocks
+    forever cannot hang the run.
 
     If the source raises, the frames it produced before the error are still written, then the
     sink and source are closed and the error is re-raised. An error from the sink or the
@@ -134,7 +147,13 @@ def run_realtime(
         _finish(pipeline, sink, metrics, clock, captured_at)
     finally:
         capture.halt()
-        capture.join()
+        capture.join(CAPTURE_JOIN_TIMEOUT_S)
+        if capture.is_alive():
+            logger.warning(
+                "the capture thread is still reading the source %s s after the stop; closing the "
+                "source to unblock it",
+                CAPTURE_JOIN_TIMEOUT_S,
+            )
         _count_leftovers(frames, metrics)
         try:
             sink.close()

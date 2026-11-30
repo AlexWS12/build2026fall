@@ -217,3 +217,51 @@ def test_ctrl_c_in_the_main_thread_stops_as_a_stop_and_closes_everything():
 def test_queue_size_must_be_at_least_one():
     with pytest.raises(ValueError, match="queue_size"):
         run_realtime(ListSource([]), make_pipeline(), NullSink(), queue_size=0)
+
+
+class BlockingSource:
+    """Two frames, then a read that blocks until ``close()`` releases it, like a webcam that
+    stops answering. The 30 s wait is only a safety net so a broken test cannot hang forever."""
+
+    fps = float(FPS)
+    size = (WIDTH, HEIGHT)
+
+    def __init__(self) -> None:
+        self._release = threading.Event()
+        self._index = 0
+        self.closed = False
+
+    def __iter__(self):
+        return self
+
+    def __next__(self) -> LiveFrame:
+        if self._index < 2:
+            frame = make_frame(self._index)
+            self._index += 1
+            return frame
+        self._release.wait(timeout=30.0)
+        raise StopIteration
+
+    def close(self) -> None:
+        self.closed = True
+        self._release.set()
+
+
+def test_a_capture_read_that_never_returns_does_not_hang_the_run(caplog):
+    stop = threading.Event()
+    timer = threading.Timer(0.2, stop.set)
+    timer.start()
+    source, sink = BlockingSource(), NullSink()
+    try:
+        metrics = run_realtime(source, make_pipeline(), sink, stop=stop, queue_size=8)
+    finally:
+        timer.cancel()
+
+    assert metrics.summary()["frames_out"] == 2
+    assert source.closed and sink.closed
+    assert "still reading the source" in caplog.text
+    # Closing the source released the read, so the thread ends soon after the run returns.
+    deadline = time.monotonic() + 5.0
+    while capture_threads_alive() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert not capture_threads_alive()

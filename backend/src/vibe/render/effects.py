@@ -5,8 +5,9 @@ alike. Every effect has a floor: even strength 0 has to hide what's under it.
 
 Blur is the slow one, so a large region is blurred at reduced resolution: shrunk by averaging
 blocks, blurred there, then stretched back to full size with bilinear interpolation. The
-result is a little softer than a full-resolution blur but hides detail just as well, and is
-several times faster on large boxes; ``python -m vibe.benchmark.blur`` measures both.
+result is a little softer than a full-resolution blur on smooth pictures, and on textured ones it
+removes at least as much detail as the full-resolution blur does; the tests check both. It is
+several times faster on large boxes; ``python -m vibe.benchmark.blur`` measures the speed.
 """
 
 import math

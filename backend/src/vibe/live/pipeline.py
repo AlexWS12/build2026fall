@@ -62,6 +62,13 @@ REASON_RENDER_FAILED = "render failed"
 # Float noise allowance when comparing stream times.
 _EPSILON = 1e-9
 
+KEEP_MARGIN = 1.0
+"""Seconds of keyframes the analyser must keep beyond ``delay + hold``. The renderer draws a
+frame at t by interpolating between the keyframes on both sides of t, so it needs one keyframe
+from before t - hold as well as the ones up to t + delay. If the analyser forgot that keyframe
+(``keep`` too short), the masker would get no box for a person and the frame would go out
+unmasked. The margin covers the detection interval and float noise."""
+
 
 @dataclass(frozen=True)
 class OutputFrame:
@@ -101,6 +108,9 @@ class LivePipeline:
     analysis failure still covers a frame, in seconds. ``max_frames`` caps how many frames the
     buffer holds (see ``DelayBuffer``). ``set_masker`` swaps what is drawn for frames that leave
     after the call.
+
+    The analyser's ``keep`` must be at least ``delay + hold + KEEP_MARGIN`` seconds, or
+    ``ValueError`` is raised: otherwise keyframes the renderer still needs could be forgotten.
     """
 
     def __init__(
@@ -115,6 +125,13 @@ class LivePipeline:
         if not hold > 0:
             raise ValueError(f"hold must be greater than 0 seconds, got {hold}")
         self._buffer = DelayBuffer(delay, max_frames)  # validates delay and max_frames
+        needed = delay + hold + KEEP_MARGIN
+        if analyzer.keep < needed:
+            raise ValueError(
+                f"the analyzer keeps {analyzer.keep} s of keyframes, but delay={delay} s + "
+                f"hold={hold} s + KEEP_MARGIN={KEEP_MARGIN} s needs at least {needed} s; raise "
+                "keep in LiveAnalyzer (keep=...) or lower delay or hold here"
+            )
         self._delay = delay
         self._hold = hold
         self._masker = masker

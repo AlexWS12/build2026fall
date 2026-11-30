@@ -3,10 +3,12 @@
 import itertools
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
+import vibe.live.source as source_module
 from vibe.live import FileSource, LiveFrame, WebcamSource, webcam_input
 from vibe.live.errors import LiveError
 from vibe.video import VideoReader
@@ -154,3 +156,54 @@ def test_real_webcam_reads_three_frames() -> None:
     for frame in frames:
         assert frame.image.dtype == np.uint8
         assert frame.image.ndim == 3 and frame.image.shape[2] == 3
+
+
+class FakeAvFrame:
+    """Just enough of a PyAV video frame. Every pixel holds the frame's number."""
+
+    width, height = 8, 6
+
+    def __init__(self, number: int) -> None:
+        self.number = number
+
+    def to_ndarray(self, format: str) -> np.ndarray:
+        return np.full((self.height, self.width, 3), self.number, dtype=np.uint8)
+
+
+class FakeAvContainer:
+    """Decodes the given frame numbers. Each decoded frame takes one frame time on the fake
+    clock, as a camera would."""
+
+    def __init__(self, numbers: list[int], clock: FakeClock) -> None:
+        self.streams = SimpleNamespace(video=[SimpleNamespace(thread_type=None)])
+        self.closed = False
+        self._numbers = iter(numbers)
+        self._clock = clock
+
+    def decode(self, stream):
+        for number in self._numbers:
+            self._clock.now += 1.0 / 30
+            yield FakeAvFrame(number)
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_webcam_does_not_yield_the_frame_read_on_open_and_stamps_from_the_next(monkeypatch) -> None:
+    clock = FakeClock()
+    container = FakeAvContainer([0, 1, 2, 3], clock)
+    monkeypatch.setattr(source_module.av, "open", lambda *args, **kwargs: container)
+    monkeypatch.setattr(source_module, "time", SimpleNamespace(monotonic=clock))
+
+    source = WebcamSource("cam", platform="linux")
+    assert source.size == (FakeAvFrame.width, FakeAvFrame.height)
+    clock.now += 5.0  # the frame read on open is now seconds old
+
+    frames = list(source)
+    source.close()
+
+    assert [f.index for f in frames] == [0, 1, 2]
+    assert [int(f.image[0, 0, 0]) for f in frames] == [1, 2, 3]  # frame 0 was dropped
+    assert frames[0].t == 0.0
+    assert frames[1].t == pytest.approx(1.0 / 30)
+    assert container.closed

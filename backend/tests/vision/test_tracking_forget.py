@@ -183,3 +183,53 @@ def test_without_forget_the_output_is_unchanged(Tracker):
         ("face", 2),
         ("person", 3),
     ]
+
+
+def run_appearances(tracker, count: int) -> list[tuple[str, float]]:
+    """One person at a time, each seen once and gone for 2 s (longer than max_gap), so every
+    appearance is a track of its own. Forgets as it goes. Returns (track id, time of its first
+    keyframe) for every track seen after each update."""
+    seen: list[tuple[str, float]] = []
+    for i in range(count):
+        t = i * 2.0
+        tracker.update(t, [Detection("person", box_at(0.1 + 0.1 * (i % 5)), 0.9)], SIZE)
+        seen += [(track.track_id, track.keyframes[0].t) for track in tracker.tracks()]
+        tracker.forget(t - 0.5)
+    return seen
+
+
+@pytest.mark.parametrize("Tracker", TRACKERS)
+def test_bookkeeping_stays_bounded_after_many_short_lived_tracks(Tracker):
+    tracker = Tracker(TrackerSettings())
+    seen = run_appearances(tracker, 300)
+    assert len({track_id for track_id, _ in seen}) == 300  # every appearance is its own track
+    assert len(tracker._builder._labels) <= 5
+    assert len(getattr(tracker, "_keys", {})) <= 5
+
+
+@pytest.mark.parametrize("Tracker", TRACKERS)
+def test_ids_are_never_reused_even_after_their_labels_are_dropped(Tracker):
+    tracker = Tracker(TrackerSettings())
+    first_time: dict[str, float] = {}
+    for track_id, t in run_appearances(tracker, 300):
+        # An id that came back for another track would show up with a different first keyframe.
+        assert first_time.setdefault(track_id, t) == t, f"{track_id} was reused"
+    assert len(first_time) == 300
+
+
+@pytest.mark.parametrize("Tracker", TRACKERS)
+def test_a_live_track_with_no_keyframes_left_keeps_its_id_and_label(Tracker):
+    tracker = Tracker(TrackerSettings())
+    feed(
+        tracker,
+        [
+            (0.0, [Detection("face", box_at(0.1), 0.9)]),
+            (0.1, [Detection("face", box_at(0.1), 0.9)]),
+        ],
+    )
+    tracker.forget(0.5)  # its keyframes are gone, but it is still being tracked
+    assert tracker.tracks() == []
+    assert 1 in tracker._builder._labels
+    feed(tracker, [(0.2, [Detection("face", box_at(0.1), 0.9)])])
+    assert ids_and_counts(tracker) == [("trk_1", 1)]
+    assert [track.label for track in tracker.tracks()] == ["face"]

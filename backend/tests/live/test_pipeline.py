@@ -258,3 +258,18 @@ def test_hold_and_delay_must_be_positive():
         LivePipeline(blackout_masker, analyzer_with(), hold=0)
     with pytest.raises(ValueError, match="delay"):
         LivePipeline(blackout_masker, analyzer_with(), delay=0)
+
+
+def test_an_analyzer_that_forgets_keyframes_too_soon_is_refused():
+    # delay 1 s + hold 0.5 s + KEEP_MARGIN 1 s needs 2.5 s of keyframes; 2.0 s is not enough.
+    analyzer = LiveAnalyzer([make_detector("stub:color=red")], IouTracker(), keep=2.0)
+    with pytest.raises(ValueError, match="keep") as info:
+        LivePipeline(blackout_masker, analyzer, delay=1.0, hold=0.5)
+    assert "2.0" in str(info.value) and "2.5" in str(info.value)
+
+
+def test_the_default_keep_covers_the_default_delay_and_hold():
+    analyzer = LiveAnalyzer([make_detector("stub:color=red")], IouTracker())
+    assert analyzer.keep == 5.0
+    LivePipeline(blackout_masker, analyzer, delay=1.0, hold=0.5)  # does not raise
+    LivePipeline(blackout_masker, analyzer_with(), delay=1.0, hold=0.5)  # nor here

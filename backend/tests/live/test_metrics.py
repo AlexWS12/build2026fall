@@ -75,7 +75,8 @@ def test_latency_fps_and_wall_time_come_from_frame_out_calls():
     assert summary["latency"]["p50_ms"] == pytest.approx(20.0)
     assert summary["latency"]["max_ms"] == pytest.approx(30.0)
     assert summary["wall_s"] == pytest.approx(1.0)
-    assert summary["output_fps"] == pytest.approx(3.0)
+    # Three frames make two gaps over the 1.0 s between the first and the last.
+    assert summary["output_fps"] == pytest.approx(2.0)
 
 
 def test_an_empty_summary_has_no_numbers_and_no_nan():
@@ -88,6 +89,15 @@ def test_an_empty_summary_has_no_numbers_and_no_nan():
         "output_fps": None,
         "wall_s": None,
     }
+
+
+def test_two_frames_one_second_apart_are_one_frame_per_second():
+    clock = FakeClock()
+    metrics = LiveMetrics(clock)
+    for now in (1.0, 2.0):
+        clock.now = now
+        metrics.frame_out(0.01)
+    assert metrics.summary()["output_fps"] == pytest.approx(1.0)
 
 
 def test_one_frame_out_gives_latency_but_no_rate():

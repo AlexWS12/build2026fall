@@ -160,8 +160,10 @@ def webcam_input(
 class WebcamSource:
     """A real camera, read through PyAV.
 
-    The first frame is read when the source is created, so ``size`` is known straight away. ``t``
-    counts from the first frame. A source can be iterated once.
+    A frame is read when the source is created, only so that ``size`` is known straight away.
+    That frame is not yielded: it may be seconds old by the time iteration starts. Iteration
+    starts from the next frame read, and ``t`` counts from that frame, so the first yielded frame
+    has ``t`` of 0. A source can be iterated once.
     """
 
     def __init__(
@@ -194,9 +196,7 @@ class WebcamSource:
         if first is None:
             self._container.close()
             raise LiveError(f"webcam {device!r} opened but gave no frames. {_list_hint(platform)}")
-        self._pending: VideoFrame | None = first
         self.size = (first.width, first.height)
-        self._origin: float | None = None
 
     def __enter__(self) -> "WebcamSource":
         return self
@@ -214,15 +214,16 @@ class WebcamSource:
 
     def __iter__(self) -> Iterator[LiveFrame]:
         index = 0
-        frame: VideoFrame | None = self._pending
-        self._pending = None
+        origin: float | None = None
+        # The frame read in __init__ is stale by now, so the stream starts at the next frame read.
+        frame: VideoFrame | None = self._next_av_frame()
         while frame is not None:
             now = time.monotonic()
-            if self._origin is None:
-                self._origin = now
+            if origin is None:
+                origin = now
             yield LiveFrame(
                 index=index,
-                t=now - self._origin,
+                t=now - origin,
                 image=frame.to_ndarray(format="rgb24"),
             )
             index += 1
