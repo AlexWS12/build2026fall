@@ -152,8 +152,16 @@ export type SessionEvent =
   | { type: 'review_started' }
   | { type: 'review_settled'; sync: Sync; gone: boolean }
   | { type: 'target_started' }
-  /** `tracks` come back too: a followed box is a new hand-drawn track. */
-  | { type: 'target_settled'; reply: TargetReply; sync: Sync; tracks: Track[] }
+  /** `tracks` come back too: a followed box is a new hand-drawn track. The mask is written once
+   * the server replied, so a `sync` or `tracks` that couldn't be read afterwards is null (the old
+   * one is kept) and `refreshError` says why, instead of the target being reported as failed. */
+  | {
+      type: 'target_settled'
+      reply: TargetReply
+      sync: Sync | null
+      tracks: Track[] | null
+      refreshError: string | null
+    }
   /** The activity in flight failed. `sync`, when the server could still be read, is the truth. */
   | { type: 'activity_failed'; message: string; sync?: Sync }
 
@@ -361,17 +369,31 @@ function projectTransition(project: OpenProject, event: ProjectEvent): OpenProje
     case 'target_started':
       if (!idle || waiting(project)) return project
       return { ...project, activity: { kind: 'targeting' } }
-    case 'target_settled':
+    case 'target_settled': {
       if (activity.kind !== 'targeting') return project
-      return synced(
-        {
-          ...project,
-          activity: IDLE,
-          tracks: event.tracks,
-          chat: [...project.chat, { kind: 'note', id: nextId(project), text: event.reply.reply }],
-        },
-        event.sync,
-      )
+      const said: OpenProject = {
+        ...project,
+        activity: IDLE,
+        tracks: event.tracks ?? project.tracks,
+        chat: [...project.chat, { kind: 'note', id: nextId(project), text: event.reply.reply }],
+      }
+      const settled: OpenProject = event.refreshError
+        ? {
+            ...said,
+            chat: [
+              ...said.chat,
+              {
+                kind: 'error',
+                id: nextId(said),
+                text:
+                  "The mask is applied, but the player couldn't be refreshed: " +
+                  `${event.refreshError}. Reopen the project to see it.`,
+              },
+            ],
+          }
+        : said
+      return event.sync ? synced(settled, event.sync) : settled
+    }
     case 'activity_failed': {
       if (idle) return project
       const failed: OpenProject =

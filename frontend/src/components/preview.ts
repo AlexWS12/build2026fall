@@ -5,8 +5,9 @@ import type { Box, Effect, TimelineState, TimeRange, Track } from '../api/types'
 // safety (a masked target with no geometry covers the whole frame), but it is an approximation:
 // the export is the exact result.
 
-/** Keyframes further apart than this weren't seen in between: cover both ends and the gap. */
-const MAX_GAP_SECONDS = 1
+/** Keyframes further apart than this weren't seen in between: cover both ends and the gap
+ * (render/geometry.py, MAX_GAP_SECONDS). */
+export const MAX_GAP_SECONDS = 1
 
 const inRange = (range: TimeRange, t: number) =>
   t >= range.start && (range.end === null || t < range.end)

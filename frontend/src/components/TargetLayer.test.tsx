@@ -58,6 +58,21 @@ describe('targetsAt', () => {
     expect(targetsAt([person], 2.4).map((t) => t.track.track_id)).toEqual(['trk_1'])
     expect(targetsAt([person], 3)).toEqual([])
   })
+
+  test('the middle of a long gap between keyframes is not on screen, as on the server', () => {
+    // #50 review: keyframes 2 s apart (more than MAX_GAP_SECONDS). The server's TrackPath
+    // marks the box lost more than HOLD_SECONDS from either side, so a click there is refused.
+    const gappy: Track = {
+      ...person,
+      keyframes: [
+        { t: 2, box: [0.1, 0.1, 0.3, 0.5], conf: 0.9, state: 'detected' },
+        { t: 4, box: [0.2, 0.1, 0.4, 0.5], conf: 0.9, state: 'detected' },
+      ],
+    }
+    expect(targetsAt([gappy], 3)).toEqual([])
+    expect(targetsAt([gappy], 2.4).map((t) => t.track.track_id)).toEqual(['trk_1'])
+    expect(targetsAt([gappy], 3.6).map((t) => t.track.track_id)).toEqual(['trk_1'])
+  })
 })
 
 describe('TargetLayer', () => {

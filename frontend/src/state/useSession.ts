@@ -231,8 +231,19 @@ export function useSession(api: ApiClient): { session: Session; commands: Sessio
       target: (target) =>
         run({ type: 'target_started' }, async (id) => {
           const reply = await api.addTarget(id, target)
-          const [synced, { tracks }] = await Promise.all([sync(id), api.getTracks(id)])
-          return { type: 'target_settled', reply, sync: synced, tracks }
+          // The mask is written now: a read that fails after this must not say the target
+          // failed. What could be read is shown, and the chat says what couldn't be.
+          const [synced, read] = await Promise.allSettled([sync(id), api.getTracks(id)])
+          const failed = [synced, read].find(
+            (r): r is PromiseRejectedResult => r.status === 'rejected',
+          )
+          return {
+            type: 'target_settled',
+            reply,
+            sync: synced.status === 'fulfilled' ? synced.value : null,
+            tracks: read.status === 'fulfilled' ? read.value.tracks : null,
+            refreshError: failed ? errorText(failed.reason) : null,
+          }
         }),
       close() {
         if (dispatch({ type: 'closed' })) window.history.replaceState(null, '', ' ')

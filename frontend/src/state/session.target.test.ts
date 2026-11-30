@@ -79,6 +79,14 @@ const afterTarget: Sync = {
   ...nothingWaiting,
 }
 
+const targetSettled: SessionEvent = {
+  type: 'target_settled',
+  reply,
+  sync: afterTarget,
+  tracks: [drawn],
+  refreshError: null,
+}
+
 function play(events: SessionEvent[], from: Session): Session {
   return events.reduce((session, event) => {
     const next = transition(session, event)
@@ -131,7 +139,7 @@ test('a target takes the server timeline, the new track and says what happened',
   expect(busyLabel(started)).toBe('Following your target…')
   expect(canSend(started)).toBe(false)
 
-  const done = play([{ type: 'target_settled', reply, sync: afterTarget, tracks: [drawn] }], started)
+  const done = play([targetSettled], started)
 
   expect(project(done)).toMatchObject({
     activity: { kind: 'idle' },
@@ -141,6 +149,42 @@ test('a target takes the server timeline, the new track and says what happened',
   })
   expect(project(done).chat).toEqual([{ kind: 'note', id: expect.any(String), text: reply.reply }])
   expect(canSend(done)).toBe(true)
+})
+
+test('a mask written but not read back is not a failure: what was read is kept', () => {
+  const started = play([{ type: 'target_started' }], opened())
+  const done = play(
+    [
+      {
+        type: 'target_settled',
+        reply,
+        sync: afterTarget,
+        tracks: null,
+        refreshError: 'tracks are unavailable',
+      },
+    ],
+    started,
+  )
+
+  expect(project(done)).toMatchObject({ activity: { kind: 'idle' }, timeline: masked, tracks: [] })
+  expect(project(done).chat).toEqual([
+    { kind: 'note', id: 'e0', text: reply.reply },
+    {
+      kind: 'error',
+      id: 'e1',
+      text:
+        "The mask is applied, but the player couldn't be refreshed: tracks are unavailable. " +
+        'Reopen the project to see it.',
+    },
+  ])
+  expect(canSend(done)).toBe(true)
+
+  // Nothing could be read back: the old timeline stays too.
+  const blind = play(
+    [{ type: 'target_settled', reply, sync: null, tracks: null, refreshError: 'offline' }],
+    play([{ type: 'target_started' }], opened()),
+  )
+  expect(project(blind)).toMatchObject({ timeline: empty, tracks: [] })
 })
 
 test('a refused target is said in the chat and frees the project', () => {
@@ -164,8 +208,7 @@ test('a target never starts while something else is in flight, and stray replies
   expect(transition(busy, { type: 'target_started' })).toBe(busy)
 
   const idle = opened()
-  const stray: SessionEvent = { type: 'target_settled', reply, sync: afterTarget, tracks: [drawn] }
-  expect(transition(idle, stray)).toBe(idle)
+  expect(transition(idle, targetSettled)).toBe(idle)
 })
 
 test('a target waits while a cut or keep waits for its go-ahead (F-44)', () => {
