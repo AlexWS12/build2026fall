@@ -67,7 +67,7 @@ Status: `idea` → `planned` → `in progress` → `done` (or `dropped`, with a 
 | ID | Feature | Priority | Depends on | Status | Notes |
 |---|---|---|---|---|---|
 | F-50 | **Live feasibility spike**: per-frame latency of the detector + tracker + identity check on the RTX 5070, 720p/1080p | Stretch★ | F-08 | done | **Do early.** Its result decides whether live moves up. nickolas, `nickolas/f50-live-spike`: 30 fps at 720p on the RTX 5070 with detection every 2–3 frames, merged in #39. |
-| F-51 | Standing rules in the contract and renderer (also usable offline) | Stretch★ | F-02, F-04 | in review | pablo, `pablo/f51-standing-rules`: rules render in preview and export, audited and reviewable, add/remove from chat; PR after the demo freeze unless the lead agrees. |
+| F-51 | Standing rules in the contract and renderer (also usable offline) | Stretch★ | F-02, F-04 | in review | pablo, `pablo/f51-standing-rules`, PR #67: rules render in preview and export, audited and reviewable, add/remove from chat; PR after the demo freeze unless the lead agrees. |
 | F-52 | Identity enrollment + "only I am visible" (everyone else masked, unsure = masked) | Stretch★ | F-10 | idea | Embeddings stored locally |
 | F-53 | Live pipeline: capture → per-frame analysis → render → delay buffer | Stretch★ | F-50, F-51 | idea | |
 | F-54 | Virtual camera output for OBS / streaming apps | Stretch★ | F-53 | idea | |
