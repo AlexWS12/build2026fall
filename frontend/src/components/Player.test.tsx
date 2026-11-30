@@ -109,6 +109,32 @@ test('without a remove handler, masks are just drawn', () => {
   expect(screen.queryByRole('button', { name: /Select the mask/ })).not.toBeInTheDocument()
 })
 
+test('target mode (F-14) drops the selection, and masks are not selectable under it', () => {
+  const onRemoveMasks = vi.fn()
+  render(
+    <Player
+      src="blob:video"
+      state={state}
+      tracks={tracks}
+      onDuration={() => {}}
+      onRemoveMasks={onRemoveMasks}
+      onTarget={vi.fn()}
+      editable
+    />,
+  )
+  fireEvent.click(screen.getByRole('button', { name: 'Select the mask on face 1' }), {
+    clientX: 25,
+    clientY: 25,
+  })
+
+  fireEvent.click(screen.getByRole('button', { name: 'Target' }))
+
+  expect(screen.queryByRole('group', { name: 'Selected mask' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: /Select the mask/ })).not.toBeInTheDocument()
+  fireEvent.keyDown(window, { key: 'Delete' })
+  expect(onRemoveMasks).not.toHaveBeenCalled()
+})
+
 test('Delete while typing in a text box removes nothing', () => {
   const onRemoveMasks = setup()
   fireEvent.click(screen.getByRole('button', { name: 'Select the mask on face 1' }), {

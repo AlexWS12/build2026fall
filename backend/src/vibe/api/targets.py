@@ -36,6 +36,7 @@ from vibe.api.projects import (
     _frame_index,
     _one_request_at_a_time,
     _open,
+    _refuse_while_waiting,
     _tracks,
 )
 from vibe.contract import Track, new_id
@@ -132,9 +133,11 @@ class TargetReply(Model):
 def add_target(project_id: str, body: TargetRequest, storage: StorageDep) -> TargetReply:
     """Mask the target clicked (``point``) or boxed (``box``) on the frame at ``t``, as a hand
     edit (F-14). 400 if nothing is under a click, ``t`` is past the end, or the toolbox refuses.
+    409 while the project is busy or a cut or keep waits for its go-ahead (F-44).
     """
     project = _open(storage, project_id)
     with _one_request_at_a_time(project.id):
+        _refuse_while_waiting(project, "before masking a target")
         _, tracks = _tracks(storage, project)
         index = _frame_index(storage, project)
         if body.t > index.end:

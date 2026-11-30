@@ -69,7 +69,15 @@ const reply: TargetReply = {
   reply: 'Blurred your box and followed it from 0:00 to 0:03.',
 }
 
-const afterTarget: Sync = { timeline: masked, history, review: null, reviewError: null }
+const nothingWaiting = { pending: null, pendingError: null }
+
+const afterTarget: Sync = {
+  timeline: masked,
+  history,
+  review: null,
+  reviewError: null,
+  ...nothingWaiting,
+}
 
 function play(events: SessionEvent[], from: Session): Session {
   return events.reduce((session, event) => {
@@ -79,7 +87,7 @@ function play(events: SessionEvent[], from: Session): Session {
   }, from)
 }
 
-function opened(): Session {
+function opened(waiting: Pick<Sync, 'pending' | 'pendingError'> = nothingWaiting): Session {
   return play(
     [
       { type: 'open_started', label: 'Opening…' },
@@ -105,6 +113,7 @@ function opened(): Session {
           messages: [],
           review: null,
           reviewError: null,
+          ...waiting,
         },
       },
     ],
@@ -157,4 +166,10 @@ test('a target never starts while something else is in flight, and stray replies
   const idle = opened()
   const stray: SessionEvent = { type: 'target_settled', reply, sync: afterTarget, tracks: [drawn] }
   expect(transition(idle, stray)).toBe(idle)
+})
+
+test('a target waits while a cut or keep waits for its go-ahead (F-44)', () => {
+  // A preview that couldn't be read counts as waiting too: only Discard is offered.
+  const waiting = opened({ pending: null, pendingError: 'couldn’t read the preview' })
+  expect(transition(waiting, { type: 'target_started' })).toBe(waiting)
 })

@@ -127,7 +127,8 @@ export function Player({
   // A selection only lasts while its mask is still shown (undo, another edit, or time moving on
   // can take it away), so Remove never acts on something the viewer can't see.
   const selected = picked && masks.some((m) => m.trackId === picked) ? picked : null
-  const clickable = !!onRemoveMasks && previewing
+  // In target mode clicks go to the target layer (F-14), so masks aren't selectable under it.
+  const clickable = !!onRemoveMasks && previewing && !targeting
 
   function pick(event: React.MouseEvent<HTMLElement>) {
     // The smallest mask under the click: in a crowd a face sits inside a bigger head box.
@@ -172,6 +173,8 @@ export function Player({
   function startTargeting() {
     // A box is drawn on one frame: hold the picture still while the viewer aims.
     video.current?.pause()
+    // A selected mask can't stay selected under the target layer: Delete would remove it unseen.
+    setPicked(null)
     setTargeting(true)
   }
 

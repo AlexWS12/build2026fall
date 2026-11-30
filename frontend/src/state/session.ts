@@ -359,7 +359,7 @@ function projectTransition(project: OpenProject, event: ProjectEvent): OpenProje
         event.sync,
       )
     case 'target_started':
-      if (!idle) return project
+      if (!idle || waiting(project)) return project
       return { ...project, activity: { kind: 'targeting' } }
     case 'target_settled':
       if (activity.kind !== 'targeting') return project

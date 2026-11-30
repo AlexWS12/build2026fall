@@ -314,3 +314,20 @@ def test_a_busy_project_is_409(client: TestClient, target_clip: Path) -> None:
     project_id = upload(client, target_clip)["project_id"]
     with projects._one_request_at_a_time(project_id):
         assert target(client, project_id, t=0, box=at(0)).status_code == 409
+
+
+def test_a_target_waits_while_a_preview_waits(
+    client: TestClient, storage: Storage, target_clip: Path
+) -> None:
+    # F-44: a cut or keep waiting for its go-ahead was previewed on the timeline as it is now.
+    project_id = upload(client, target_clip)["project_id"]
+    asked = client.post(f"/api/projects/{project_id}/requests", json={"text": "cut 0:01 to 0:02"})
+    assert asked.json()["status"] == "preview"
+    before = log_bytes(storage, project_id)
+
+    blocked = target(client, project_id, t=0, box=at(0))
+
+    assert blocked.status_code == 409
+    assert "preview" in blocked.json()["detail"]
+    assert log_bytes(storage, project_id) == before
+    assert storage.open_project(project_id).user_tracks() == []
