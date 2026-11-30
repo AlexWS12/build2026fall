@@ -428,12 +428,16 @@ _TEMPLATES: tuple[tuple[re.Pattern[str], Callable[[re.Match[str], _Steps], Match
 
 _POLITE_START = re.compile(r"^(?:(?:please|can you|could you|would you|pls)\s+)+")
 _POLITE_END = re.compile(r"(?:,?\s+(?:please|pls|thanks|thank you))+$")
+# "cut where he says thanks": the polite word is the word to find, not politeness.
+_SAID_LAST = re.compile(r"\b(?:says?|said|saying)\s+(?:please|pls|thanks|thank you)$")
 
 
 def normalize(text: str) -> str:
     """Lowercase, single spaces, and no polite words or end punctuation around the request."""
     text = re.sub(r"\s+", " ", text.strip().lower())
-    text = _POLITE_END.sub("", re.sub(r"[.!?]+$", "", text))
+    text = re.sub(r"[.!?]+$", "", text)
+    if not _SAID_LAST.search(text):
+        text = _POLITE_END.sub("", text)
     return re.sub(r"[,.!?]+$", "", _POLITE_START.sub("", text))
 
 
