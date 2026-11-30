@@ -19,6 +19,7 @@ Fixes bugs 1, 2 and 5 of [2026-11-30-alex-demo-dry-run.md](2026-11-30-alex-demo-
 
 - **Bug 7 (alex/demo-polish):** undo/redo notes for hand edits say "Undid: a mask" (and so on for every op kind) instead of "add_mask". The history menu's "Hand edit: add mask" labels are unchanged.
 - **Bug 9:** a failure note gets a full stop before "Nothing was changed." when the server's message has none (`ChatPanel.tsx`).
+- **Bug 8 (alex/export-issue-names):** the export's "spots to check" name the track as the timeline does ("face 3: lost, …") instead of its id; the frontend rewrites the id prefix, so the API's `issues` strings are unchanged.
 - **Bug 10:** while an F-44 preview waits, the Target bar says "Apply or discard the preview first." instead of "Working on it…" (`TargetLayer.tsx`, new `previewWaiting` prop on the Player).
 
 ## How to check it
@@ -34,5 +35,5 @@ Checked on 2026-11-30 on Windows 11, mock API, in the app's browser pane emulate
 - Re-check health every 10 s: cheap (one GET), and enough for a badge.
 
 ## Next steps
-- Bugs 3 (time bases after a cut), 4 (phrasings the template parser misreads: `backend/src/vibe/agent/templates.py`), 6 (a reload loses the export link and hand-edit notes), 8 (raw track id in the export's spots to check) and 11 ("everyone except" wording) from the dry run are still open; 4 belongs with the planner (F-05) owner.
+- Bugs 3 (time bases after a cut), 4 (phrasings the template parser misreads: `backend/src/vibe/agent/templates.py`), 6 (a reload loses the export link and hand-edit notes) and 11 ("everyone except" wording) from the dry run are still open; 4 belongs with the planner (F-05) owner.
 - The windows-fixes handoff's `branch:` field says `claude/windows-and-doctor-fixes-ca0535`; it was pushed and merged as `alex/windows-fixes` (#53).
