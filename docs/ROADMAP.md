@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Status (2026-11-30):** sprints are weekly, and **demo day is 2026-12-04**. **Sprints 1–4 closed as v0.1.0–v0.4.0**; Sprint 5 closed untagged; **Sprint 6 closes 2026-12-01**, then the Sprint 7 demo sprint (feature freeze). See [Sprints](#sprints).
+> **Status (2026-11-30):** sprints are weekly, and **demo day is 2026-12-04**. **Sprints 1–4 closed as v0.1.0–v0.4.0**; Sprints 5 and 6 closed as v0.5.0 (tagged late) and v0.6.0 on 2026-11-30; **Sprint 7, the demo sprint (feature freeze), runs 2026-12-01 → 12-03**. See [Sprints](#sprints).
 
 ## How this file works
 - **Backlog** lists every feature we know of, with an ID. IDs never change or get reused, so handoffs, branches and PRs can refer to them (`F-32`).
@@ -243,7 +243,7 @@ Weekly sprints, Tuesday → Tuesday: each Tuesday closes one sprint and starts t
 
 **Closed (v0.4.0, 2026-11-17):** shipped the plan executor, the export route and the other new routes, F-40 plain-words replies, F-41 review queue, F-43 undo/redo and history list (#32, #36, #37), and the carried-over F-11, F-12, F-20 and F-31 (+ F-21 `find_speech`). F-13 first cut merged (#33) with the colour stub; D-020 proposes the VLM. F-09b has 9 clips, 5 labelled (#35). Moved to Sprint 5: the F-13 VLM judge, the rest of F-09b, F-10b, F-33b, F-42, R-1b and F-50. The F-50 live go/no-go didn't happen (no numbers yet).
 
-### Sprint 5: real vision and audio in the app   (2026-11-17 → 2026-11-24)  · version at close: not tagged
+### Sprint 5: real vision and audio in the app   (2026-11-17 → 2026-11-24)  · version at close: v0.5.0 (tagged late)
 
 Recorded after the fact (2026-11-30) from merged PRs and handoffs; the sprint wasn't planned in this file at the time.
 
@@ -254,16 +254,16 @@ Recorded after the fact (2026-11-30) from merged PRs and handoffs; the sprint wa
 | Card | Owner | Branch | Exit check | Status |
 |---|---|---|---|---|
 | F-33b Renderer applies denoise | nickolas | nickolas/f33b-render-audio-filters | Export is denoised where the op says | done (#40) |
-| F-34 isolate_voice (phase A) | nickolas | nickolas/f34-isolate-voice | Voices kept, taps/clicks/fans turned down (stub) | done (#41, onto main in #42) |
+| F-34 isolate_voice (phase A) | nickolas | nickolas/f34-isolate-voice | Voices kept, taps/clicks/fans turned down (stub) | merged into the F-33b branch (#41); reached main in Sprint 6 (#42) |
 | F-10b Analyse runs vision detectors, D-022 default | eduardo | eduardo/f10b-vision | Analyse runs on stub/local/remote | carried → merged in Sprint 6 (#44) |
 | F-13 VLM description judge + measurement | luis | luis/f13-vlm-judge | First measured numbers | carried → merged in Sprint 6 (#46) |
 | F-50 Live feasibility spike (RTX 5070) | nickolas | nickolas/f50-live-spike | fps and latency per stage, hardware stated | carried → merged in Sprint 6 (#39) |
 | R-1b Free planner LLM options | paul | paul/r1b-research | Results write-up | carried → merged in Sprint 6 (#45) |
 | F-42 Hand fixes (remove a mask) | eduardo | eduardo/f10b-vision | Remove a mask in the player, undoable | carried → merged in Sprint 6 (#44) |
 
-**Closed (2026-11-24, recorded 2026-11-30):** shipped F-33b render denoise (#40) and F-34 isolate_voice (#41). Everything else above moved to Sprint 6. No tag was cut at this close.
+**Closed (v0.5.0, 2026-11-24; tagged late on 2026-11-30 at #40):** shipped F-33b render denoise (#40). F-34 and everything else above moved to Sprint 6.
 
-### Sprint 6: everything into the app before the freeze   (2026-11-24 → 2026-12-01)  · version at close: v0.6.0 (to confirm at `/b-release`)
+### Sprint 6: everything into the app before the freeze   (2026-11-24 → 2026-12-01)  · version at close: v0.6.0
 
 Recorded on 2026-11-30 from merged PRs and handoffs.
 
@@ -292,7 +292,7 @@ Recorded on 2026-11-30 from merged PRs and handoffs.
 
 **Risks / dependencies:** the freeze starts 2026-12-01; anything not merged by then waits until after the demo unless it fixes a demo bug. On `local`, analysis on upload locks the UI until it finishes (#55 review): analyse the demo clip ahead of time.
 
-**Closed:** (filled in at sprint close: what shipped, what moved to the next sprint)
+**Closed (v0.6.0, 2026-11-30, a day early for the freeze):** shipped F-50 (#39), F-34 (#42), F-13 VLM judge (#46), trim handles (#48), F-10b + F-42 remove a mask (#44), R-1b / D-023 (#45), F-44 (#43), F-61 (#51), F-14 (#50), F-10 analysis on upload (#55), F-65 phase 1 (#60), and the demo dry run with 9 of its 12 bugs fixed (#52–#54, #57–#59). Moved on: F-15 (draft #49), F-32, F-21, F-53, F-60 to after the demo; dry-run bugs 3, 4 and 6 and the F-14 privacy follow-up to Sprint 7.
 
 ### Sprint 7: demo   (2026-12-01 → 2026-12-03)  · version at close: v0.7.0
 
