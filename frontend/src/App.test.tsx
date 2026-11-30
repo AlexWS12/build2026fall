@@ -321,12 +321,12 @@ describe('App wired to a backend', () => {
     await sendMute()
 
     fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
-    expect(await screen.findByText('Undid: "mute the first 5 seconds"')).toBeInTheDocument()
+    expect(await screen.findByText('Undid: "mute the first 5 seconds".')).toBeInTheDocument()
     expect(screen.queryByTitle(/mute all audio/)).not.toBeInTheDocument()
     expect(screen.getByText('Undone.')).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'Redo' }))
-    expect(await screen.findByText('Redid: "mute the first 5 seconds"')).toBeInTheDocument()
+    expect(await screen.findByText('Redid: "mute the first 5 seconds".')).toBeInTheDocument()
     expect(screen.getByTitle(/mute all audio/)).toBeInTheDocument()
   })
 

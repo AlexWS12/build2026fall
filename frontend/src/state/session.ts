@@ -248,7 +248,7 @@ function projectTransition(project: OpenProject, event: ProjectEvent): OpenProje
       if (activity.kind !== 'undoing' && activity.kind !== 'redoing') return project
       const verb = activity.kind === 'undoing' ? 'Undid' : 'Redid'
       const what = changedRequest(project.history, event.sync.history)
-      const text = what ? `${verb}: ${what}` : `${verb} the last request.`
+      const text = what ? `${verb}: ${what}${/[.!?]$/.test(what) ? '' : '.'}` : `${verb} the last request.`
       return synced(
         {
           ...project,

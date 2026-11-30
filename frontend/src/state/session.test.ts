@@ -262,7 +262,7 @@ describe('requests', () => {
     expect(chat[chat.length - 1]).toEqual({
       kind: 'note',
       id: 'e0',
-      text: 'Undid: "mute the first 5 seconds"',
+      text: 'Undid: "mute the first 5 seconds".',
     })
     expect(canRedo(undone)).toBe(true)
     expect(canUndo(undone)).toBe(false)
@@ -282,7 +282,7 @@ describe('requests', () => {
       opened({ history: bare('applied') }),
     )
     const { chat } = project(undone)
-    expect(chat[chat.length - 1]).toMatchObject({ kind: 'note', text: 'Undid: a review confirmation' })
+    expect(chat[chat.length - 1]).toMatchObject({ kind: 'note', text: 'Undid: a review confirmation.' })
   })
 
   test('undo of a bare hand-drawn mask names it in words, not the op kind', () => {
@@ -299,7 +299,7 @@ describe('requests', () => {
       opened({ history: bare('applied') }),
     )
     const { chat } = project(undone)
-    expect(chat[chat.length - 1]).toMatchObject({ kind: 'note', text: 'Undid: a mask' })
+    expect(chat[chat.length - 1]).toMatchObject({ kind: 'note', text: 'Undid: a mask.' })
   })
 })
 
