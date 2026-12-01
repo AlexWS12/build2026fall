@@ -43,7 +43,7 @@ Status: `idea` → `planned` → `in progress` → `done` (or `dropped`, with a 
 |---|---|---|---|---|---|
 | F-20 | Cut / keep a time range | Must | F-04 | done | Source→output time mapping in the derived state |
 | F-21 | Cut by transcript ("cut where she talks about X") | Should | F-31 | in progress | paul, `paul/f31-transcribe`: words only (`find_speech`, "cut / mute where he says X"); topics need the LLM. Applies once the plan executor exists |
-| F-22 | Cut by on-screen content ("cut the part with the dog") | Stretch | F-10 | idea | |
+| F-22 | Cut by on-screen content ("cut the part with the dog") | Stretch | F-10 | in progress | paulallain, `paulallain/f22-cut-by-content`: `find_on_screen` + `cut_ranges`, always previewed (F-44); detector labels only. Feature freeze: the lead's call |
 
 ### Audio
 | ID | Feature | Priority | Depends on | Status | Notes |
