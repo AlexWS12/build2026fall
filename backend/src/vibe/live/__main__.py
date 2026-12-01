@@ -23,12 +23,19 @@ is dropped.
 never ends. Prints a summary; ``--metrics-json`` also writes the numbers and the hardware they came
 from as JSON.
 
+``--identity id_me`` (F-52) keeps an enrolled person visible where a rule's ``except_identities``
+names them. Their face and person tracks are checked against the template enrolled with
+``python -m vibe.modules.identity enroll``; anyone not matched, or not matched for sure, stays
+masked. It needs a face detector among ``--detectors``. ``--embedder`` picks the model (``sface``,
+or ``stub`` for the test colours) and must be the one the template was enrolled with. Without
+``--identity``, a rule's ``except_identities`` spares nobody (a warning says so).
+
 Exit codes: 0 on a finished run, 2 for bad input (an unknown detector, a rule no detector can
 find, an unreadable log, a missing ``-o`` for the file sink, an ``-o`` that is not an ``.mp4``,
 ``--loop`` without ``--max-seconds``, a ``--delay`` too short for ``--every`` and ``--hold``, an
-``--every`` that detects less often than every 0.5 s, and for ``--sink vcam`` a missing vcam extra,
-an OBS driver, a webcam source that is the OBS Virtual Camera itself, or a source of odd size),
-with the reason on stderr.
+``--every`` that detects less often than every 0.5 s, an ``--identity`` that isn't enrolled or has
+no face detector, and for ``--sink vcam`` a missing vcam extra, an OBS driver, a webcam source that
+is the OBS Virtual Camera itself, or a source of odd size), with the reason on stderr.
 """
 
 import argparse
@@ -50,6 +57,7 @@ from vibe.live.rules import check_live_rules, rule_masker
 from vibe.live.sink import FileSink, TeeSink
 from vibe.live.source import FileSource, FrameSource, WebcamSource
 from vibe.modules import doctor
+from vibe.modules.identity import EMBEDDERS, IdentityLabeler, load, make_embedder
 from vibe.modules.vision.detection import NotInstalled
 from vibe.render import UnsupportedEdit
 from vibe.video import VideoError
@@ -113,6 +121,12 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--loop", action="store_true", help="loop a file (ends with --max-seconds)")
     parser.add_argument("--max-seconds", type=float, help="stop after this much wall time")
     parser.add_argument("--metrics-json", type=Path, help="also write the metrics as JSON here")
+    parser.add_argument(
+        "--identity", metavar="ID", help="an enrolled identity to keep visible, e.g. id_me"
+    )
+    parser.add_argument(
+        "--embedder", choices=EMBEDDERS, default="sface", help="face embedder (default: sface)"
+    )
     return parser
 
 
@@ -286,13 +300,44 @@ def _format_summary(
     return "\n".join(lines)
 
 
+def _identity(args: argparse.Namespace) -> IdentityLabeler | None:
+    if args.identity is None:
+        return None
+    template = load(args.identity)  # FileNotFoundError says how to enroll
+    return IdentityLabeler(template, make_embedder(args.embedder))
+
+
+def _check_identity(args: argparse.Namespace, state: TimelineState, labels: frozenset[str]) -> None:
+    """Refuse ``--identity`` without a face detector; warn about rules whose exceptions this run
+    can't honour (they still mask everyone, which is safe, but likely not what was meant)."""
+    if args.identity is not None and "face" not in labels:
+        raise CliError(
+            "--identity needs a face detector among --detectors (e.g. "
+            '"yunet:weights=@yunet,threshold=0.6,grow=2.2"): identity is checked on faces'
+        )
+    named = sorted({i for rule in state.rules for i in rule.except_identities})
+    unknown = [i for i in named if i != args.identity]
+    if unknown:
+        print(
+            f"warning: rules keep {', '.join(unknown)} visible, but this run checks "
+            f"{args.identity or 'no identity'}, so they are masked like everyone else "
+            "(pass --identity to enable it)",
+            file=sys.stderr,
+        )
+
+
 def _run(args: argparse.Namespace) -> None:
     _check_args(args)
     state = _load_state(args.log) if args.log is not None else TimelineState()
     analyzer = LiveAnalyzer.from_specs(
-        args.detectors, tracker=args.tracker, every=args.every, keep=args.keep
+        args.detectors,
+        tracker=args.tracker,
+        every=args.every,
+        keep=args.keep,
+        identity=_identity(args),
     )
     check_live_rules(state, analyzer.labels)
+    _check_identity(args, state, analyzer.labels)
 
     source = _open_source(args)
     sink: Any = None
@@ -336,7 +381,14 @@ def _run(args: argparse.Namespace) -> None:
     stats = pipeline.stats
     hardware = doctor.probe()
     vcam_stats = camera.stats if camera is not None else None
-    print(_format_summary(args.source, metrics, stats, hardware, destination, vcam_stats))
+    summary = _format_summary(args.source, metrics, stats, hardware, destination, vcam_stats)
+    if analyzer.identity is not None:
+        checks = analyzer.identity.stats
+        summary += (
+            f"\nidentity {analyzer.identity.identity}: {checks.checks} face checks, "
+            f"{checks.matches} match, {checks.no_matches} no match, {checks.unsure} unsure"
+        )
+    print(summary)
     if args.metrics_json is not None:
         report = {
             "hardware": hardware.as_dict(),
@@ -345,6 +397,8 @@ def _run(args: argparse.Namespace) -> None:
         }
         if vcam_stats is not None:
             report["vcam"] = vcam_stats
+        if analyzer.identity is not None:
+            report["identity"] = dataclasses.asdict(analyzer.identity.stats)
         args.metrics_json.write_text(json.dumps(report, indent=2), encoding="utf-8")
 
 

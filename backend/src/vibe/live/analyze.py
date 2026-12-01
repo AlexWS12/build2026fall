@@ -17,6 +17,7 @@ from collections.abc import Sequence
 
 from vibe.contract import Track
 from vibe.live.source import LiveFrame
+from vibe.modules.identity import IdentityLabeler
 from vibe.modules.vision.detection import Detection, Detector
 from vibe.modules.vision.detectors import make_detector
 from vibe.modules.vision.tracking import TRACKERS, Tracker
@@ -36,6 +37,11 @@ class LiveAnalyzer:
     each detection, the tracker forgets keyframes older than ``keep`` seconds before the frame, so
     a long stream keeps bounded memory. Errors from a detector or the tracker propagate unchanged,
     so the caller can fail closed.
+
+    With ``identity`` (F-52), each detection frame's face and person tracks are also checked
+    against the enrolled template, and ``tracks()`` carries the identities that hold at the newest
+    detection. Without it, every track's identity is whatever the tracker gave (``None``), so a
+    rule's ``except_identities`` spares nobody.
     """
 
     def __init__(
@@ -45,6 +51,7 @@ class LiveAnalyzer:
         *,
         every: int = 3,
         keep: float = 5.0,
+        identity: IdentityLabeler | None = None,
     ) -> None:
         _check_settings(every, keep)
         if not detectors:
@@ -53,6 +60,7 @@ class LiveAnalyzer:
         self._tracker = tracker
         self._every = every
         self._keep = keep
+        self._identity = identity
         self._seen = 0
         self._last_detection_t: float | None = None
         self._latest_t: float | None = None
@@ -68,6 +76,7 @@ class LiveAnalyzer:
         tracker: str = "iou",
         every: int = 3,
         keep: float = 5.0,
+        identity: IdentityLabeler | None = None,
     ) -> "LiveAnalyzer":
         """Build the detectors from spec strings (as ``VisionAnalysis`` does) and the tracker by
         name. Raises ``ValueError`` for an unknown spec, tracker or setting, and ``NotInstalled``
@@ -79,7 +88,7 @@ class LiveAnalyzer:
         if tracker not in TRACKERS:
             raise ValueError(f"unknown tracker {tracker!r}; known: {', '.join(sorted(TRACKERS))}")
         detectors = [make_detector(spec) for spec in kept]
-        return cls(detectors, TRACKERS[tracker](), every=every, keep=keep)
+        return cls(detectors, TRACKERS[tracker](), every=every, keep=keep, identity=identity)
 
     def observe(self, frame: LiveFrame) -> bool:
         """Take the next frame. Returns True when it was a detection frame.
@@ -102,6 +111,8 @@ class LiveAnalyzer:
             found.extend(detector.detect(frame.image))
         self._tracker.update(frame.t, found, (width, height))
         self._tracker.forget(frame.t - self._keep)
+        if self._identity is not None:
+            self._identity.observe(frame.t, frame.image, self._tracker.tracks())
         self._last_detection_t = frame.t
         self._detections.append(frame.t)
         cutoff = frame.t - self._keep  # the same window the tracker just forgot before
@@ -118,8 +129,17 @@ class LiveAnalyzer:
         return self._detections[i] if i < len(self._detections) else None
 
     def tracks(self) -> list[Track]:
-        """The tracks as they stand now (keyframes only on detection frames)."""
-        return self._tracker.tracks()
+        """The tracks as they stand now (keyframes only on detection frames), with identities
+        when an identity labeler is set."""
+        tracks = self._tracker.tracks()
+        if self._identity is None:
+            return tracks
+        return self._identity.label(tracks, self._last_detection_t)
+
+    @property
+    def identity(self) -> IdentityLabeler | None:
+        """The identity labeler (F-52), if one is set."""
+        return self._identity
 
     @property
     def labels(self) -> frozenset[str]:
