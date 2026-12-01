@@ -16,6 +16,8 @@ Fail closed: a raw frame never leaves this pipeline. A frame is masked whole (al
 plain-English ``reason``) when, checked in this order at the moment it leaves:
 
 - ``"no detection yet"``: the analyser has not finished a detection at all;
+- ``"no detection soon after"``: no successful detection happened within ``HOLD_SECONDS`` after
+  the frame's time, so nothing will cover it (see the class docstring);
 - ``"detection stalled"``: the newest detection is more than ``hold`` seconds behind the frame,
   so nothing covers it;
 - ``"analysis failed"``: an analysis failure happened within ``hold`` seconds of the frame;
@@ -28,7 +30,8 @@ plain-English ``reason``) when, checked in this order at the moment it leaves:
 ``delay`` must be at least ``every / fps + hold`` seconds when the frame rate ``fps`` is given:
 a person who enters between two detection frames then still gets a detection, and so a mask, before
 they leave the buffer. The check leaves out the detectors' own run time, which is not measured yet.
-The CLI defaults to a delay of 1.0 s.
+The CLI defaults to a delay of 1.0 s. ``every / fps`` must also be at most ``HOLD_SECONDS``
+(see the class docstring).
 
 The pipeline is single-threaded and has no clock of its own: times are stream times
 (``LiveFrame.t``). A realtime driver in a later commit calls ``push`` from one thread.
@@ -46,6 +49,7 @@ from vibe.live.analyze import LiveAnalyzer
 from vibe.live.buffer import DelayBuffer
 from vibe.live.errors import LiveError
 from vibe.live.source import LiveFrame
+from vibe.render.geometry import HOLD_SECONDS
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +60,7 @@ The standing-rule renderer (F-51's FrameRenderer) plugs in here once it is on ma
 fake."""
 
 REASON_NO_DETECTION = "no detection yet"
+REASON_DETECTION_GAP = "no detection soon after"
 REASON_STALLED = "detection stalled"
 REASON_ANALYSIS_FAILED = "analysis failed"
 REASON_RELEASED_EARLY = "released early"
@@ -72,6 +77,26 @@ from before t - hold as well as the ones up to t + delay. If the analyser forgot
 unmasked. The margin covers the detection interval and float noise."""
 
 
+def _check_detection_interval(every: int, fps: float) -> None:
+    """Refuse detection that runs less often than the renderer's hold. Otherwise frames between
+    two detections could have no detection soon enough after them to cover them (see the class
+    docstring)."""
+    interval = every / fps
+    if interval > HOLD_SECONDS + _EPSILON:
+        longest = math.floor(HOLD_SECONDS * fps + _EPSILON)
+        if longest < 1:
+            raise ValueError(
+                f"detection every {every} frame(s) at {fps:g} fps is {interval:.3f} s apart, "
+                f"longer than the {HOLD_SECONDS} s hold, and even --every 1 is too slow for "
+                "live masking at this frame rate"
+            )
+        raise ValueError(
+            f"every={every} at {fps:g} fps runs detection every {interval:.3f} s, which is "
+            f"longer than the {HOLD_SECONDS} s hold: frames between two detections could go out "
+            f"unmasked; lower --every to at most {longest} at this frame rate"
+        )
+
+
 def _check_delay_for_detection_interval(delay: float, hold: float, every: int, fps: float) -> None:
     """Refuse a delay too short to cover the wait for the next detection frame plus the hold.
 
@@ -79,6 +104,7 @@ def _check_delay_for_detection_interval(delay: float, hold: float, every: int, f
     seconds for one. ``hold`` then covers that detection until the frame leaves."""
     if not fps > 0:
         raise ValueError(f"fps must be greater than 0, got {fps}")
+    _check_detection_interval(every, fps)
     minimum = every / fps + hold
     if delay < minimum - _EPSILON:
         raise ValueError(
@@ -132,8 +158,19 @@ class LivePipeline:
     ``ValueError`` is raised: otherwise keyframes the renderer still needs could be forgotten.
 
     If ``fps`` (the stream's frame rate) is given, ``delay`` must also be at least
-    ``analyzer.every / fps + hold`` seconds, or ``ValueError`` is raised. Without that lookahead a
-    person who enters between two detection frames could go out unmasked.
+    ``analyzer.every / fps + hold`` seconds, and ``analyzer.every / fps`` must be at most
+    ``HOLD_SECONDS``, or ``ValueError`` is raised. Without that lookahead a person who enters
+    between two detection frames could go out unmasked.
+
+    Why a detection soon after each frame is enough: the renderer starts a track's mask
+    ``HOLD_SECONDS`` before the track's first detection (its lead-in). A person visible at a
+    frame's time t is covered if some detection happens at d with t <= d <= t + HOLD_SECONDS,
+    because that detection's track starts its lead-in no later than t. So a frame is drawn only
+    if the analyser has already run such a detection, and otherwise it is masked whole. This holds
+    whatever the cause of a gap: a large ``every``, dropped frames, a failed detection, or the end
+    of the stream. The check uses the renderer's ``HOLD_SECONDS``, not this pipeline's ``hold``,
+    because the lead-in is the renderer's; ``hold`` only decides how long a detection or a failure
+    covers a frame for the other reasons.
     """
 
     def __init__(
@@ -198,7 +235,8 @@ class LivePipeline:
 
     def finish(self) -> list[OutputFrame]:
         """End of stream: return every frame still held. No more frames are coming, so these
-        have their full lookahead and are drawn normally."""
+        have their full lookahead. A frame is still masked whole if no detection follows it within
+        ``HOLD_SECONDS``, which is the case for frames after the last detection."""
         self._finished = True
         return [self._render(frame, early=False) for frame in self._buffer.drain()]
 
@@ -241,13 +279,24 @@ class LivePipeline:
         last = self._analyzer.last_detection_t
         if last is None:
             return REASON_NO_DETECTION
+        # Stalled first: it implies a gap too, but says more (the detector stopped altogether).
         if frame.t - last > self._hold + _EPSILON:
             return REASON_STALLED
+        if not self._detection_soon_after(frame.t):
+            return REASON_DETECTION_GAP
         if any(abs(failed - frame.t) <= self._hold + _EPSILON for failed in self._failures):
             return REASON_ANALYSIS_FAILED
         if early:
             return REASON_RELEASED_EARLY
         return None
+
+    def _detection_soon_after(self, t: float) -> bool:
+        """True when a successful detection, already seen, happened in [t, t + HOLD_SECONDS].
+
+        This uses the renderer's HOLD_SECONDS, not ``self._hold``: the lead-in that covers a
+        person before their first detection is the renderer's, and so is this window."""
+        nearest = self._analyzer.next_detection_at_or_after(t)
+        return nearest is not None and nearest <= t + HOLD_SECONDS + _EPSILON
 
     def _forget_old_failures(self, t: float) -> None:
         # Frames leave in time order, so no later frame is within hold of a failure older than

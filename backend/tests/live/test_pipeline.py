@@ -9,7 +9,7 @@ import pytest
 from vibe.contract import Track
 from vibe.live.analyze import LiveAnalyzer
 from vibe.live.errors import LiveError
-from vibe.live.pipeline import LivePipeline, OutputFrame
+from vibe.live.pipeline import REASON_DETECTION_GAP, LivePipeline, OutputFrame
 from vibe.live.source import LiveFrame
 from vibe.modules.vision.detection import Detection
 from vibe.modules.vision.detectors import make_detector
@@ -111,11 +111,13 @@ def test_a_square_that_appears_between_detections_is_masked_on_its_first_frame()
     assert np.all(first.image[40:60, 10:30] == 0)
 
 
-def test_without_lookahead_the_first_frame_of_the_square_would_be_visible():
+def test_without_lookahead_a_frame_with_no_detection_soon_after_is_masked_whole():
     frames = make_frames(20, square=lambda i: i >= 4)
     out = run(LivePipeline(blackout_masker, analyzer_with(), delay=0.01), frames)
-    # Frame 4 leaves before the detection on frame 6 has been seen, so no track covers it.
-    assert np.array_equal(out[4].image, frames[4].image)
+    # Frame 4 leaves before the detection on frame 6 has been seen, so no detection is known
+    # within HOLD_SECONDS after it yet. It must not go out raw.
+    assert out[4].masked_whole and out[4].reason == REASON_DETECTION_GAP
+    assert not out[4].image.any()
 
 
 def test_a_masker_that_raises_blacks_out_only_that_frame():
@@ -133,7 +135,8 @@ def test_a_masker_that_raises_blacks_out_only_that_frame():
     assert not out[5].image.any()
     assert out[4].masked_whole is False and out[6].masked_whole is False
     assert not np.array_equal(out[6].image, frames[6].image)
-    assert pipeline.stats.masked_whole == {"render failed": 1}
+    # Frame 19 comes after the last detection (frame 18) and is masked as a detection gap.
+    assert pipeline.stats.masked_whole == {"render failed": 1, REASON_DETECTION_GAP: 1}
 
 
 @pytest.mark.parametrize(
@@ -166,9 +169,11 @@ def test_a_detector_that_fails_for_a_stretch_masks_nearby_frames_and_then_recove
     assert len(out) == 60
     # Frames within hold of a failure (t up to 0.6 + 0.5 s = frame 33) are masked whole.
     assert all(o.reason == "analysis failed" for o in out[:34])
-    # After that the stream is covered again, and the frames are drawn normally.
-    assert all(o.masked_whole is False and o.reason is None for o in out[34:])
-    assert all(not np.array_equal(o.image, make_frame(o.index).image) for o in out[34:])
+    # After that the stream is covered again, and the frames are drawn normally, up to the last
+    # detection (frame 57). Frames 58 and 59 come after it, so nothing covers them.
+    assert all(o.masked_whole is False and o.reason is None for o in out[34:58])
+    assert all(not np.array_equal(o.image, make_frame(o.index).image) for o in out[34:58])
+    assert [o.reason for o in out[58:]] == [REASON_DETECTION_GAP] * 2
     assert pipeline.stats.analysis_errors == 4
     assert "live analysis failed on frame 9" in caplog.text
 
@@ -179,6 +184,7 @@ def test_a_detector_that_fails_for_good_ends_in_detection_stalled():
     assert len(out) == 60
     assert all(o.masked_whole for o in out)
     assert out[0].reason == "analysis failed"
+    # Nothing is detected after frame 6: the detector stopped, which is reported before the gap.
     assert out[-1].reason == "detection stalled"
 
 
@@ -190,7 +196,10 @@ def test_before_any_detection_frames_are_masked_as_no_detection_yet():
     assert out[0].reason == "no detection yet"
     assert out[1].reason == "no detection yet"
     assert out[2].reason == "analysis failed"
-    assert out[16].reason is None  # outside hold of the failure at t = 0
+    # Frame 16 leaves before the detection on frame 18 is seen, so it is a detection gap for this
+    # tiny delay. Frame 17 leaves after frame 18 is seen and is outside the failure's hold.
+    assert out[16].reason == REASON_DETECTION_GAP
+    assert out[17].reason is None
 
 
 def test_frames_released_by_max_frames_are_released_early_and_the_end_is_not():
@@ -200,6 +209,28 @@ def test_frames_released_by_max_frames_are_released_early_and_the_end_is_not():
     # finish() flushes the last two frames with their full lookahead, so they are drawn normally.
     assert [o.masked_whole for o in out[8:]] == [False, False]
     assert pipeline.stats.masked_whole == {"released early": 8}
+
+
+def test_frames_after_the_last_detection_are_masked_whole_and_the_rest_are_drawn():
+    # Detections are on frames 0, 3, ..., 27, so frames 28 and 29 leave in finish() with no
+    # detection after them.
+    out = run(LivePipeline(blackout_masker, analyzer_with(), delay=1.0), make_frames(30))
+    assert all(o.masked_whole is False and o.reason is None for o in out[:28])
+    assert [o.reason for o in out[28:]] == [REASON_DETECTION_GAP] * 2
+    assert all(not o.image.any() for o in out[28:])
+
+
+def test_every_longer_than_the_hold_at_this_frame_rate_is_refused():
+    # Detection every 30 frames at 30 fps is 1 s apart, longer than the 0.5 s hold, so frames
+    # between two detections could have no detection soon after them.
+    with pytest.raises(ValueError, match="--every") as info:
+        LivePipeline(blackout_masker, analyzer_with(every=30), delay=1.5, fps=30.0)
+    assert "at most 15" in str(info.value)
+
+
+def test_every_at_the_longest_the_hold_allows_is_accepted():
+    # Every 15 frames at 30 fps is exactly 0.5 s, the hold.
+    LivePipeline(blackout_masker, analyzer_with(every=15), delay=1.0, fps=30.0)  # no raise
 
 
 def test_push_after_finish_raises():
@@ -228,9 +259,10 @@ def test_stats_count_frames_in_out_and_whole_frame_masks():
     out = run(pipeline, make_frames(15))
     stats = pipeline.stats
     assert (stats.frames_in, stats.frames_out) == (15, 15)
-    assert stats.masked_whole == {"render failed": 2}
-    assert stats.masked_whole_total == 2
-    assert sum(o.masked_whole for o in out) == 2
+    # Frames 13 and 14 come after the last detection (frame 12), so they are masked as gaps.
+    assert stats.masked_whole == {"render failed": 2, REASON_DETECTION_GAP: 2}
+    assert stats.masked_whole_total == 4
+    assert sum(o.masked_whole for o in out) == 4
     assert stats.analysis_errors == 0
 
 

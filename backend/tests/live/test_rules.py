@@ -9,9 +9,12 @@ import pytest
 import vibe.live.rules as rules_module
 from vibe.contract import Effect, Keyframe, MaskSpan, OpLog, Rule, TimelineState, Track
 from vibe.live.analyze import LiveAnalyzer
-from vibe.live.pipeline import LivePipeline, OutputFrame
+from vibe.live.pipeline import REASON_DETECTION_GAP, LivePipeline, OutputFrame
 from vibe.live.rules import check_live_rules, rule_masker
 from vibe.live.source import LiveFrame
+from vibe.modules.vision.detection import Detection
+from vibe.modules.vision.detectors import make_detector
+from vibe.modules.vision.tracking import IouTracker
 from vibe.render import UnsupportedEdit
 
 WIDTH, HEIGHT, FPS = 160, 120, 30
@@ -57,14 +60,46 @@ def pipeline_for(state: TimelineState, delay: float = 1.0) -> LivePipeline:
     return LivePipeline(rule_masker(state), analyzer, delay=delay)
 
 
+class FlakyColourDetector:
+    """The colour stub, except that the detection calls in ``fail_calls`` raise."""
+
+    name = "flaky"
+    labels = frozenset({"person"})
+    settings: dict[str, object] = {}
+
+    def __init__(self, fail_calls: set[int]) -> None:
+        self._calls = 0
+        self._fail_calls = fail_calls
+        self._inner = make_detector("stub:color=red")
+
+    def detect(self, image: np.ndarray) -> list[Detection]:
+        call = self._calls
+        self._calls += 1
+        if call in self._fail_calls:
+            raise RuntimeError(f"the model fell over on call {call}")
+        return self._inner.detect(image)
+
+
+def assert_no_red_on_any_output(outs: list[OutputFrame]) -> None:
+    """Each frame is either masked whole (all black) or has no red left in the square."""
+    for out in outs:
+        if out.masked_whole:
+            assert not out.image.any(), f"frame {out.index} masked whole but not black"
+        else:
+            assert not red(out.image[SQUARE]).any(), f"red left on frame {out.index}"
+
+
 @pytest.mark.parametrize("effect_type", ["box", "blur"])
 def test_every_frame_with_the_square_is_covered(effect_type: str) -> None:
+    # The last detection is on frame 57. Frames 58 and 59 come after it, with no detection soon
+    # after them, so they are masked whole rather than drawn.
     frames = [make_frame(i) for i in range(60)]
     outs = run(pipeline_for(person_rule(effect_type)), frames)
     assert len(outs) == len(frames)
-    for out in outs:
+    for out in outs[:58]:
         assert not out.masked_whole, out.reason
         assert not red(out.image[SQUARE]).any(), f"red left on frame {out.index}"
+    assert [o.reason for o in outs[58:]] == [REASON_DETECTION_GAP] * 2
 
 
 def test_the_square_is_masked_on_its_first_frame() -> None:
@@ -85,9 +120,46 @@ def test_the_square_is_masked_on_its_first_frame() -> None:
 def test_a_track_with_no_identity_is_masked_despite_except_identities() -> None:
     state = person_rule("box", except_identities=["id_me"])
     outs = run(pipeline_for(state), [make_frame(i) for i in range(30)])
-    for out in outs:
+    # Frames 28 and 29 come after the last detection (frame 27): masked whole, as a gap.
+    for out in outs[:28]:
         assert not out.masked_whole
         assert not red(out.image[SQUARE]).any()
+    assert [o.reason for o in outs[28:]] == [REASON_DETECTION_GAP] * 2
+
+
+@pytest.mark.parametrize("gap_end", [30, 45])
+def test_a_person_after_a_long_detection_gap_is_never_shown_red(gap_end: int) -> None:
+    # Frames 0 to 5 are pushed, then the stream resumes at gap_end: the frames in between were
+    # dropped. The detections on frame 3 and on gap_end are more than 0.5 s apart. The square
+    # appears on frame 4, just after the detection on frame 3.
+    indices = list(range(6)) + list(range(gap_end, 60))
+    frames = [make_frame(i, square=i >= 4) for i in indices]
+    pipeline = pipeline_for(person_rule("box"))
+    outs = run(pipeline, frames)
+    assert [o.index for o in outs] == indices
+    assert_no_red_on_any_output(outs)
+    assert outs[4].reason == REASON_DETECTION_GAP
+    assert outs[5].reason == REASON_DETECTION_GAP
+    assert pipeline.stats.masked_whole.get(REASON_DETECTION_GAP, 0) >= 2
+
+
+def test_a_detector_that_fails_for_a_stretch_never_shows_red() -> None:
+    # Detection calls 3 to 6 fail (frames 9, 12, 15 and 18). The square appears on frame 10.
+    detector = FlakyColourDetector(fail_calls={3, 4, 5, 6})
+    analyzer = LiveAnalyzer([detector], IouTracker(), every=3)
+    pipeline = LivePipeline(rule_masker(person_rule("box")), analyzer, delay=1.0)
+    outs = run(pipeline, [make_frame(i, square=i >= 10) for i in range(60)])
+    assert len(outs) == 60
+    assert_no_red_on_any_output(outs)
+
+
+def test_a_square_first_seen_in_the_last_two_frames_is_masked_at_the_end_of_the_stream() -> None:
+    # 30 frames, so the last detection is on frame 27. Frames 28 and 29 leave in finish() with no
+    # detection after them, and the square first appears on frame 28.
+    frames = [make_frame(i, square=i >= 28) for i in range(30)]
+    outs = run(pipeline_for(person_rule("box")), frames)
+    assert_no_red_on_any_output(outs)
+    assert all(o.masked_whole and o.reason == REASON_DETECTION_GAP for o in outs[28:])
 
 
 def test_an_empty_state_passes_frames_through() -> None:
