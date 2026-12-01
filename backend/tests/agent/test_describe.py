@@ -52,6 +52,11 @@ def test_clock_is_minutes_and_seconds(seconds: float, text: str) -> None:
         ("denoise 0:10 to 0:20", "Added noise reduction to 0:10–0:20."),
         ("keep only the voices", "Turned down everything but the voices over the whole video."),
         ("remove taps 0:10 to 0:20", "Turned down everything but the voices over 0:10–0:20."),
+        # Two filters over the same phrase are one isolate_voice, so one sentence.
+        (
+            "reduce the noise for the first half and isolate the voices for the first half",
+            "Turned down everything but the voices over 0:00–0:45.",
+        ),
         ("blur people", "Blurred 2 people, each while on screen (the whole video)."),
         ("pixelate faces from 0:10 to 0:20", "Pixelated 1 face, each while on screen (0:10–0:20)."),
         (

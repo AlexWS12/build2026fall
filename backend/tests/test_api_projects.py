@@ -1091,6 +1091,60 @@ def test_export_with_denoise_is_a_playable_mp4_and_caches_the_noise_profile(
     assert list((storage.cache_dir / sha256 / "noise_profile").glob("*.json"))
 
 
+def test_a_sound_request_writes_one_isolate_voice_filter_and_exports(
+    client: TestClient, storage: Storage, long_clip: Path
+) -> None:
+    project_id = upload(client, long_clip)["project_id"]
+
+    reply = ask(client, project_id, "remove the finger tapping and the computer fans")
+
+    assert reply["status"] == "applied"
+    (span,) = get(client, project_id, "state")["audio_filters"]
+    assert span["filter"] == "isolate_voice"
+    assert (span["start"], span["end"]) == (0, None)
+    made = export(client, project_id)
+    path = storage.open_project(project_id).exports_dir / made["name"]
+    assert probe(path).audio is not None
+    assert made["duration"] == pytest.approx(LONG_SECONDS, abs=0.2)
+
+
+def test_noise_then_voices_over_one_phrase_writes_only_isolate_voice(
+    client: TestClient, long_clip: Path
+) -> None:
+    project_id = upload(client, long_clip)["project_id"]
+
+    reply = ask(
+        client,
+        project_id,
+        "reduce the noise for the first half and isolate the voices for the first half",
+    )
+
+    assert reply["status"] == "applied"
+    (span,) = get(client, project_id, "state")["audio_filters"]
+    assert span["filter"] == "isolate_voice"
+    assert span["start"] == 0
+    assert span["end"] == pytest.approx(LONG_SECONDS / 2, abs=0.1)
+
+
+@pytest.mark.parametrize("backend", ["local", "remote"])
+def test_isolate_voice_export_on_a_backend_without_it_is_422_naming_it(
+    client: TestClient,
+    storage: Storage,
+    long_clip: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    backend: str,
+) -> None:
+    project_id = upload(client, long_clip)["project_id"]
+    assert ask(client, project_id, "keep only the voices")["status"] == "applied"
+    monkeypatch.setenv("VIBE_BACKEND", backend)
+
+    response = client.post(f"/api/projects/{project_id}/exports")
+
+    assert response.status_code == 422
+    assert "can't apply the audio filters" in response.json()["detail"]
+    assert list(storage.open_project(project_id).exports_dir.iterdir()) == []
+
+
 def standing_rule(category: str = "face") -> AddRule:
     rule = Rule(rule_id="rule_1", category=category, effect=Effect(type="blur"))
     return AddRule(request_id="r_rule", source="agent", rule=rule)

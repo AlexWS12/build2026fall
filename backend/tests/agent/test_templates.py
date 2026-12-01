@@ -3,9 +3,11 @@
 import pytest
 
 from vibe.agent import Plan, validate_plan
-from vibe.agent.templates import parse
+from vibe.agent.templates import MixedTimeError, parse
 from vibe.agent.timeparse import TimeParseError
 from vibe.toolbox import TOOLS
+
+TEN_20 = {"start": 10.0, "end": 20.0}
 
 
 def calls(text: str) -> list[dict]:
@@ -189,6 +191,55 @@ def test_a_time_phrase_said_twice_is_resolved_once() -> None:
 
     assert [c["tool"] for c in result].count("resolve_time") == 1
     assert validate_plan(Plan.model_validate({"calls": result}), TOOLS) == []
+
+
+def test_different_time_phrases_keep_both_filters() -> None:
+    result = calls("remove the noise for the first half and remove the tapping for the second half")
+
+    assert [c["tool"] for c in result] == [
+        "resolve_time",
+        "denoise",
+        "resolve_time",
+        "isolate_voice",
+    ]
+    assert result[1]["args"]["time_range"] != result[3]["args"]["time_range"]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # Every verb and suffix the sound template takes.
+        ("take out the typing", [("isolate_voice", {})]),
+        ("filter out the knocking", [("isolate_voice", {})]),
+        ("reduce the hum", [("denoise", {})]),
+        ("remove the typing from the audio", [("isolate_voice", {})]),
+        ("remove the typing for the whole video", [("isolate_voice", {})]),
+        # Untimed, "cut the typing" can only mean the sound: a cut needs a range.
+        ("cut the typing", [("isolate_voice", {})]),
+        ("clean up the sound from 0:10 to 0:20", [("isolate_voice", {"time_range": TEN_20})]),
+        # "background sounds" may be anything, so it gets the filter that covers short sounds.
+        (
+            "remove the background sounds from 0:10 to 0:20",
+            [("isolate_voice", {"time_range": TEN_20})],
+        ),
+        # isolate_voice already turns steady noise down: whichever comes first, one filter.
+        ("isolate the voices and remove the noise", [("isolate_voice", {})]),
+        (
+            "remove the noise from 0:10 to 0:20 and remove the typing from 0:10 to 0:20",
+            [("isolate_voice", {"time_range": TEN_20})],
+        ),
+        # Exact repeats of the same filter are one step.
+        ("remove the noise and reduce the hum", [("denoise", {})]),
+        ("remove the typing and remove the clicks", [("isolate_voice", {})]),
+    ],
+)
+def test_sound_requests_plan_one_filter_each(text: str, expected: list[tuple[str, dict]]) -> None:
+    assert [(c["tool"], c["args"]) for c in calls(text)] == expected
+
+
+def test_a_sound_with_a_time_mixed_with_one_without_is_asked_about() -> None:
+    with pytest.raises(MixedTimeError):
+        parse("remove the typing and mute 0:10 to 0:20")
 
 
 def test_a_filter_over_another_range_isnt_merged() -> None:
