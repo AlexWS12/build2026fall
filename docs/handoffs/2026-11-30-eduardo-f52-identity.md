@@ -49,6 +49,16 @@ Run on macOS (arm64), stub backend, no GPU. `tests/live/test_live_identity.py` r
 - `enroll` on a 3 s ffmpeg `testsrc2` clip refuses with exit 2: "only 0 of 30 frames … no face 29, … not embedded 1". YuNet at 0.6 found one false face on the test pattern, the crop re-check couldn't align it, so it stayed unsure.
 - No real face has been embedded yet. The only clips here are Pexels stock with no consent from the people in them (`clips.json`), so I didn't enroll anyone from them.
 
+**Webcam run, enrolled person only** (Apple M2 MacBook Pro, FaceTime HD camera at 640×480, macOS, CPU; YuNet faces at threshold 0.6 and grow 2.2, every 3, delay 1.0, rule "blur faces except id_me", 20 s). Run from the user's own shell: processes started by Claude Code couldn't open the camera.
+- **Enroll:** used 32 of 32 frames.
+- **Live:** 487 frames out, 122 dropped. Identity made 163 face checks: 163 matched, 0 didn't, 0 unsure. Output fps was 24.19, with latency p50 1.10 s and p95 1.76 s.
+- **Checked by eye** (one frame per second, plus the first 40 frames one by one):
+  - The face is sharp from frame 22 to the end, including side views and turning away.
+  - Frames 8–21 are blurred over the face, while a hand was at it and the head turned. That's most likely a short face track that ended before its second match, which counts as unsure, so masked.
+  - Frames 0–7 show the face with a hand on it and aren't blurred. YuNet found no face there, and a face rule only masks detected faces (D-022's head boxes aren't on the live path).
+  - Frames 418–419 (15.4 s) are all black: "no detection soon after". The capture stalled for about 1.4 s (frame gaps between 15.6 and 17.0 s). That's F-53 failing closed, not identity.
+- **Not tested yet: a second person.** No other face ever reached the detector, so a bystander being masked hasn't been seen on a real camera, only in the stub tests.
+
 With a real face, still to run (see Gotchas):
 ```bash
 uv run python -m vibe.modules download sface --pin   # until the hash is pinned in models.json
