@@ -32,7 +32,7 @@ from vibe.contract import (
 )
 from vibe.contract.common import Effect, Model
 from vibe.contract.state import Span
-from vibe.toolbox.context import DescriberError, ToolContext
+from vibe.toolbox.context import DescriberError, ToolContext, TopicJudgeError
 from vibe.toolbox.spec import ToolError
 from vibe.toolbox.time_range import TimeRangeError, check_range, resolve_range
 
@@ -277,8 +277,11 @@ _PIECE_MIN_S = 0.25
 it is only padding beside a cut (``ONSCREEN_PAD_S``, ``TRACKED_GRID_S``), not a sighting."""
 
 
-def _uncut_pieces(start: float, end: float, cuts: Sequence[TimeRange]) -> list[tuple[float, float]]:
-    """``[start, end)`` minus ``cuts`` (merged, source time): the pieces left, in order."""
+def _uncut_pieces(
+    start: float, end: float, cuts: Sequence[TimeRange], min_piece: float = _PIECE_MIN_S
+) -> list[tuple[float, float]]:
+    """``[start, end)`` minus ``cuts`` (merged, source time): the pieces left, in order, those
+    shorter than ``min_piece`` dropped."""
     pieces: list[tuple[float, float]] = []
     at = start
     for cut in sorted(cuts, key=lambda c: c.start):
@@ -294,7 +297,7 @@ def _uncut_pieces(start: float, end: float, cuts: Sequence[TimeRange]) -> list[t
         at = max(at, cut_end)
     if at < end:
         pieces.append((at, end))
-    return [(s, e) for s, e in pieces if e - s >= _PIECE_MIN_S]
+    return [(s, e) for s, e in pieces if e - s >= min_piece]
 
 
 def find_on_screen(args: FindOnScreenArgs, ctx: ToolContext) -> FindOnScreenResult:
@@ -377,6 +380,134 @@ def find_on_screen(args: FindOnScreenArgs, ctx: ToolContext) -> FindOnScreenResu
     )
 
 
+# --- find_topic ---------------------------------------------------------------------------
+
+
+class FindTopicArgs(Model):
+    topic: str = Field(
+        min_length=1, description='What is talked about, in the user\'s words: "the weather".'
+    )
+    which: int | None = Field(
+        default=None,
+        description="Only one stretch: 1 = the first time it's talked about, 2 = the second, "
+        "-1 = the last. Null = every stretch.",
+    )
+    time_range: TimeRange | None = Field(
+        default=None,
+        description="Only look here ('in the first half'); stretches are clipped to it. "
+        "Null = the whole clip.",
+    )
+
+
+class FindTopicResult(Model):
+    time_ranges: list[TimeRange] = Field(
+        min_length=1, description="Each stretch where the topic is talked about, in order."
+    )
+
+
+def find_topic(args: FindTopicArgs, ctx: ToolContext) -> FindTopicResult:
+    """Where ``topic`` is talked about, from the video's transcript (F-31) and a topic judge.
+
+    Each transcript segment gets a verdict; a run of segments in a row that are about the topic
+    is one stretch, from the first one's start to the last one's end. Every stretch is returned
+    unless ``which`` picks one. Not an edit that hides anyone, so "unsure" isn't cut: any
+    segment the judge can't call is an error that lists the times, and the user decides.
+    """
+    if args.which == 0:
+        raise ToolError("find_topic: which counts from 1 (the first time) or -1 (the last)")
+    if ctx.transcript is None:
+        raise ToolError("find_topic: this video has no transcript yet; transcribe it first")
+    if ctx.topics is None:
+        raise ToolError("find_topic: nothing here can tell what the speech is about")
+    within = args.time_range
+    said = [
+        s
+        for s in ctx.transcript.segments
+        if s.text.strip() and s.end > s.start and _within(s.start, s.end, within)
+    ]
+    where = "" if within is None else f" from {_range(within)}"
+    if not said:
+        raise ToolError(f"find_topic: nothing is said{where}")
+    # Speech already cut isn't heard any more: it isn't judged (so nobody is asked about it), and
+    # a stretch that runs across a cut is the pieces either side of it, as in find_on_screen.
+    cuts = _earlier_cuts("find_topic", ctx)
+    segments = [s for s in said if _uncut(TimeRange(start=s.start, end=s.end), cuts)]
+    if not segments:
+        raise ToolError(f"find_topic: everything said{where} is already cut")
+    try:
+        verdicts = list(ctx.topics.judge([s.text.strip() for s in segments], args.topic))
+    except TopicJudgeError as exc:
+        raise ToolError(f"find_topic: {exc}") from None
+    if len(verdicts) != len(segments):  # a bug in the judge, not something the user can fix
+        raise TypeError(f"topic judge gave {len(verdicts)} verdicts for {len(segments)} passages")
+
+    unsure = [
+        piece
+        for s, v in zip(segments, verdicts, strict=True)
+        if v == "unsure"
+        for piece in _uncut(_clip(s.start, s.end, within, ctx.duration), cuts)
+    ]
+    stretches: list[TimeRange] = []
+    run_start: float | None = None
+    for i, (segment, verdict) in enumerate(zip(segments, verdicts, strict=True)):
+        if verdict == "yes" and run_start is None:
+            run_start = segment.start
+        if verdict == "yes" and (i + 1 == len(segments) or verdicts[i + 1] != "yes"):
+            stretch = _clip(run_start, segment.end, within, ctx.duration)
+            stretches.extend(_uncut(stretch, cuts))
+            run_start = None
+
+    topic = args.topic
+    if unsure:
+        sure = f" It is about it at {_ranges(stretches)}." if stretches else ""
+        raise ToolError(
+            f"find_topic: I can't tell whether {_ranges(unsure)} is about {topic!r}.{sure} "
+            "Say which times to edit, e.g. cut 0:12 to 0:30"
+        )
+    if not stretches:
+        raise ToolError(f"find_topic: nothing said{where} is about {topic!r}")
+    if args.which is not None:
+        index = args.which - 1 if args.which > 0 else len(stretches) + args.which
+        if not 0 <= index < len(stretches):
+            times = "once" if len(stretches) == 1 else f"{len(stretches)} times"
+            raise ToolError(
+                f"find_topic: {topic!r} is talked about {times}{where} "
+                f"({_ranges(stretches)}), so there's no number {args.which}"
+            )
+        stretches = [stretches[index]]
+    return FindTopicResult(time_ranges=stretches)
+
+
+def _within(start: float, end: float, within: TimeRange | None) -> bool:
+    """Whether ``start``–``end`` overlaps ``within`` (anywhere, if it's None)."""
+    if within is None:
+        return True
+    return end > within.start and (within.end is None or start < within.end)
+
+
+def _clip(start: float, end: float, within: TimeRange | None, duration: float | None) -> TimeRange:
+    """``start``–``end`` inside ``within`` and the video."""
+    if within is not None:
+        start = max(start, within.start)
+        end = end if within.end is None else min(end, within.end)
+    if duration is not None:
+        end = min(end, duration)
+    return TimeRange(start=max(0.0, start), end=end)
+
+
+def _uncut(r: TimeRange, cuts: Sequence[TimeRange]) -> list[TimeRange]:
+    """The pieces of ``r`` that ``cuts`` leave. Untouched, ``r`` is kept however short ("Yes."
+    is a segment too); only a sliver a cut left beside it is dropped."""
+    end = math.inf if r.end is None else r.end
+    if _uncut_pieces(r.start, end, cuts, min_piece=0.0) == [(r.start, end)]:
+        return [r]
+    return [TimeRange(start=s, end=e) for s, e in _uncut_pieces(r.start, end, cuts)]
+
+
+def _ranges(ranges: Sequence[TimeRange]) -> str:
+    return ", ".join(_range(r) for r in ranges)
+
+
 # --- Edit tools ---------------------------------------------------------------------------
 
 
@@ -430,6 +561,15 @@ class KeepRangeArgs(Model):
 
 class MuteArgs(Model):
     time_range: TimeRange | None = Field(default=None, description="Null = the whole clip.")
+    speaker: str | None = Field(default=None, description="Speaker id; null = all audio.")
+
+
+class MuteRangesArgs(Model):
+    time_ranges: list[TimeRange] = Field(
+        min_length=1,
+        description="Source-time ranges to silence, e.g. from find_topic. One edit: undo takes "
+        "them all back.",
+    )
     speaker: str | None = Field(default=None, description="Speaker id; null = all audio.")
 
 
@@ -841,6 +981,16 @@ def mute(args: MuteArgs, ctx: ToolContext) -> EditResult:
         speaker=args.speaker,
     )
     return _write("mute", [op], ctx)
+
+
+def mute_ranges(args: MuteRangesArgs, ctx: ToolContext) -> EditResult:
+    """Mute several ranges as one request: one ``Mute`` op per range, written together, so undo
+    takes them all back (``cut_ranges``' twin)."""
+    ops = [
+        Mute(request_id=ctx.request_id, source=ctx.source, time_range=r, speaker=args.speaker)
+        for r in args.time_ranges
+    ]
+    return _write("mute_ranges", ops, ctx)
 
 
 def unmute(args: UnmuteArgs, ctx: ToolContext) -> UnmuteResult:

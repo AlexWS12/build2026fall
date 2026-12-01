@@ -70,21 +70,27 @@ def _left_visible(plan: Plan, step: StepReport, steps: dict[str, StepReport]) ->
     return f", leaving the {one} {found.args['description']} visible"
 
 
-def _on_screen(plan: Plan, step: StepReport, steps: dict[str, StepReport]) -> StepReport | None:
-    """The find_on_screen step a cut_ranges step's ranges came from, if it was one."""
+_RANGE_FINDERS = ("find_on_screen", "find_topic")
+
+
+def _ranges_found(plan: Plan, step: StepReport, steps: dict[str, StepReport]) -> StepReport | None:
+    """The step a cut_ranges / mute_ranges step's ranges came from, if a finder found them."""
     call = next(c for c in plan.calls if c.step_id == step.step_id)
     found = steps.get(as_ref(call.args.get("time_ranges")) or "")
-    return found if found is not None and found.tool == "find_on_screen" else None
+    return found if found is not None and found.tool in _RANGE_FINDERS else None
 
 
-def _cut_parts(plan: Plan, step: StepReport, steps: dict[str, StepReport]) -> str:
-    """ "Cut 3 parts where a dog is on screen (0:04–0:09, 0:12–0:15, 0:20–0:22)." """
+def _parts(verb: str, plan: Plan, step: StepReport, steps: dict[str, StepReport]) -> str:
+    """ "Cut 3 parts where a dog is on screen (0:04–0:09, 0:12–0:15, 0:20–0:22)." or "Muted the
+    part about the weather (0:04–0:09)." """
     ranges = step.args["time_ranges"]
-    found = _on_screen(plan, step, steps)
-    label = str(found.args.get("label")).strip().lower() if found is not None else None
+    found = _ranges_found(plan, step, steps)
     part = "the part" if len(ranges) == 1 else f"{len(ranges)} parts"
     where = ""
-    if label is not None:
+    if found is not None and found.tool == "find_topic":
+        where = f" about {found.args['topic']}"
+    elif found is not None:
+        label = str(found.args.get("label")).strip().lower()
         one = _NOUNS.get(label, (label.replace("_", " "),))[0]
         where = f" where {'an' if one[0] in 'aeiou' else 'a'} {one} is on screen"
     listed = ", ".join(_when(r) for r in ranges)
@@ -96,7 +102,7 @@ def _cut_parts(plan: Plan, step: StepReport, steps: dict[str, StepReport]) -> st
     if short:
         brief = "sighting" if short == 1 else "sightings"
         left_out += f" Left in {short} brief {brief} under half a second."
-    return f"Cut {part}{where} ({listed}).{left_out}"
+    return f"{verb} {part}{where} ({listed}).{left_out}"
 
 
 def _sentence(plan: Plan, step: StepReport, steps: dict[str, StepReport]) -> str:
@@ -117,7 +123,10 @@ def _sentence(plan: Plan, step: StepReport, steps: dict[str, StepReport]) -> str
         case "cut_range":
             return f"Cut {when}."
         case "cut_ranges":
-            return _cut_parts(plan, step, steps)
+            return _parts("Cut", plan, step, steps)
+        case "mute_ranges":
+            who = f" speaker {args['speaker']} in" if args.get("speaker") else ""
+            return _parts(f"Muted{who}", plan, step, steps)
         case "keep_range":
             return f"Kept only {when}; the rest is cut."
         case "mute" | "unmute":

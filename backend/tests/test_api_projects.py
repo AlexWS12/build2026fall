@@ -1430,6 +1430,36 @@ def test_a_request_by_what_is_said_uses_the_cached_transcript(
     assert mute["start"] <= 0.2 and mute["end"] >= 0.6  # the word, padded
 
 
+def test_a_request_by_topic_cuts_every_stretch_the_stub_finds(
+    client: TestClient, storage: Storage, long_clip: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("VIBE_BACKEND", "stub")  # the keyword judge: no model, no network
+    project_id = upload(client, long_clip)["project_id"]
+    segments = [
+        (0.0, 2.0, "Hi."),
+        (2.0, 4.0, "Nice weather."),
+        (4.0, 6.0, "Bye."),
+        (6.0, 8.0, "Weather!"),
+    ]
+    cache_transcript(
+        storage,
+        project_id,
+        Transcript(
+            model="test",
+            language="en",
+            segments=[Segment(start=s, end=e, text=t, words=[]) for s, e, t in segments],
+        ),
+    )
+
+    reply = ask(client, project_id, "cut where she talks about the weather")
+
+    assert reply["status"] == "applied", reply
+    assert [s["tool"] for s in reply["steps"]] == ["find_topic", "cut_ranges"]
+    assert "Cut 2 parts about the weather (0:02–0:04, 0:06–0:08)." in reply["reply"]
+    cuts = get(client, project_id, "state")["cuts"]
+    assert [(c["start"], c["end"]) for c in cuts] == [(2.0, 4.0), (6.0, 8.0)]
+
+
 def test_a_request_by_what_is_said_needs_a_transcript(
     client: TestClient, storage: Storage, long_clip: Path
 ) -> None:

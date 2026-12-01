@@ -22,7 +22,16 @@ from vibe.agent.validate import validate_plan
 from vibe.contract import Op, OpLog, TimelineState, Track
 from vibe.contract.common import Model, Source
 from vibe.storage import Project, Storage
-from vibe.toolbox import TOOLS, Describer, Returns, ToolContext, ToolError, ToolSpec, call_tool
+from vibe.toolbox import (
+    TOOLS,
+    Describer,
+    Returns,
+    ToolContext,
+    ToolError,
+    ToolSpec,
+    TopicJudge,
+    call_tool,
+)
 
 if TYPE_CHECKING:
     # Type checkers only: planning and running a plan need no media or model code (a toolbox
@@ -94,11 +103,12 @@ def _ref_value(returns: Returns, result: Model) -> Any:
 
 SCREEN_TIME_TOOLS = frozenset({"resolve_time"})
 """Tools whose time ranges are in on-screen time when a chat request runs ("the first 5
-seconds" of what the user sees, cuts already taken out). ``find_speech`` isn't one: its words
-come from the transcript, in source time."""
+seconds" of what the user sees, cuts already taken out). ``find_speech`` and ``find_topic``
+aren't: they read the transcript, in source time."""
 
 RANGE_ARGS = frozenset({"time_range", "time_ranges"})
-"""Arguments that hold a time range, or a list of them (``cut_ranges``, from ``find_on_screen``)."""
+"""Arguments that hold a time range, or a list of them (``cut_ranges`` and ``mute_ranges``, from
+``find_on_screen`` or ``find_topic``)."""
 
 
 @dataclass(frozen=True)
@@ -171,6 +181,7 @@ def execute_plan(
     tracks: Sequence[Track] | None = None,
     transcript: "Transcript | None" = None,
     describer: Describer | None = None,
+    topics: TopicJudge | None = None,
     registry: Mapping[str, ToolSpec] = TOOLS,
     screen_time: bool | None = None,
     commit: bool = True,
@@ -184,6 +195,7 @@ def execute_plan(
     tools know about the video (``ToolContext``): ``tracks=None`` means it was never analysed,
     so a step that looks for targets fails and nothing gets masked by guesswork. ``describer``
     looks at the video for ``find_by_description`` (F-13); without one that step fails too.
+    ``topics`` reads the transcript for ``find_topic`` (F-21), the same way.
 
     ``screen_time`` (default: for the agent's requests, not for hand edits): the plan's time
     ranges are what the user sees, earlier cuts taken out. They're turned into source time
@@ -206,6 +218,7 @@ def execute_plan(
         tracks=tracks,
         transcript=transcript,
         describer=describer,
+        topics=topics,
     )
     screen = (
         ScreenTime(scratch.state(), duration)
@@ -292,6 +305,7 @@ def execute_request(
     can't be used counts as none, and a step that needed it says so.
     """
     from vibe.modules import ModuleError
+    from vibe.modules.topics import topic_judge
     from vibe.modules.transcribe import cached_transcript
     from vibe.modules.vision import CacheError, project_describer, project_tracks
     from vibe.video import probe
@@ -322,11 +336,12 @@ def execute_request(
         # Built lazily: on a backend with no description judge yet, only a request that
         # describes someone ("the person in red") fails, and says why.
         describer=project_describer(storage, project),
+        # The topic judge for VIBE_BACKEND; building it contacts no server.
+        topics=topic_judge(),
     )
-    if (
-        not done.ok
-        and unusable
-        and TOOLS[done.steps[-1].tool].returns in ("track_ids", "time_ranges")
-    ):
-        return done.model_copy(update={"error": UNREADABLE_ANALYSIS})
+    if not done.ok and unusable:
+        failed = done.steps[-1].tool
+        # Only steps that read the tracks: find_topic also returns time ranges, from the transcript.
+        if TOOLS[failed].returns == "track_ids" or failed == "find_on_screen":
+            return done.model_copy(update={"error": UNREADABLE_ANALYSIS})
     return done

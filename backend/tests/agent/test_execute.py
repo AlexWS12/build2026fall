@@ -583,3 +583,21 @@ def test_an_ambiguous_analysis_fails_a_find_on_screen_with_its_own_reason(
 
     assert (done.ok, done.error) == (False, UNREADABLE_ANALYSIS)
     assert len(project.log()) == 0
+
+
+def test_an_ambiguous_analysis_doesnt_take_over_a_topic_requests_reason(
+    storage: Storage, clip: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # find_topic returns time ranges too, but reads the transcript, not the tracks (F-21).
+    monkeypatch.setenv("VIBE_BACKEND", "stub")
+    project = storage.create_project(clip)
+    sha = project.info.video.sha256
+    save_tracks(storage, sha, "k-aaaa1111", [face()])
+    save_tracks(storage, sha, "k-bbbb2222", [face()])  # no default
+
+    done = execute_request(
+        storage, project, planned("cut where she talks about the weather"), "r_1"
+    )
+
+    assert not done.ok and "no transcript yet" in (done.error or "")
+    assert len(project.log()) == 0

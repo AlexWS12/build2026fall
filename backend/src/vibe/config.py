@@ -122,3 +122,16 @@ def vlm_model() -> str | None:
 
     No default: which VLM to use is D-020, still Proposed, and not a choice to make silently."""
     return os.environ.get("VIBE_VLM_MODEL") or None
+
+
+def topic_url() -> str:
+    """The server the F-21 topic judge asks (``VIBE_TOPIC_URL``): anything that speaks the
+    OpenAI chat API, such as Ollama (the default, this machine's port 11434). It gets transcript
+    text only, never media (D-017)."""
+    return os.environ.get("VIBE_TOPIC_URL") or "http://localhost:11434"
+
+
+def topic_model() -> str:
+    """The model the topic judge asks for (``VIBE_TOPIC_MODEL``). Defaults to ``gemma4:e4b``,
+    D-023's planner LLM (Gemma 4 E4B, 4-bit; ``ollama pull gemma4:e4b``)."""
+    return os.environ.get("VIBE_TOPIC_MODEL") or "gemma4:e4b"
