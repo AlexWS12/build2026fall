@@ -19,6 +19,11 @@ driver leaves no output behind.
 For a file, the run goes as fast as it can unless ``--realtime`` (or ``--sink vcam``) plays it at
 its own frame rate. An offline run waits for the pipeline rather than dropping frames, so nothing
 is dropped.
+``--chat`` (F-55) reads standing rules from stdin while the stream runs, one per line: "always blur
+every person" adds a rule from the next frame shown, "stop blurring people" removes one after a
+``yes`` on the next line. Only rule requests are taken, planned by the templates (no LLM). A
+change also covers the frames already waiting in the delay buffer. The chat's edits last for the
+run only: ``--log`` is read, never written.
 ``--max-seconds`` stops a run after that much wall time; ``--loop`` needs it, since a looping file
 never ends. Prints a summary; ``--metrics-json`` also writes the numbers and the hardware they came
 from as JSON.
@@ -40,8 +45,9 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from vibe.contract import OpLog, TimelineState
+from vibe.contract import OpLog
 from vibe.live.analyze import LiveAnalyzer
+from vibe.live.chat import LiveRules, chat_loop
 from vibe.live.errors import LiveError
 from vibe.live.metrics import LiveMetrics
 from vibe.live.pipeline import LivePipeline, PipelineStats
@@ -57,6 +63,8 @@ from vibe.video import VideoError
 WEBCAM_PREFIX = "webcam:"
 DEFAULT_QUEUE_SIZE = 8
 """Captured frames that may wait for the main thread (see ``run_realtime``)."""
+CHAT_DRAIN_SECONDS = 0.2
+"""How long the end of a run waits for the chat thread to answer a line already read."""
 
 
 class CliError(Exception):
@@ -113,12 +121,19 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--loop", action="store_true", help="loop a file (ends with --max-seconds)")
     parser.add_argument("--max-seconds", type=float, help="stop after this much wall time")
     parser.add_argument("--metrics-json", type=Path, help="also write the metrics as JSON here")
+    parser.add_argument(
+        "--chat",
+        action="store_true",
+        help="read standing rules from stdin while the stream runs (F-55)",
+    )
     return parser
 
 
-def _load_state(path: Path) -> TimelineState:
+def _load_log(path: Path) -> OpLog:
+    """The timeline's op log, kept (not just folded) so ``--chat`` can add to it in memory."""
     try:
-        return OpLog.from_jsonl(path.read_text(encoding="utf-8")).state()
+        # Each op is checked as it is appended, so a log that doesn't fold fails here.
+        return OpLog.from_jsonl(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:  # ValueError covers ContractError and ValidationError
         raise CliError(f"can't read timeline {path}: {exc}") from None
 
@@ -286,9 +301,29 @@ def _format_summary(
     return "\n".join(lines)
 
 
+def _start_chat(
+    log: OpLog, analyzer: LiveAnalyzer, pipeline: LivePipeline, args: argparse.Namespace
+) -> threading.Thread:
+    """Read rules from stdin on a daemon thread, swapping the pipeline's masker (F-55)."""
+    rules = LiveRules(log, analyzer.labels, pipeline.set_masker, delay=args.delay)
+    print(
+        "chat: type a standing rule and press Enter, e.g. 'always blur every person'",
+        flush=True,
+    )
+    thread = threading.Thread(
+        target=chat_loop,
+        args=(rules, sys.stdin, lambda text: print(text, flush=True)),
+        name="live-chat",
+        daemon=True,
+    )
+    thread.start()
+    return thread
+
+
 def _run(args: argparse.Namespace) -> None:
     _check_args(args)
-    state = _load_state(args.log) if args.log is not None else TimelineState()
+    log = _load_log(args.log) if args.log is not None else OpLog()
+    state = log.state()
     analyzer = LiveAnalyzer.from_specs(
         args.detectors, tracker=args.tracker, every=args.every, keep=args.keep
     )
@@ -305,6 +340,7 @@ def _run(args: argparse.Namespace) -> None:
         sink = _open_sink(args, source)
         camera = _virtual_camera(sink) if args.sink == "vcam" else None
         destination = _destination(args, camera)
+        chat = _start_chat(log, analyzer, pipeline, args) if args.chat else None
     except BaseException:
         if sink is not None:
             with contextlib.suppress(Exception):
@@ -332,6 +368,8 @@ def _run(args: argparse.Namespace) -> None:
     finally:
         if timer is not None:
             timer.cancel()
+        if chat is not None:
+            chat.join(CHAT_DRAIN_SECONDS)  # a daemon blocked on stdin is left to exit with us
 
     stats = pipeline.stats
     hardware = doctor.probe()
