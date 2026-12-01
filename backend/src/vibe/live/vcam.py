@@ -30,8 +30,9 @@ from vibe.live.sink import check_frame
 logger = logging.getLogger(__name__)
 
 THREAD_NAME = "live-vcam"
-SEND_SAMPLES = 256
-"""How many recent send durations the stats keep for the p50."""
+SEND_SAMPLES = 216_000
+"""How many recent send durations the stats keep for the p50: 2 h at 30 fps (30 x 3600 x 2).
+Each is one float, so the window is about 7 MB at most; older sends drop out of it."""
 
 CLOSE_JOIN_MARGIN_S = 2.0
 """How long close waits for the sender beyond its black hold, before closing the camera anyway."""
@@ -92,8 +93,11 @@ class VirtualCamSink:
         if fps <= 0:
             raise LiveError(f"the virtual camera frame rate must be positive, got {fps}")
         width, height = size
-        if width <= 0 or height <= 0:
-            raise LiveError(f"the virtual camera size must be positive, got {width}x{height}")
+        if width <= 0 or height <= 0 or width % 2 or height % 2:
+            raise LiveError(
+                "the virtual camera size must be positive and even in both directions, got "
+                f"{width}x{height}"
+            )
         if stale_s < 0 or close_black_s < 0:
             raise LiveError("the virtual camera timeouts must not be negative")
         self._size = (width, height)
@@ -141,7 +145,8 @@ class VirtualCamSink:
     def stats(self) -> dict:
         """Counts of sent frames: ``sent``, ``repeats`` (a frame sent again), ``stale_black``
         (black sent because no write came for ``stale_s``), and ``send_p50_ms`` (None before the
-        first send)."""
+        first send). The p50 covers the last ``SEND_SAMPLES`` sends: the last 2 h at 30 fps, or
+        less time at a higher rate."""
         with self._lock:
             samples = list(self._send_s)
             return {

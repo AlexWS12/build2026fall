@@ -3,11 +3,11 @@ square, the colour stub detector and a person rule. No model, GPU or network. Th
 are unpaced, so nothing here asserts a duration; the one run with a time limit only needs to end."""
 
 import json
-import time
 from pathlib import Path
 
 import numpy as np
 import pytest
+from conftest import FakeCamera
 
 from vibe.contract import AddRule, Effect, OpLog, Rule
 from vibe.live import vcam
@@ -227,34 +227,13 @@ def test_every_longer_than_the_hold_at_30_fps_is_exit_2_and_writes_nothing(
     assert not out.exists()
 
 
-class FakeCamera:
-    """Stands in for a virtual camera: keeps a copy of every frame sent and opens no device."""
-
-    def __init__(self) -> None:
-        self.sent: list[np.ndarray] = []
-        self.closed = False
-
-    @property
-    def device(self) -> str:
-        return "OBS Virtual Camera"
-
-    def send(self, frame: np.ndarray) -> None:
-        self.sent.append(np.array(frame, copy=True))
-
-    def sleep_until_next_frame(self) -> None:
-        time.sleep(0.002)
-
-    def close(self) -> None:
-        self.closed = True
-
-
 @pytest.fixture
 def cameras(monkeypatch: pytest.MonkeyPatch) -> list[FakeCamera]:
     """Every virtual camera the CLI opens is a FakeCamera; the list collects them."""
     opened: list[FakeCamera] = []
 
     def open_fake(width: int, height: int, fps: float) -> FakeCamera:
-        camera = FakeCamera()
+        camera = FakeCamera(width, height, fps)
         opened.append(camera)
         return camera
 
@@ -369,6 +348,29 @@ def test_vcam_output_must_be_an_mp4(
     assert ".mp4" in capsys.readouterr().err
     assert cameras == []
     assert not out.exists()
+
+
+def test_vcam_refuses_to_read_the_virtual_camera_itself(
+    cameras: list[FakeCamera],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture,
+) -> None:
+    def source_opened(*args: object, **kwargs: object) -> None:
+        raise AssertionError("the webcam source was opened")
+
+    monkeypatch.setattr("vibe.live.__main__.WebcamSource", source_opened)
+    code = main(
+        [
+            "webcam: obs virtual camera ",
+            "--detectors",
+            "stub:color=red",
+            "--sink",
+            "vcam",
+        ]
+    )
+    assert code == 2
+    assert "writes to" in capsys.readouterr().err
+    assert cameras == []
 
 
 def test_metrics_json_has_vcam_stats_when_vcam_is_used(

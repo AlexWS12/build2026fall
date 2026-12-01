@@ -26,8 +26,9 @@ from as JSON.
 Exit codes: 0 on a finished run, 2 for bad input (an unknown detector, a rule no detector can
 find, an unreadable log, a missing ``-o`` for the file sink, an ``-o`` that is not an ``.mp4``,
 ``--loop`` without ``--max-seconds``, a ``--delay`` too short for ``--every`` and ``--hold``, an
-``--every`` that detects less often than every 0.5 s, and for ``--sink vcam`` a missing vcam extra
-or OBS driver), with the reason on stderr.
+``--every`` that detects less often than every 0.5 s, and for ``--sink vcam`` a missing vcam extra,
+an OBS driver, a webcam source that is the OBS Virtual Camera itself, or a source of odd size),
+with the reason on stderr.
 """
 
 import argparse
@@ -122,6 +123,20 @@ def _load_state(path: Path) -> TimelineState:
         raise CliError(f"can't read timeline {path}: {exc}") from None
 
 
+OWN_CAMERA_NAME = "OBS Virtual Camera"
+"""The device ``--sink vcam`` writes to on Windows (pyvirtualcam's OBS backend name)."""
+
+
+def _check_not_own_camera(device: str) -> None:
+    """``--sink vcam`` writes to the OBS Virtual Camera, so reading it back would feed the
+    output into its own input."""
+    if device.strip().casefold() == OWN_CAMERA_NAME.casefold():
+        raise CliError(
+            "--sink vcam can't read the OBS Virtual Camera it writes to: it would read its own "
+            "output. Use another webcam as the source"
+        )
+
+
 def _check_args(args: argparse.Namespace) -> None:
     if args.loop and args.max_seconds is None:
         raise CliError(
@@ -132,6 +147,8 @@ def _check_args(args: argparse.Namespace) -> None:
             "pass at least one detector with --detectors, e.g. --detectors stub:color=red "
             "(the test detector, which finds only red blocks)"
         )
+    if args.sink == "vcam" and args.source.startswith(WEBCAM_PREFIX):
+        _check_not_own_camera(args.source[len(WEBCAM_PREFIX) :])
     if args.sink == "null":
         if args.output is not None:
             raise CliError("--sink null writes nothing, so -o/--output does nothing; drop one")

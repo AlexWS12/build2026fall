@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from conftest import FakeCamera
 
 from vibe.live import vcam
 from vibe.live.errors import LiveError
@@ -17,35 +18,6 @@ WIDTH, HEIGHT = 16, 12
 FPS = 30.0
 WAIT_S = 2.0
 CLOSE_BLACK_S = 0.05
-
-
-class FakeCamera:
-    """Records a copy of every frame sent, with the time it was sent."""
-
-    def __init__(
-        self, width: int, height: int, fps: float, *, fail_after: int | None = None
-    ) -> None:
-        self.width, self.height, self.fps = width, height, fps
-        self.fail_after = fail_after
-        self.sent: list[tuple[float, np.ndarray]] = []
-        self.closed = False
-        self.close_calls = 0
-
-    @property
-    def device(self) -> str:
-        return "OBS Virtual Camera"
-
-    def send(self, frame: np.ndarray) -> None:
-        if self.fail_after is not None and len(self.sent) >= self.fail_after:
-            raise RuntimeError("boom")
-        self.sent.append((time.monotonic(), frame.copy()))
-
-    def sleep_until_next_frame(self) -> None:
-        time.sleep(0.002)
-
-    def close(self) -> None:
-        self.close_calls += 1
-        self.closed = True
 
 
 def frame(value: int) -> np.ndarray:
@@ -65,7 +37,7 @@ def wait_for(predicate: Callable[[], bool], timeout: float = WAIT_S) -> None:
 
 
 def sent_frames(camera: FakeCamera) -> list[np.ndarray]:
-    return [image for _, image in list(camera.sent)]
+    return list(camera.sent)
 
 
 @pytest.fixture
@@ -217,3 +189,12 @@ def test_bad_fps_or_size_is_refused(kwargs) -> None:
     arguments = {"fps": FPS, "size": (WIDTH, HEIGHT), "camera_factory": FakeCamera, **kwargs}
     with pytest.raises(LiveError):
         VirtualCamSink(**arguments)
+
+
+@pytest.mark.parametrize("size", [(15, HEIGHT), (WIDTH, 11)])
+def test_odd_size_is_refused_before_the_camera_opens(size) -> None:
+    def factory(width: int, height: int, fps: float) -> FakeCamera:
+        raise AssertionError("the camera was opened for an odd size")
+
+    with pytest.raises(LiveError, match="even"):
+        VirtualCamSink(fps=FPS, size=size, camera_factory=factory)
