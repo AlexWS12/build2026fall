@@ -31,7 +31,7 @@ from vibe.render.export import (
     CRF,
     PIX_FMT,
     VIDEO_CODEC,
-    _to_bt709,
+    to_bt709,
 )
 
 TIME_BASE = Fraction(1, 1000)
@@ -149,7 +149,7 @@ class FileSink:
         if self._closed:
             raise LiveError(f"write after close: {self.path.name} is already finished")
         _check_frame(image, self.size)
-        frame = _to_bt709(image)
+        frame = to_bt709(image)
         frame.time_base = TIME_BASE
         frame.pts = self._last_pts = max(round(t * 1000), self._last_pts + 1)
         try:
