@@ -10,7 +10,7 @@ status: ready for review
 
 # F-52, live first: enroll a face, then `vibe.live --identity id_me` keeps only that person visible
 
-This is a feature, opened during the Sprint 7 freeze at Eduardo's call. It shouldn't merge before the demo unless the sprint lead agrees. It changes no contract, toolbox, API or dependency files. `except_identities` and `Track.identity` were already in the contract (F-51), and the renderer already spared a track whose identity a rule names. Nothing ever set `Track.identity` until now. Shared-ish files touched: `live/analyze.py` and `live/__main__.py` (Paul's F-53), and `docs/ARCHITECTURE.md`. New code is in `backend/src/vibe/modules/identity/`.
+It changes no contract, toolbox, API or dependency files. `except_identities` and `Track.identity` were already in the contract (F-51), and the renderer already spared a track whose identity a rule names. Nothing ever set `Track.identity` until now. Shared-ish files touched: `live/analyze.py` and `live/__main__.py` (Paul's F-53), and `docs/ARCHITECTURE.md`. New code is in `backend/src/vibe/modules/identity/`.
 
 ## What changed
 - **Enrollment** (`modules/identity/template.py`, CLI `python -m vibe.modules.identity enroll SOURCE --id id_me`, plus `list` and `remove`):
