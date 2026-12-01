@@ -4,10 +4,12 @@ A sink takes RGB ``uint8`` frames shaped (height, width, 3), each with the strea
 seconds, and keeps the timing as it was: a stream that drops frames keeps real gaps between them,
 so the output is variable-frame-rate. ``FileSink`` writes an H.264 MP4 and reuses the export
 path's encoder settings and colour tagging, so a live recording looks like an export. ``NullSink``
-keeps copies of the frames in memory for tests.
+keeps copies of the frames in memory for tests. ``TeeSink`` fans one stream out to several sinks,
+e.g. the virtual camera and a recording at once.
 
-The virtual camera (F-54) will be another sink behind the ``FrameSink`` protocol, so the pipeline
-never needs to know where its frames end up.
+The virtual camera (F-54) is ``vibe.live.vcam.VirtualCamSink``, a separate module so this one never
+imports its library. Every sink sits behind the ``FrameSink`` protocol, so the pipeline never needs
+to know where its frames end up.
 """
 
 from fractions import Fraction
@@ -39,7 +41,8 @@ TIME_BASE = Fraction(1, 1000)
 
 
 class FrameSink(Protocol):
-    """Anything that takes rendered live frames: a file, memory, or later a virtual camera.
+    """Anything that takes rendered live frames: a file, memory, the virtual camera
+    (``vibe.live.vcam.VirtualCamSink``, F-54), or a ``TeeSink`` of several of these.
 
     ``write`` takes RGB ``uint8`` frames shaped (height, width, 3) and the stream time ``t`` in
     seconds. ``close`` finishes the output and is safe to call twice. Sinks are context managers.
@@ -167,6 +170,54 @@ class FileSink:
             raise LiveError(f"finishing {self.path.name} failed: {e}") from e
         finally:
             self._container.close()
+
+
+class TeeSink:
+    """Writes each frame to every sink, e.g. the virtual camera and an MP4 recording at once (F-54).
+
+    Sinks are written in the order given. If one raises on ``write``, the error propagates and the
+    run stops. ``close`` closes every sink even if one raises, then re-raises the first error.
+    Closing twice does nothing.
+    """
+
+    def __init__(self, *sinks: FrameSink) -> None:
+        if not sinks:
+            raise LiveError("TeeSink needs at least one sink")
+        self._sinks: tuple[FrameSink, ...] = sinks
+        self._closed = False
+
+    @property
+    def sinks(self) -> tuple[FrameSink, ...]:
+        return self._sinks
+
+    def write(self, image: np.ndarray, t: float) -> None:
+        for sink in self._sinks:
+            sink.write(image, t)
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        first_error: Exception | None = None
+        for sink in self._sinks:
+            try:
+                sink.close()
+            except Exception as e:
+                if first_error is None:
+                    first_error = e
+        if first_error is not None:
+            raise first_error
+
+    def __enter__(self) -> "TeeSink":
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        self.close()
 
 
 def _check_frame(image: np.ndarray, size: tuple[int, int]) -> None:
