@@ -246,7 +246,7 @@ class FindOnScreenArgs(Model):
     description: str | None = Field(
         default=None,
         min_length=1,
-        description='Optional: only the tracks with the label that match this, as the user said '
+        description="Optional: only the tracks with the label that match this, as the user said "
         'it ("in red", "wearing a hat"). Only sure matches count; unsure tracks are left in '
         "the video and counted, so no cut rests on a guess.",
     )

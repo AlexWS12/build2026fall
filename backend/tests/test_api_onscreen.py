@@ -35,11 +35,11 @@ SLACK = 1.0
 0.25 s grid, and the app detects on every 3rd frame (0.3 s here): under 1 s in all."""
 
 
-@pytest.fixture(scope="module")
-def dog_clip(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """Ten seconds, 64x48 at 10 fps, with a tone. A green square (the "dog") drifts right
-    during 2-4 s and again during 6-7 s, over a dark grey background."""
-    path = tmp_path_factory.mktemp("clips") / "dog.mp4"
+def make_clip(
+    path: Path, squares: list[tuple[tuple[int, int, int], list[tuple[float, float]]]]
+) -> Path:
+    """Ten seconds, 64x48 at 10 fps, with a tone, over a dark grey background. Each square is a
+    colour and when it's on screen; it drifts right while there."""
     per_frame = SAMPLE_RATE // FPS
     t = np.arange(SECONDS * SAMPLE_RATE) / SAMPLE_RATE
     tone = (0.25 * np.sin(2 * np.pi * 440 * t)).astype(np.float32)
@@ -50,9 +50,10 @@ def dog_clip(tmp_path_factory: pytest.TempPathFactory) -> Path:
         sound = out.add_stream("aac", rate=SAMPLE_RATE, layout="mono")
         for i in range(SECONDS * FPS):
             image = np.full((HEIGHT, WIDTH, 3), 30, dtype=np.uint8)
-            if any(start * FPS <= i < end * FPS for start, end in DOG_SEEN):
-                x = 4 + i % 30
-                image[16:32, x : x + 16] = GREEN
+            for rgb, seen in squares:
+                if any(start * FPS <= i < end * FPS for start, end in seen):
+                    x = 4 + i % 30
+                    image[16:32, x : x + 16] = rgb
             out.mux(video.encode(av.VideoFrame.from_ndarray(image, format="rgb24")))
             samples = tone[None, i * per_frame : (i + 1) * per_frame]
             frame = av.AudioFrame.from_ndarray(samples, format="fltp", layout="mono")
@@ -62,6 +63,12 @@ def dog_clip(tmp_path_factory: pytest.TempPathFactory) -> Path:
         out.mux(video.encode())
         out.mux(sound.encode())
     return path
+
+
+@pytest.fixture(scope="module")
+def dog_clip(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A green square (the "dog") during 2-4 s and again during 6-7 s."""
+    return make_clip(tmp_path_factory.mktemp("clips") / "dog.mp4", [(GREEN, DOG_SEEN)])
 
 
 def analyse(client: TestClient, monkeypatch: pytest.MonkeyPatch, clip: Path, detector: str) -> str:
@@ -91,13 +98,13 @@ def cuts(client: TestClient, project_id: str) -> list[tuple[float, float]]:
     return [(c["start"], c["end"]) for c in get(client, project_id, "state")["cuts"]]
 
 
-def green_frames(path: Path) -> tuple[int, int]:
-    """How many frames the file has, and how many show the green square."""
+def frames_showing(path: Path, rgb: tuple[int, int, int] = GREEN) -> tuple[int, int]:
+    """How many frames the file has, and how many show a square of colour ``rgb``."""
     total = seen = 0
     with av.open(str(path)) as container:
         for frame in container.decode(video=0):
             image = frame.to_ndarray(format="rgb24").astype(np.int16)
-            close = np.all(np.abs(image - np.array(GREEN)) <= 60, axis=2)
+            close = np.all(np.abs(image - np.array(rgb)) <= 60, axis=2)
             total += 1
             seen += int(close.sum() >= 4)  # the stub detector's own min_pixels
     return total, seen
@@ -136,7 +143,7 @@ def test_the_export_has_no_frame_with_the_dog_and_the_right_length(
     made = export(client, dog_project)
 
     path = storage.open_project(dog_project).exports_dir / made["name"]
-    total, seen = green_frames(path)
+    total, seen = frames_showing(path)
     assert seen == 0
     assert total > 0
     assert made["duration"] == pytest.approx(SECONDS - removed, abs=0.2)
@@ -144,7 +151,7 @@ def test_the_export_has_no_frame_with_the_dog_and_the_right_length(
 
 def test_the_source_clip_does_show_the_dog(dog_clip: Path) -> None:
     """Guards the test above: the green square survives encoding, so 0 seen means cut."""
-    total, seen = green_frames(dog_clip)
+    total, seen = frames_showing(dog_clip)
 
     assert total == SECONDS * FPS
     assert seen == sum(round((end - start) * FPS) for start, end in DOG_SEEN)
@@ -174,7 +181,7 @@ def test_rejecting_the_preview_leaves_the_dog_in_the_export(
 
     assert cuts(client, dog_project) == []
     path = storage.open_project(dog_project).exports_dir / made["name"]
-    assert green_frames(path)[1] > 0
+    assert frames_showing(path)[1] > 0
     assert made["duration"] == pytest.approx(SECONDS, abs=0.2)
 
 
@@ -190,3 +197,58 @@ def test_an_analysis_that_never_looked_for_dogs_cuts_nothing_and_says_so(
     assert "no dog was seen" in reply["reply"]
     assert cuts(client, project_id) == []
     assert get(client, project_id, "preview") is None
+
+
+# --- A described person (F-22 with F-13): "cut every part with the person in red" ----------
+
+RED, BLUE = (255, 0, 0), (0, 0, 255)
+RED_SEEN, BLUE_SEEN = [(1.0, 3.0)], [(5.0, 7.0)]
+
+
+@pytest.fixture(scope="module")
+def two_people_clip(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A red "person" during 1-3 s, then a blue one during 5-7 s."""
+    path = tmp_path_factory.mktemp("clips") / "two people.mp4"
+    return make_clip(path, [(RED, RED_SEEN), (BLUE, BLUE_SEEN)])
+
+
+@pytest.fixture
+def people_project(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, two_people_clip: Path
+) -> str:
+    detectors = "stub:color=red,label=person;stub:color=blue,label=person"
+    project_id = analyse(client, monkeypatch, two_people_clip, detectors)
+    # Back to stub: the analysis is replayed from the cache, and "in red" is checked by the
+    # stub colour judge (the local backend would load a VLM).
+    monkeypatch.setenv("VIBE_BACKEND", "stub")
+    return project_id
+
+
+def test_only_the_parts_with_the_person_in_red_are_cut_and_the_export_shows_the_other(
+    client: TestClient, storage: Storage, people_project: str
+) -> None:
+    proposed = request(client, people_project, "cut every part with the person in red")
+
+    assert proposed["status"] == "preview", proposed
+    assert proposed["reply"].startswith("Cut the part where the person in red is on screen (")
+    assert accept(client, people_project)["status"] == "applied"
+    ((start, end),) = cuts(client, people_project)
+    (seen_from, seen_to) = RED_SEEN[0]
+    assert start <= seen_from and end >= seen_to
+    assert start >= seen_from - SLACK and end <= seen_to + SLACK
+
+    made = export(client, people_project)
+
+    path = storage.open_project(people_project).exports_dir / made["name"]
+    assert frames_showing(path, RED)[1] == 0
+    assert frames_showing(path, BLUE)[1] == round((BLUE_SEEN[0][1] - BLUE_SEEN[0][0]) * FPS)
+
+
+def test_a_described_person_nobody_matches_cuts_nothing(
+    client: TestClient, people_project: str
+) -> None:
+    reply = request(client, people_project, "cut every part with the person in green")
+
+    assert reply["status"] == "not_applied", reply
+    assert cuts(client, people_project) == []
+    assert get(client, people_project, "preview") is None

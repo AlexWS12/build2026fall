@@ -197,7 +197,9 @@ _ON_SCREEN = (
 """Cuts by what's on screen (F-22), matched against the text after the verb. A noun in
 ``_ON_SCREEN_NOUNS`` only, so "cut the part where she talks about X" (no such noun) and "remove
 the dog" (no part/wherever phrase) never reach ``find_on_screen``."""
-_ON_SCREEN_PERSON = r"(?:an?\s+|the\s+)?(?:person|people)\s+((?:in|wearing|with|dressed\s+in)\s+.+?)"
+_ON_SCREEN_PERSON = (
+    r"(?:an?\s+|the\s+)?(?:person|people)\s+((?:in|wearing|with|dressed\s+in)\s+.+?)"
+)
 _ON_SCREEN_DESCRIBED = (
     # "cut every part with the person in red"
     re.compile(
