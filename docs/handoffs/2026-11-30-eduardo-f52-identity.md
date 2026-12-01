@@ -4,7 +4,7 @@ date: 2026-11-30
 branch: eduardo/f52-identity
 features: [F-52]
 base: v0.6.0 @ 3527f8a
-head: (see the branch)
+head: 26980fd
 status: in progress
 ---
 
@@ -35,11 +35,13 @@ This is a feature, so the PR waits until after the 12-04 demo (Sprint 7 is a fre
   - CLI: `--identity id_me` and `--embedder sface|stub`. It refuses an id that isn't enrolled, a template from another embedder, and `--identity` with no face detector.
   - It warns (but runs) when a rule excepts an id the run doesn't check: the example `live_only_me.jsonl` without `--identity` still masks everyone, as before.
   - The summary and `--metrics-json` report the face checks, matches, no-matches and unsure. The JSON is unchanged when `--identity` isn't used.
+- **macOS webcam fix** (`live/source.py`, `384d3e2`): `WebcamSource` now retries AVFoundation's EAGAIN instead of stopping. Without it no Mac webcam run gets past the first frame. It's also open on its own for the freeze as [AlexWS12/build2026fall#79](https://github.com/AlexWS12/build2026fall/pull/79) ([2026-11-30-eduardo-fix-macos-webcam.md](2026-11-30-eduardo-fix-macos-webcam.md)). Once #79 merges, rebasing this branch on `main` drops the duplicate.
+- **Enroll CLI** (`e57be39`): webcam errors print one line and exit 2, instead of a traceback.
 
 ## How to check it
 ```bash
-cd backend && VIBE_BACKEND=stub uv run pytest --ignore=tests/benchmark -q   # 2317 passed, 1 skipped
-uv run pytest tests/identity tests/live/test_live_identity.py -q            # the 35 new tests
+cd backend && VIBE_BACKEND=stub uv run pytest --ignore=tests/benchmark -q   # 2319 passed, 1 skipped (at 26980fd)
+uv run pytest tests/identity tests/live/test_live_identity.py -q            # the 35 identity tests
 ```
 Run on macOS (arm64), stub backend, no GPU. `tests/live/test_live_identity.py` runs the real `LiveAnalyzer` and pipeline on synthetic frames with two people: a white body with a red face ("me"), and a green body with a blue face. With a red template, "me" is untouched on every drawn frame and the other person is boxed. With no labeler, or a template of nobody on camera, both are masked. With a blue template, it's the other way round. A failing embedder masks every frame whole.
 
@@ -68,15 +70,15 @@ Run on macOS (arm64), stub backend, no GPU. `tests/live/test_live_identity.py` r
   - So no sharp face of anyone else got through.
 - **Caveat:** one 19 s run, one bystander, mostly side by side and front-facing. It says nothing about false-accept rates. That still needs the consented-clip benchmark.
 
-With a real face, still to run (see Gotchas):
+To repeat the webcam runs (from your own terminal on a Mac; the rules file holds one `add_rule` with `category: "face"`, `except_identities: ["id_me"]` and a blur effect):
 ```bash
 uv run python -m vibe.modules download sface --pin   # until the hash is pinned in models.json
 uv run python -m vibe.modules.identity enroll webcam:0 --id id_me
-uv run python -m vibe.live webcam:0 --log src/vibe/contract/examples/live_only_me.jsonl \
-  --detectors tv-frcnn-mobile --detectors "yunet:weights=@yunet,threshold=0.6,grow=2.2" \
-  --identity id_me -o only_me.mp4 --max-seconds 20
+uv run python -m vibe.live webcam:0 --log faces_except_me.jsonl \
+  --detectors "yunet:weights=@yunet,threshold=0.6,grow=2.2" \
+  --identity id_me --every 3 --delay 1.0 --max-seconds 20 -o only_me.mp4
 ```
-Use only the person rule from `live_only_me.jsonl` (header plus line 2): the plate rule is refused without a plate detector, as before.
+Not run yet: the **person** rule (`live_only_me.jsonl`, header plus line 2) with a person detector (`--detectors tv-frcnn-mobile`, which needs torchvision weights), so face-to-person pairing has only been tested with the stub.
 
 ## Decisions made
 Proposed, not in the decisions log yet. They need the team's OK, then a D-row:
@@ -85,13 +87,15 @@ Proposed, not in the decisions log yet. They need the team's OK, then a D-row:
 
 ## Next steps
 - **Pin the SFace hash** in `models.json` (shared file; the hash is above).
-- **Run it for real:** enroll on a webcam, run the command above, and check the output by eye. Then measure false accepts and false rejects on the F-09b consented clips (labels already support `identity="id_me"`) and the identity cost per frame with `vibe.benchmark.live`, hardware stated. Only then tune `reject`, `min_matches` and `max_age`.
+- **Person rule on a webcam:** the same run with `live_only_me.jsonl` and a person detector, checking that my body stays visible and the other person's is masked.
+- **Measure:** false accepts and false rejects on the F-09b consented clips (labels already support `identity="id_me"`) and the identity cost per frame with `vibe.benchmark.live`, hardware stated. Only then tune `reject`, `min_matches` and `max_age`.
 - **Offline (the app):** label tracks after vision analysis without writing identities to the shared cache, and add an enrollment route and UI. Routes are shared files, so this needs a heads-up.
 - **`add_rule(except_identities=...)` and the planner's "everyone except me" / "only I am visible"** (toolbox args are shared files, so this needs a heads-up). Today the planner still answers that F-52 isn't built.
 
 ## Gotchas
-- **Not tested:** a real face (SFace has only seen a test pattern and grey frames), a webcam, Windows, and the RTX 5070. The stub tests only show the evidence and fail-closed logic, not recognition quality.
-- **macOS: two copies of libavdevice.** Both `av` and `opencv-python` ship it, and loading both prints `objc: Class AVFFrameReceiver is implemented in both …`. The enroll CLI and `vibe.live --identity` load both. objc warns of "mysterious crashes", which matters most for the webcam (AVFoundation). It isn't new to F-52 (F-53 with YuNet already loads both), but watch for it on the first webcam run.
+- **Tested on real faces:** two 20 s webcam runs on one Mac, with me and one other person (above). **Not tested:** the person rule on a real camera, more than one bystander, Windows, and the RTX 5070. No false-accept rate exists yet.
+- **Commands started by Claude Code can't open a Mac camera:** `av.open` (and plain `ffmpeg -f avfoundation`) waits forever, with no error, without camera permission. Run camera commands yourself (`!` in the session, or your own terminal).
+- **macOS: two copies of libavdevice.** Both `av` and `opencv-python` ship it, and loading both prints `objc: Class AVFFrameReceiver is implemented in both …`. The enroll CLI and `vibe.live --identity` load both. objc warns of "mysterious crashes", which matters most for the webcam (AVFoundation). It isn't new to F-52 (F-53 with YuNet already loads both). It didn't break either webcam run.
 - **Identity is per track, not per frame.** The renderer applies a track's current identity to every buffered frame of it. If a bystander takes over "my" track id while no face is visible, the 1 s freshness limit is the only guard. A taint catches it as soon as their face is checked.
 - **Turning away masks you** about 1 s after your last match (no face, no evidence). That's on purpose: unsure means masked.
 - **Every detected face is embedded on every detection frame.** That's one extra YuNet on a small crop plus SFace per face. It isn't measured yet. If it's too slow, check only new or unsure tracks (R-3's plan) and keep the taint rule.
