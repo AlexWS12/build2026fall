@@ -57,7 +57,16 @@ Run on macOS (arm64), stub backend, no GPU. `tests/live/test_live_identity.py` r
   - Frames 8–21 are blurred over the face, while a hand was at it and the head turned. That's most likely a short face track that ended before its second match, which counts as unsure, so masked.
   - Frames 0–7 show the face with a hand on it and aren't blurred. YuNet found no face there, and a face rule only masks detected faces (D-022's head boxes aren't on the live path).
   - Frames 418–419 (15.4 s) are all black: "no detection soon after". The capture stalled for about 1.4 s (frame gaps between 15.6 and 17.0 s). That's F-53 failing closed, not identity.
-- **Not tested yet: a second person.** No other face ever reached the detector, so a bystander being masked hasn't been seen on a real camera, only in the stub tests.
+- In this first run, no second face reached the detector.
+
+**Webcam run with a second person** (same setup and settings; the other person stood beside me, face in view the whole run):
+- **Live:** 575 frames out, 44 dropped, 1 masked whole ("no detection soon after"). Identity made 384 face checks (two faces per detection frame): 192 matched, 126 didn't, 66 unsure. Output fps was 29.07, with latency p50 1.20 s and p95 1.33 s.
+- **Checked by eye** (one frame per second): my face is sharp, and the other face is under a blur box on every sampled frame.
+- **Leak scan over every output frame:** YuNet (threshold 0.6) and SFace on the rendered MP4.
+  - 574 of 575 frames show a face that matches me.
+  - Only frames 523–524 (18.3 s) had a face that wasn't me: a hand holding food in the bottom-left corner, which YuNet took for a face. I checked those frames by eye. The other person's face was blurred in all of them.
+  - So no sharp face of anyone else got through.
+- **Caveat:** one 19 s run, one bystander, mostly side by side and front-facing. It says nothing about false-accept rates. That still needs the consented-clip benchmark.
 
 With a real face, still to run (see Gotchas):
 ```bash
