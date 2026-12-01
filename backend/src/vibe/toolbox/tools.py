@@ -234,6 +234,101 @@ def find_speech(args: FindSpeechArgs, ctx: ToolContext) -> FindSpeechResult:
     return FindSpeechResult(time_range=TimeRange(start=start, end=end))
 
 
+# --- find_on_screen ----------------------------------------------------------------------
+
+
+class FindOnScreenArgs(Model):
+    label: str = Field(
+        min_length=1,
+        description='A detector label to find on screen: "dog", "car", "face", "license_plate".',
+    )
+
+
+class FindOnScreenResult(Model):
+    time_ranges: list[TimeRange] = Field(
+        description="Source-time ranges where the label is on screen, merged and padded, in order. "
+        "Pass them to cut_ranges."
+    )
+    track_ids: list[str] = Field(description="The detector tracks the ranges came from.")
+    count: int = Field(description="How many tracks are in track_ids.")
+    left_out_uncertain: int = Field(
+        description="Keyframes the detector was unsure of, ignored, so no cut rests on a guess."
+    )
+
+
+def _stretches(track_id: str, times: Sequence[float]) -> list[tuple[float, float, str]]:
+    """Runs of sure sightings in one track's keyframe times; a gap over ONSCREEN_GAP_S splits."""
+    runs: list[tuple[float, float, str]] = []
+    for t in times:
+        if runs and t - runs[-1][1] <= ONSCREEN_GAP_S:
+            runs[-1] = (runs[-1][0], t, track_id)
+        else:
+            runs.append((t, t, track_id))
+    return runs
+
+
+def find_on_screen(args: FindOnScreenArgs, ctx: ToolContext) -> FindOnScreenResult:
+    """Where a detector saw ``label``, as source-time ranges for ``cut_ranges``.
+
+    Only detector tracks count: a box drawn by hand says where a person put it, not what the
+    detector saw. Uncertain keyframes are left out and counted, so a cut never rests on a guess.
+    The sure keyframes make stretches on screen; stretches close together join across tracks,
+    stretches too short are dropped, and the rest are padded and rounded outward to the grid.
+    """
+    name = "find_on_screen"
+    if args.label not in ON_SCREEN_LABELS:
+        known = ", ".join(sorted(ON_SCREEN_LABELS))
+        raise ToolError(f"{name}: can't find {args.label!r} on screen; it can find: {known}")
+    if ctx.tracks is None:
+        raise ToolError(
+            f"{name}: analyse the video first, so I can tell where a {args.label} is on screen"
+        )
+    found = [t for t in ctx.tracks if t.label == args.label and t.source == "detector"]
+    if not found:
+        raise ToolError(
+            f"{name}: no {args.label} was seen on screen; if the video was analysed for faces "
+            f"only, re-analyse it with a detector that finds {args.label}"
+        )
+    uncertain = 0
+    stretches: list[tuple[float, float, str]] = []
+    for track in found:
+        sure = [k.t for k in track.keyframes if k.state != "uncertain"]
+        uncertain += len(track.keyframes) - len(sure)
+        stretches.extend(_stretches(track.track_id, sure))
+
+    # Merge across tracks: sorted by start, a stretch that starts within the gap of the last one
+    # extends it.
+    merged: list[tuple[float, float, set[str]]] = []
+    for start, end, track_id in sorted(stretches):
+        if merged and start - merged[-1][1] <= ONSCREEN_GAP_S:
+            last_start, last_end, sources = merged[-1]
+            merged[-1] = (last_start, max(last_end, end), sources | {track_id})
+        else:
+            merged.append((start, end, {track_id}))
+
+    time_ranges: list[TimeRange] = []
+    track_ids: set[str] = set()
+    for start, end, sources in merged:
+        if end - start < ONSCREEN_MIN_S:
+            continue
+        low = max(0.0, math.floor((start - ONSCREEN_PAD_S) / TRACKED_GRID_S) * TRACKED_GRID_S)
+        high = math.ceil((end + ONSCREEN_PAD_S) / TRACKED_GRID_S) * TRACKED_GRID_S
+        if ctx.duration is not None:
+            high = min(high, ctx.duration)
+        if high > low:
+            time_ranges.append(TimeRange(start=low, end=high))
+            track_ids |= sources
+    if not time_ranges:
+        raise ToolError(
+            f"{name}: no {args.label} was seen clearly on screen ({uncertain} uncertain "
+            "keyframes left out)"
+        )
+    ids = sorted(track_ids)
+    return FindOnScreenResult(
+        time_ranges=time_ranges, track_ids=ids, count=len(ids), left_out_uncertain=uncertain
+    )
+
+
 # --- Edit tools ---------------------------------------------------------------------------
 
 
@@ -271,6 +366,14 @@ class RemoveMaskArgs(Model):
 
 class CutRangeArgs(Model):
     time_range: TimeRange
+
+
+class CutRangesArgs(Model):
+    time_ranges: list[TimeRange] = Field(
+        min_length=1,
+        description="Source-time ranges to cut, e.g. from find_on_screen. One edit: undo "
+        "takes them all back.",
+    )
 
 
 class KeepRangeArgs(Model):
@@ -360,6 +463,110 @@ TRACKED_GRID_S = 0.25
 """``while_tracked`` ranges are rounded outward to this, so targets that come and go together
 share one op instead of each writing its own. Rounding only ever adds time: past the hold the
 renderer keeps the held box (marked lost), which errs on the masked side."""
+
+
+ON_SCREEN_LABELS: frozenset[str] = frozenset(
+    {
+        "person",
+        "bicycle",
+        "car",
+        "motorcycle",
+        "airplane",
+        "bus",
+        "train",
+        "truck",
+        "boat",
+        "traffic light",
+        "fire hydrant",
+        "stop sign",
+        "parking meter",
+        "bench",
+        "bird",
+        "cat",
+        "dog",
+        "horse",
+        "sheep",
+        "cow",
+        "elephant",
+        "bear",
+        "zebra",
+        "giraffe",
+        "backpack",
+        "umbrella",
+        "handbag",
+        "tie",
+        "suitcase",
+        "frisbee",
+        "skis",
+        "snowboard",
+        "sports ball",
+        "kite",
+        "baseball bat",
+        "baseball glove",
+        "skateboard",
+        "surfboard",
+        "tennis racket",
+        "bottle",
+        "wine glass",
+        "cup",
+        "fork",
+        "knife",
+        "spoon",
+        "bowl",
+        "banana",
+        "apple",
+        "sandwich",
+        "orange",
+        "broccoli",
+        "carrot",
+        "hot dog",
+        "pizza",
+        "donut",
+        "cake",
+        "chair",
+        "couch",
+        "potted plant",
+        "bed",
+        "dining table",
+        "toilet",
+        "tv",
+        "laptop",
+        "mouse",
+        "remote",
+        "keyboard",
+        "cell phone",
+        "microwave",
+        "oven",
+        "toaster",
+        "sink",
+        "refrigerator",
+        "book",
+        "clock",
+        "vase",
+        "scissors",
+        "teddy bear",
+        "hair drier",
+        "toothbrush",
+        "face",
+        "license_plate",
+    }
+)
+"""What ``find_on_screen`` can look for: the 80 COCO classes the detectors name (torchvision,
+ultralytics and RF-DETR use these strings), plus ``face`` (YuNet, EgoBlur) and
+``license_plate`` (EgoBlur). Static, so the toolbox needn't load a detector to know them."""
+
+ONSCREEN_GAP_S = 1.0
+"""A gap this short between two sightings of a label, in one track or across tracks, joins
+them into one stretch on screen: the detector missed a few frames, not the object. A longer
+gap splits a track. shortcut: not measured, tune with real detector output."""
+
+ONSCREEN_PAD_S = 0.25
+"""Seconds added on each side of a stretch on screen, so a cut doesn't clip the object at its
+edge. shortcut: not measured, like SPEECH_PAD."""
+
+ONSCREEN_MIN_S = 0.5
+"""A stretch on screen shorter than this, before padding, is detector flicker and is dropped.
+shortcut: not measured."""
 
 
 def _tracked_ranges(
@@ -465,6 +672,34 @@ def cut_range(args: CutRangeArgs, ctx: ToolContext) -> EditResult:
         raise ToolError(f"cut_range: {r.start:g}s to {_end(r)} would cut the whole video")
     op = Cut(request_id=ctx.request_id, source=ctx.source, time_range=args.time_range)
     return _write("cut_range", [op], ctx)
+
+
+def cut_ranges(args: CutRangesArgs, ctx: ToolContext) -> EditResult:
+    """Cut several ranges as one request: one ``Cut`` op per range, written together, so undo
+    takes them all back. Each range is checked as ``cut_range`` checks its one, and together
+    they can't remove the whole video.
+    """
+    if _covers_whole_video(args.time_ranges, ctx.duration):
+        raise ToolError("cut_ranges: together these ranges would cut the whole video")
+    ops = [
+        Cut(request_id=ctx.request_id, source=ctx.source, time_range=r) for r in args.time_ranges
+    ]
+    return _write("cut_ranges", ops, ctx)
+
+
+def _covers_whole_video(ranges: Sequence[TimeRange], duration: float | None) -> bool:
+    """Whether ``ranges`` together run from 0 to the end of the video (or to an open end)."""
+    pieces = sorted((r.start, math.inf if r.end is None else r.end) for r in ranges)
+    if not pieces or pieces[0][0] > 0:
+        return False
+    reach = pieces[0][1]
+    for start, end in pieces[1:]:
+        if start > reach:
+            break  # a gap: the cuts from 0 stop here
+        reach = max(reach, end)
+    if reach == math.inf:
+        return True
+    return duration is not None and reach >= duration
 
 
 END_TOLERANCE_S = 0.1
