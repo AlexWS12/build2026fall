@@ -7,6 +7,7 @@ import { Landing } from './components/Landing'
 import { Logo } from './components/Logo'
 import { Player, type PlayerHandle } from './components/Player'
 import { ReviewPanel } from './components/ReviewPanel'
+import { SettingsDialog } from './components/SettingsDialog'
 import { StatusBadge } from './components/StatusBadge'
 import { formatTime } from './components/timeline'
 import { TimelineView } from './components/TimelineView'
@@ -35,6 +36,7 @@ function App({ api = defaultClient }: { api?: ApiClient }) {
   const [position, setPosition] = useState<{ url: string; seconds: number } | null>(null)
   const [focusedRequest, setFocusedRequest] = useState<string | null>(null)
   const [recent, setRecent] = useState<ProjectInfo[]>([])
+  const [settingsOpen, setSettingsOpen] = useState(false)
 
   // Refreshed whenever the start screen comes back, so a project just made is listed.
   const onStartScreen = project === null
@@ -63,16 +65,40 @@ function App({ api = defaultClient }: { api?: ApiClient }) {
   const opening = session.status === 'opening' ? session.label : null
   const error = session.status === 'opening' ? null : session.error
 
+  const settingsButton = (
+    <button
+      type="button"
+      className={styles.iconButton}
+      aria-label="Settings"
+      title="Settings: models and API keys"
+      onClick={() => setSettingsOpen(true)}
+    >
+      <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="12" cy="12" r="3" />
+        <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" />
+      </svg>
+    </button>
+  )
+  const settings = settingsOpen && <SettingsDialog api={api} onClose={() => setSettingsOpen(false)} />
+
   if (!project) {
     return (
-      <Landing
-        status={<StatusBadge api={api} />}
-        busy={opening}
-        error={error}
-        recent={recent}
-        onUpload={commands.upload}
-        onOpen={commands.open}
-      />
+      <>
+        <Landing
+          status={
+            <span className={styles.headerTools}>
+              <StatusBadge api={api} />
+              {settingsButton}
+            </span>
+          }
+          busy={opening}
+          error={error}
+          recent={recent}
+          onUpload={commands.upload}
+          onOpen={commands.open}
+        />
+        {settings}
+      </>
     )
   }
 
@@ -136,8 +162,10 @@ function App({ api = defaultClient }: { api?: ApiClient }) {
             onRedo={commands.redo}
             onExport={commands.exportVideo}
           />
+          {settingsButton}
         </div>
       </header>
+      {settings}
       <main className={styles.grid}>
         <Player
           // A new video is a new player: its position and mute state start over.

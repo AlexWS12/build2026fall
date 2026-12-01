@@ -341,6 +341,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Settings */
+        get: operations["get_settings_api_settings_get"];
+        /**
+         * Put Settings
+         * @description Check the new settings by building the planner and the judge with them; only settings
+         *     that work are saved. A failure (unknown model, no key, no SDK, crops not allowed to leave)
+         *     is a 422 with the reason, and nothing changes.
+         */
+        put: operations["put_settings_api_settings_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/health": {
         parameters: {
             query?: never;
@@ -550,6 +573,21 @@ export interface components {
             /** Can Redo */
             can_redo: boolean;
         };
+        /** KeyStatus */
+        KeyStatus: {
+            /** Set */
+            set: boolean;
+            /**
+             * Hint
+             * @description The key's last four characters, e.g. '…a1b2'.
+             */
+            hint?: string | null;
+            /**
+             * Source
+             * @description Saved on this page, or from the environment the server started with.
+             */
+            source?: ("settings" | "environment") | null;
+        };
         /** Keyframe */
         Keyframe: {
             /**
@@ -589,6 +627,21 @@ export interface components {
             /** Request Id */
             request_id: string;
             effect: components["schemas"]["Effect"];
+        };
+        /** ModelOption */
+        ModelOption: {
+            /**
+             * Id
+             * @description What to save: a planner candidate name, or a judge model id.
+             */
+            id: string;
+            /** Label */
+            label: string;
+            /**
+             * Provider
+             * @enum {string}
+             */
+            provider: "anthropic" | "openai" | "local";
         };
         /** MuteSpan */
         MuteSpan: {
@@ -737,6 +790,70 @@ export interface components {
             text: string;
             /** Words */
             words: components["schemas"]["Word"][];
+        };
+        /** SettingsReply */
+        SettingsReply: {
+            /**
+             * Planner
+             * @description Planner candidate in use; null means templates only.
+             */
+            planner: string | null;
+            /** Planner Options */
+            planner_options: components["schemas"]["ModelOption"][];
+            /**
+             * Judge
+             * @description Description judge model (VIBE_VLM_MODEL), if any.
+             */
+            judge: string | null;
+            /** Judge Options */
+            judge_options: components["schemas"]["ModelOption"][];
+            /**
+             * Judge Cloud Ok
+             * @description Crops of people may go to a cloud judge (D-017).
+             */
+            judge_cloud_ok: boolean;
+            /** Ollama Url */
+            ollama_url: string;
+            /**
+             * Local Models Error
+             * @description Why the Ollama server's models couldn't be listed, when they couldn't.
+             */
+            local_models_error?: string | null;
+            anthropic_key: components["schemas"]["KeyStatus"];
+            openai_key: components["schemas"]["KeyStatus"];
+            /**
+             * Model Backend
+             * @description VIBE_BACKEND: with 'stub' the judge is the colour stub, whatever is chosen.
+             * @enum {string}
+             */
+            model_backend: "stub" | "local" | "remote";
+        };
+        /** SettingsUpdate */
+        SettingsUpdate: {
+            /** Planner */
+            planner?: string | null;
+            /** Judge */
+            judge?: string | null;
+            /**
+             * Judge Cloud Ok
+             * @default false
+             */
+            judge_cloud_ok: boolean;
+            /**
+             * Ollama Url
+             * @default http://localhost:11434
+             */
+            ollama_url: string;
+            /**
+             * Anthropic Key
+             * @description Null keeps the saved key, an empty string removes it.
+             */
+            anthropic_key?: string | null;
+            /**
+             * Openai Key
+             * @description Null keeps the saved key, an empty string removes it.
+             */
+            openai_key?: string | null;
         };
         /** Span */
         Span: {
@@ -1453,6 +1570,59 @@ export interface operations {
                 };
                 content: {
                     "video/mp4": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_settings_api_settings_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsReply"];
+                };
+            };
+        };
+    };
+    put_settings_api_settings_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SettingsUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsReply"];
                 };
             };
             /** @description Validation Error */

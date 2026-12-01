@@ -30,6 +30,11 @@ export type ReviewAction = Schemas['ReviewAction']
 export type ExportReply = Required<Schemas['ExportReply']>
 /** The video's transcript with word timestamps (`POST /api/projects/{id}/transcript`, F-31). */
 export type Transcript = Schemas['Transcript']
+/** Which models plan and judge, and whether their keys are set (`GET /api/settings`). */
+export type SettingsReply = Schemas['SettingsReply']
+export type SettingsUpdate = Schemas['SettingsUpdate']
+export type ModelOption = Schemas['ModelOption']
+export type KeyStatus = Schemas['KeyStatus']
 
 /** Normalized `[x1, y1, x2, y2]`, each 0..1. */
 export type Box = [number, number, number, number]

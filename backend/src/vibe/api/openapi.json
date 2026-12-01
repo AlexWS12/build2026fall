@@ -750,6 +750,67 @@
         }
       }
     },
+    "/api/settings": {
+      "get": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Get Settings",
+        "operationId": "get_settings_api_settings_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsReply"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Put Settings",
+        "description": "Check the new settings by building the planner and the judge with them; only settings\nthat work are saved. A failure (unknown model, no key, no SDK, crops not allowed to leave)\nis a 422 with the reason, and nothing changes.",
+        "operationId": "put_settings_api_settings_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SettingsUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsReply"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/health": {
       "get": {
         "summary": "Health",
@@ -1171,6 +1232,48 @@
         ],
         "title": "HistoryReply"
       },
+      "KeyStatus": {
+        "properties": {
+          "set": {
+            "type": "boolean",
+            "title": "Set"
+          },
+          "hint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hint",
+            "description": "The key's last four characters, e.g. '…a1b2'."
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "settings",
+                  "environment"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source",
+            "description": "Saved on this page, or from the environment the server started with."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "set"
+        ],
+        "title": "KeyStatus"
+      },
       "Keyframe": {
         "properties": {
           "t": {
@@ -1267,6 +1370,36 @@
           "effect"
         ],
         "title": "MaskSpan"
+      },
+      "ModelOption": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id",
+            "description": "What to save: a planner candidate name, or a judge model id."
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "provider": {
+            "type": "string",
+            "enum": [
+              "anthropic",
+              "openai",
+              "local"
+            ],
+            "title": "Provider"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "label",
+          "provider"
+        ],
+        "title": "ModelOption"
       },
       "MuteSpan": {
         "properties": {
@@ -1576,6 +1709,162 @@
         ],
         "title": "Segment",
         "description": "Same field names as F-09's ``SpeechSegment``; ``speaker`` comes with F-32."
+      },
+      "SettingsReply": {
+        "properties": {
+          "planner": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Planner",
+            "description": "Planner candidate in use; null means templates only."
+          },
+          "planner_options": {
+            "items": {
+              "$ref": "#/components/schemas/ModelOption"
+            },
+            "type": "array",
+            "title": "Planner Options"
+          },
+          "judge": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Judge",
+            "description": "Description judge model (VIBE_VLM_MODEL), if any."
+          },
+          "judge_options": {
+            "items": {
+              "$ref": "#/components/schemas/ModelOption"
+            },
+            "type": "array",
+            "title": "Judge Options"
+          },
+          "judge_cloud_ok": {
+            "type": "boolean",
+            "title": "Judge Cloud Ok",
+            "description": "Crops of people may go to a cloud judge (D-017)."
+          },
+          "ollama_url": {
+            "type": "string",
+            "title": "Ollama Url"
+          },
+          "local_models_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Local Models Error",
+            "description": "Why the Ollama server's models couldn't be listed, when they couldn't."
+          },
+          "anthropic_key": {
+            "$ref": "#/components/schemas/KeyStatus"
+          },
+          "openai_key": {
+            "$ref": "#/components/schemas/KeyStatus"
+          },
+          "model_backend": {
+            "type": "string",
+            "enum": [
+              "stub",
+              "local",
+              "remote"
+            ],
+            "title": "Model Backend",
+            "description": "VIBE_BACKEND: with 'stub' the judge is the colour stub, whatever is chosen."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "planner",
+          "planner_options",
+          "judge",
+          "judge_options",
+          "judge_cloud_ok",
+          "ollama_url",
+          "anthropic_key",
+          "openai_key",
+          "model_backend"
+        ],
+        "title": "SettingsReply"
+      },
+      "SettingsUpdate": {
+        "properties": {
+          "planner": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Planner"
+          },
+          "judge": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Judge"
+          },
+          "judge_cloud_ok": {
+            "type": "boolean",
+            "title": "Judge Cloud Ok",
+            "default": false
+          },
+          "ollama_url": {
+            "type": "string",
+            "title": "Ollama Url",
+            "default": "http://localhost:11434"
+          },
+          "anthropic_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Anthropic Key",
+            "description": "Null keeps the saved key, an empty string removes it."
+          },
+          "openai_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Openai Key",
+            "description": "Null keeps the saved key, an empty string removes it."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "SettingsUpdate"
       },
       "Span": {
         "properties": {

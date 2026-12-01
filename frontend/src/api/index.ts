@@ -33,6 +33,8 @@ export function createAutoClient(
     analyse: (id) => pick().then((c) => c.analyse(id)),
     exportVideo: (id) => pick().then((c) => c.exportVideo(id)),
     transcribe: (id) => pick().then((c) => c.transcribe(id)),
+    getSettings: () => pick().then((c) => c.getSettings()),
+    saveSettings: (update) => pick().then((c) => c.saveSettings(update)),
   }
 }
 

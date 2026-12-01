@@ -9,6 +9,8 @@ import type {
   ProjectInfo,
   ReviewAction,
   ReviewReply,
+  SettingsReply,
+  SettingsUpdate,
   TimelineState,
   TracksReply,
   Transcript,
@@ -50,6 +52,10 @@ export interface ApiClient {
   exportVideo(projectId: string): Promise<ExportReply>
   /** The video's transcript, made on the server if it isn't cached yet (slow the first time). */
   transcribe(projectId: string): Promise<Transcript>
+  /** Which LLM plans edits, which model judges descriptions, and whether their keys are set. */
+  getSettings(): Promise<SettingsReply>
+  /** Save settings; the server checks them first and refuses (422) any that don't work. */
+  saveSettings(update: SettingsUpdate): Promise<SettingsReply>
 }
 
 export class ApiError extends Error {
@@ -125,4 +131,11 @@ export const httpClient: ApiClient = {
   analyse: (projectId) => post(project(projectId, '/analysis')),
   exportVideo: (projectId) => post(project(projectId, '/exports')),
   transcribe: (projectId) => post(project(projectId, '/transcript')),
+  getSettings: () => call('/api/settings'),
+  saveSettings: (update) =>
+    call('/api/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(update),
+    }),
 }

@@ -1,6 +1,6 @@
 import editSession from '../../../backend/src/vibe/contract/examples/edit_session.state.json'
 import { ApiError, type ApiClient } from './client'
-import type { HistoryReply, ProjectInfo, TimelineState } from './types'
+import type { HistoryReply, ProjectInfo, SettingsReply, TimelineState } from './types'
 
 // The contract's own example, so the timeline view always draws a state the backend can fold.
 const exampleState = editSession as TimelineState
@@ -153,5 +153,37 @@ export function createMockClient({ delayMs = 300 }: { delayMs?: number } = {}): 
         ],
       }
     },
+    async getSettings() {
+      await wait(delayMs)
+      return mockSettings()
+    },
+    async saveSettings() {
+      await wait(delayMs)
+      throw unavailable('Saving settings')
+    },
+  }
+}
+
+/** What the Settings page shows with no backend: templates only, no keys, nothing to save. */
+function mockSettings(): SettingsReply {
+  const noKey = { set: false, hint: null, source: null }
+  return {
+    planner: null,
+    planner_options: [
+      { id: 'opus-5-5', label: 'Claude Opus 5.5', provider: 'anthropic' },
+      { id: 'gpt-5.6-terra', label: 'GPT-5.6 Terra', provider: 'openai' },
+      { id: 'gemma3-12b', label: 'gemma3-12b', provider: 'local' },
+    ],
+    judge: null,
+    judge_options: [
+      { id: 'claude-opus-5-5', label: 'Claude Opus 5.5', provider: 'anthropic' },
+      { id: 'gpt-5.6-terra', label: 'GPT-5.6 Terra', provider: 'openai' },
+    ],
+    judge_cloud_ok: false,
+    ollama_url: 'http://localhost:11434',
+    local_models_error: 'demo data: no Ollama server',
+    anthropic_key: noKey,
+    openai_key: noKey,
+    model_backend: 'stub',
   }
 }
