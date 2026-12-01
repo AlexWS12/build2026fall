@@ -4,7 +4,7 @@ date: 2026-11-30
 branch: paulallain/f54-virtual-camera
 features: [F-54]
 base: main @ 3527f8a (F-53 merged, #69 via #78)
-head: 4bea0b9
+head: 3bf5ad0
 status: ready for review
 ---
 
@@ -42,7 +42,7 @@ uv run python -m vibe.live "webcam:<name>" --log rules.jsonl --detectors tv-frcn
 While it runs, pick **"OBS Virtual Camera"** as a camera in OBS ("Video Capture Device") or in a video call. To capture it from the command line, run `ffmpeg -f dshow -video_size 1280x720 -i "video=OBS Virtual Camera" -t 8 seen.mp4`. The size must match the webcam.
 
 ## Results
-- **Tests:** `uv run pytest --ignore=tests/benchmark -q` gave 2306 passed and 4 skipped, before the last small fix. After that fix, `tests/live` gave 168 passed and 1 skipped. `ruff check` and `ruff format --check` are clean.
+- **Tests:** `uv run pytest --ignore=tests/benchmark -q` gives 2309 passed and 4 skipped (Windows 11). `ruff check` and `ruff format --check` are clean.
 - **Real run:** RTX 3050 Laptop 4 GB, 12th-gen Intel, Windows 11, OBS Studio 32.1.2, pyvirtualcam 0.15.0, webcam at 1280×720. Detectors: `tv-frcnn-mobile` and YuNet, every 3, delay 1.0, `--sink vcam -o`. Two runs of 20 s:
 
   | | Run 1 | Run 2, with ffmpeg capturing the virtual camera at the same time |
@@ -56,6 +56,7 @@ While it runs, pick **"OBS Virtual Camera"** as a camera in OBS ("Video Capture 
 
   - **What another app sees.** In run 2, 8 s were captured from "OBS Virtual Camera" with ffmpeg, the way a video app reads it. In all 8 frames sampled, one per second, the person was covered by a blurred box and the room was shown. In run 1, 5 frames sampled from the MP4 recording looked the same. The other frames weren't checked one by one.
   - **Cost.** The camera's own cost is the `send` time above. The fps differences against F-53's runs (20.2 fps without the camera) are within run-to-run variation, and run 2 also had ffmpeg encoding on the same laptop. No slowdown is shown.
+- **Odd sizes are refused** as a precaution (the OBS driver uses NV12, which is 4:2:0). It isn't verified on a device.
 - **Not tested:** macOS and Linux (v4l2loopback), Unity Capture, the RTX 5070, and the demo laptop.
 
 ## Decisions
