@@ -85,6 +85,37 @@ export function fallbackDuration(state: TimelineState): number {
 export const formatTime = (seconds: number) =>
   `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`
 
+/*
+ * On-screen time is the time in the edited video: the source with its cuts taken out. Chat
+ * requests read times that way (agent/execute.py, ScreenTime), so every time the UI shows next to
+ * the edit is on-screen too (bug 3). The lanes are still drawn on the source, where every edit is.
+ * These mirror TimelineState.source_to_output / output_to_source (contract/state.py).
+ */
+
+const sortedCuts = (state: TimelineState) => [...state.cuts].sort((a, b) => a.start - b.start)
+
+/** Where source time `t` shows on screen. Inside a cut, at the cut point. */
+export function toScreen(state: TimelineState, t: number): number {
+  let removed = 0
+  for (const cut of sortedCuts(state)) {
+    if (cut.start >= t) break
+    removed += Math.min(cut.end ?? t, t) - cut.start
+  }
+  return t - removed
+}
+
+/** The source time shown at on-screen time `t`; at a cut point, the frame after the cut. Past
+ * the end of what's left, the start of the last cut that runs to the end. */
+export function fromScreen(state: TimelineState, t: number): number {
+  let source = Math.max(0, t)
+  for (const cut of sortedCuts(state)) {
+    if (cut.start > source) break
+    if (cut.end === null) return cut.start
+    source += cut.end - cut.start
+  }
+  return source
+}
+
 /**
  * The part of the source that cuts at its two ends leave: what trimming has kept so far. Cuts in
  * the middle don't count. Times are source seconds; a video cut entirely keeps nothing to show,
