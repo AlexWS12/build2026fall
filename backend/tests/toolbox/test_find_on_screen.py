@@ -86,6 +86,21 @@ def test_a_stretch_shorter_than_the_minimum_is_dropped() -> None:
     assert result.track_ids == ["trk_2"]
 
 
+@pytest.mark.parametrize("label", ["Dog", " dog ", "DOG"])
+def test_the_label_ignores_case_and_spaces(label: str) -> None:
+    assert spans(find([track("trk_1", [8.0, 8.5, 9.0])], label=label)) == [(7.75, 9.25)]
+
+
+def test_license_plate_may_be_written_with_a_space() -> None:
+    plate = track("trk_1", [8.0, 8.5, 9.0], label="license_plate")
+    assert spans(find([plate], label="license plate")) == [(7.75, 9.25)]
+
+
+def test_the_dropped_short_sightings_are_counted() -> None:
+    result = find([track("trk_1", [1.0, 1.2]), track("trk_2", [8.0, 8.5, 9.0])])
+    assert result.left_out_short == 1
+
+
 def test_uncertain_keyframes_are_ignored_and_counted() -> None:
     # The two uncertain boxes at the ends don't extend the stretch and aren't sightings.
     result = find([track("trk_1", [0.0, 1.0, 1.5, 2.0, 3.0], uncertain=(0.0, 3.0))])

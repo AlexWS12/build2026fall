@@ -254,6 +254,11 @@ class FindOnScreenResult(Model):
     left_out_uncertain: int = Field(
         description="Keyframes the detector was unsure of, ignored, so no cut rests on a guess."
     )
+    left_out_short: int = Field(
+        default=0,
+        description="Sure sightings shorter than ONSCREEN_MIN_S, left in the video (likely false "
+        "detections, but they may be real brief appearances).",
+    )
 
 
 def _stretches(track_id: str, times: Sequence[float]) -> list[tuple[float, float, str]]:
@@ -276,18 +281,21 @@ def find_on_screen(args: FindOnScreenArgs, ctx: ToolContext) -> FindOnScreenResu
     stretches too short are dropped, and the rest are padded and rounded outward to the grid.
     """
     name = "find_on_screen"
-    if args.label not in ON_SCREEN_LABELS:
+    label = args.label.strip().lower()  # "Dog" from the LLM, " dog" from a CLI
+    if label not in ON_SCREEN_LABELS and label.replace(" ", "_") in ON_SCREEN_LABELS:
+        label = label.replace(" ", "_")  # "license plate"
+    if label not in ON_SCREEN_LABELS:
         known = ", ".join(sorted(ON_SCREEN_LABELS))
         raise ToolError(f"{name}: can't find {args.label!r} on screen; it can find: {known}")
     if ctx.tracks is None:
         raise ToolError(
-            f"{name}: analyse the video first, so I can tell where a {args.label} is on screen"
+            f"{name}: analyse the video first, so I can tell where a {label} is on screen"
         )
-    found = [t for t in ctx.tracks if t.label == args.label and t.source == "detector"]
+    found = [t for t in ctx.tracks if t.label == label and t.source == "detector"]
     if not found:
         raise ToolError(
-            f"{name}: no {args.label} was seen on screen; if the video was analysed for faces "
-            f"only, re-analyse it with a detector that finds {args.label}"
+            f"{name}: no {label} was seen on screen; if the video was analysed for faces "
+            f"only, re-analyse it with a detector that finds {label}"
         )
     uncertain = 0
     stretches: list[tuple[float, float, str]] = []
@@ -308,8 +316,10 @@ def find_on_screen(args: FindOnScreenArgs, ctx: ToolContext) -> FindOnScreenResu
 
     time_ranges: list[TimeRange] = []
     track_ids: set[str] = set()
+    short = 0
     for start, end, sources in merged:
         if end - start < ONSCREEN_MIN_S:
+            short += 1
             continue
         low = max(0.0, math.floor((start - ONSCREEN_PAD_S) / TRACKED_GRID_S) * TRACKED_GRID_S)
         high = math.ceil((end + ONSCREEN_PAD_S) / TRACKED_GRID_S) * TRACKED_GRID_S
@@ -320,12 +330,16 @@ def find_on_screen(args: FindOnScreenArgs, ctx: ToolContext) -> FindOnScreenResu
             track_ids |= sources
     if not time_ranges:
         raise ToolError(
-            f"{name}: no {args.label} was seen clearly on screen ({uncertain} uncertain "
-            "keyframes left out)"
+            f"{name}: no {label} was seen clearly on screen ({uncertain} uncertain "
+            f"keyframes and {short} sightings under {ONSCREEN_MIN_S:g} s left out)"
         )
     ids = sorted(track_ids)
     return FindOnScreenResult(
-        time_ranges=time_ranges, track_ids=ids, count=len(ids), left_out_uncertain=uncertain
+        time_ranges=time_ranges,
+        track_ids=ids,
+        count=len(ids),
+        left_out_uncertain=uncertain,
+        left_out_short=short,
     )
 
 

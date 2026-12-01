@@ -224,3 +224,10 @@ def test_sightings_left_out_as_unsure_are_mentioned() -> None:
     assert reply == (
         "Cut the part where a dog is on screen (0:10–0:12). Some unsure sightings were left out."
     )
+
+
+def test_brief_sightings_left_in_are_mentioned() -> None:
+    sure = dog_track("trk_1", half_seconds(10.0, 11.5))
+    blip = dog_track("trk_2", [40.0, 40.2])  # 0.2 s: too short to cut
+    reply = dog_cuts([sure, blip])
+    assert reply.endswith("Left in 1 brief sighting under half a second.")

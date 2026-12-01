@@ -81,7 +81,7 @@ def _cut_parts(plan: Plan, step: StepReport, steps: dict[str, StepReport]) -> st
     """ "Cut 3 parts where a dog is on screen (0:04–0:09, 0:12–0:15, 0:20–0:22)." """
     ranges = step.args["time_ranges"]
     found = _on_screen(plan, step, steps)
-    label = found.args.get("label") if found is not None else None
+    label = str(found.args.get("label")).strip().lower() if found is not None else None
     part = "the part" if len(ranges) == 1 else f"{len(ranges)} parts"
     where = ""
     if label is not None:
@@ -92,6 +92,10 @@ def _cut_parts(plan: Plan, step: StepReport, steps: dict[str, StepReport]) -> st
     left_out = ""
     if unsure:  # a count of keyframes, not sightings, so no number
         left_out = " Some unsure sightings were left out."
+    short = int((found.result or {}).get("left_out_short", 0)) if found is not None else 0
+    if short:
+        brief = "sighting" if short == 1 else "sightings"
+        left_out += f" Left in {short} brief {brief} under half a second."
     return f"Cut {part}{where} ({listed}).{left_out}"
 
 
