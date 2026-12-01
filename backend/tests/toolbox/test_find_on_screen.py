@@ -242,3 +242,10 @@ def test_a_sighting_across_an_earlier_cut_is_listed_as_the_pieces_either_side() 
 def test_a_dog_seen_only_inside_an_earlier_cut_is_already_cut() -> None:
     with pytest.raises(ToolError, match="every dog sighting is already cut"):
         find_after_cuts([track("trk_1", [1.5, 2.0, 2.5])], [(1.0, 3.0)])
+
+
+def test_a_padding_sliver_beside_an_earlier_cut_is_not_listed() -> None:
+    # Seen 5-7, padded to 4.75-7.25; the cut 5-7.2 leaves 4.75-5 and a 0.05 s sliver 7.2-7.25,
+    # which is only padding, not a sighting.
+    result = find_after_cuts([track("trk_1", [5.0, 5.5, 6.0, 6.5, 7.0])], [(5.0, 7.2)])
+    assert spans(result) == [(4.75, 5.0)]

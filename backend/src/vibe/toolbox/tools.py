@@ -272,8 +272,9 @@ def _stretches(track_id: str, times: Sequence[float]) -> list[tuple[float, float
     return runs
 
 
-_PIECE_EPS_S = 1e-6
-"""A piece of a sighting left after the earlier cuts that is no longer than this is gone."""
+_PIECE_MIN_S = 0.25
+"""A piece of a sighting left after the earlier cuts that is shorter than this is gone: that short,
+it is only padding beside a cut (``ONSCREEN_PAD_S``, ``TRACKED_GRID_S``), not a sighting."""
 
 
 def _uncut_pieces(start: float, end: float, cuts: Sequence[TimeRange]) -> list[tuple[float, float]]:
@@ -293,7 +294,7 @@ def _uncut_pieces(start: float, end: float, cuts: Sequence[TimeRange]) -> list[t
         at = max(at, cut_end)
     if at < end:
         pieces.append((at, end))
-    return [(s, e) for s, e in pieces if e - s > _PIECE_EPS_S]
+    return [(s, e) for s, e in pieces if e - s >= _PIECE_MIN_S]
 
 
 def find_on_screen(args: FindOnScreenArgs, ctx: ToolContext) -> FindOnScreenResult:
