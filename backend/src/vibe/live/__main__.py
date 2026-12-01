@@ -16,7 +16,8 @@ from as JSON.
 
 Exit codes: 0 on a finished run, 2 for bad input (an unknown detector, a rule no detector can
 find, an unreadable log, a missing ``-o``, ``--loop`` without ``--max-seconds``, a ``--delay`` too
-short for ``--every`` and ``--hold``), with the reason on stderr.
+short for ``--every`` and ``--hold``, an ``--every`` that detects less often than every 0.5 s),
+with the reason on stderr.
 """
 
 import argparse

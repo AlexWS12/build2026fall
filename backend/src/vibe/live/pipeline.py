@@ -16,10 +16,10 @@ Fail closed: a raw frame never leaves this pipeline. A frame is masked whole (al
 plain-English ``reason``) when, checked in this order at the moment it leaves:
 
 - ``"no detection yet"``: the analyser has not finished a detection at all;
-- ``"no detection soon after"``: no successful detection happened within ``HOLD_SECONDS`` after
-  the frame's time, so nothing will cover it (see the class docstring);
 - ``"detection stalled"``: the newest detection is more than ``hold`` seconds behind the frame,
   so nothing covers it;
+- ``"no detection soon after"``: no successful detection happened within ``HOLD_SECONDS`` after
+  the frame's time, so nothing will cover it (see the class docstring);
 - ``"analysis failed"``: an analysis failure happened within ``hold`` seconds of the frame;
 - ``"released early"``: the buffer had to release the frame before it had its full ``delay`` of
   lookahead (the ``max_frames`` memory guard). Frames flushed by ``finish`` are not early: no more
