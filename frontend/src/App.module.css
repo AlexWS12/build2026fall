@@ -108,7 +108,9 @@ button.pill:disabled {
 
 /* The chat is where editing happens, so it takes the column's spare height; Review and Transcript
    keep only what they need (their lists scroll, and both collapse to their title bar). */
-.chat {
+/* `.side .chat`, not `.chat`: Panel.module.css loads later and its `.panel { min-height: 0 }`
+   would win, letting Review and Transcript squeeze the chat input out of view. */
+.side .chat {
   flex: 1 1 auto;
   min-height: 300px;
 }
