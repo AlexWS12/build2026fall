@@ -4,7 +4,7 @@ import pytest
 
 from vibe.agent import Plan, ToolCall, execute_plan, plan_request
 from vibe.agent.describe import clock, describe, explain_failure
-from vibe.contract import OpLog, Track
+from vibe.contract import Cut, OpLog, TimeRange, Track
 from vibe.toolbox import UI_TOOLS
 
 
@@ -231,3 +231,39 @@ def test_brief_sightings_left_in_are_mentioned() -> None:
     blip = dog_track("trk_2", [40.0, 40.2])  # 0.2 s: too short to cut
     reply = dog_cuts([sure, blip])
     assert reply.endswith("Left in 1 brief sighting under half a second.")
+
+
+def run_dog_plan(log: OpLog, tracks: list[Track], duration: float):
+    """Find the dogs, then cut them, on ``log``; the plan and what it did."""
+    plan = Plan(
+        calls=(
+            ToolCall(step_id="s1", tool="find_on_screen", args={"label": "dog"}),
+            ToolCall(step_id="s2", tool="cut_ranges", args={"time_ranges": {"$ref": "s1"}}),
+        )
+    )
+    return plan, execute_plan(plan, log, request_id="r_2", duration=duration, tracks=tracks)
+
+
+def test_a_dog_whose_cut_would_empty_the_clip_after_an_earlier_cut_is_refused() -> None:
+    log = OpLog()
+    log.append(Cut(request_id="r_1", source="agent", time_range=TimeRange(start=0, end=5)))
+
+    _, done = run_dog_plan(log, [dog_track("trk_1", half_seconds(5.0, 10.0))], duration=10.0)
+
+    assert not done.ok
+    assert done.failed_step == "s2"
+    assert "together with the cuts already made" in (done.error or "")
+    assert len(log.ops) == 1  # nothing from the dog request was written
+
+
+def test_a_dog_seen_inside_an_earlier_cut_is_not_listed_in_the_reply() -> None:
+    log = OpLog()
+    log.append(Cut(request_id="r_1", source="agent", time_range=TimeRange(start=1, end=3)))
+    tracks = [dog_track("trk_1", [1.5, 2.0, 2.5, 6.0, 6.5, 7.0, 7.5, 8.0])]
+
+    plan, done = run_dog_plan(log, tracks, duration=90.0)
+
+    assert done.ok, done.error
+    found = done.steps[0].result
+    assert found is not None and len(found["time_ranges"]) == 1
+    assert describe(plan, done).startswith("Cut the part where a dog is on screen (")

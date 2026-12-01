@@ -272,6 +272,31 @@ def _stretches(track_id: str, times: Sequence[float]) -> list[tuple[float, float
     return runs
 
 
+_PIECE_MIN_S = 0.25
+"""A piece of a sighting left after the earlier cuts that is shorter than this is gone: that short,
+it is only padding beside a cut (``ONSCREEN_PAD_S``, ``TRACKED_GRID_S``), not a sighting."""
+
+
+def _uncut_pieces(start: float, end: float, cuts: Sequence[TimeRange]) -> list[tuple[float, float]]:
+    """``[start, end)`` minus ``cuts`` (merged, source time): the pieces left, in order."""
+    pieces: list[tuple[float, float]] = []
+    at = start
+    for cut in sorted(cuts, key=lambda c: c.start):
+        if at >= end:
+            break
+        cut_end = end if cut.end is None else cut.end
+        if cut_end <= at:
+            continue
+        if cut.start >= end:
+            break
+        if cut.start > at:
+            pieces.append((at, cut.start))
+        at = max(at, cut_end)
+    if at < end:
+        pieces.append((at, end))
+    return [(s, e) for s, e in pieces if e - s >= _PIECE_MIN_S]
+
+
 def find_on_screen(args: FindOnScreenArgs, ctx: ToolContext) -> FindOnScreenResult:
     """Where a detector saw ``label``, as source-time ranges for ``cut_ranges``.
 
@@ -314,8 +339,7 @@ def find_on_screen(args: FindOnScreenArgs, ctx: ToolContext) -> FindOnScreenResu
         else:
             merged.append((start, end, {track_id}))
 
-    time_ranges: list[TimeRange] = []
-    track_ids: set[str] = set()
+    padded: list[tuple[float, float, set[str]]] = []
     short = 0
     for start, end, sources in merged:
         if end - start < ONSCREEN_MIN_S:
@@ -326,13 +350,23 @@ def find_on_screen(args: FindOnScreenArgs, ctx: ToolContext) -> FindOnScreenResu
         if ctx.duration is not None:
             high = min(high, ctx.duration)
         if high > low:
-            time_ranges.append(TimeRange(start=low, end=high))
-            track_ids |= sources
-    if not time_ranges:
+            padded.append((low, high, sources))
+    if not padded:
         raise ToolError(
             f"{name}: no {label} was seen clearly on screen ({uncertain} uncertain "
             f"keyframes and {short} sightings under {ONSCREEN_MIN_S:g} s left out)"
         )
+    # Time already cut is not on screen for the user: a sighting inside a cut is dropped, and
+    # one that runs across a cut is listed as the pieces either side of it.
+    cuts = _earlier_cuts(name, ctx)
+    time_ranges: list[TimeRange] = []
+    track_ids: set[str] = set()
+    for low, high, sources in padded:
+        for start, end in _uncut_pieces(low, high, cuts):
+            time_ranges.append(TimeRange(start=start, end=end))
+            track_ids |= sources
+    if not time_ranges:
+        raise ToolError(f"{name}: every {label} sighting is already cut")
     ids = sorted(track_ids)
     return FindOnScreenResult(
         time_ranges=time_ranges,
@@ -442,6 +476,15 @@ def _timeline_errors(tool: str) -> Iterator[None]:
         # Either the edit breaks a contract rule or the stored log is unreadable (bad UTF-8,
         # bad header); the message says which, so don't blame the edit.
         raise ToolError(f"{tool}: couldn't apply the edit to the timeline: {exc}") from None
+
+
+def _earlier_cuts(tool: str, ctx: ToolContext) -> list[TimeRange]:
+    """The cuts already on the timeline, in source time. Without a timeline to read there are
+    none, so a tool with no log checks only the ranges it was given."""
+    if ctx.log is None:
+        return []
+    with _timeline_errors(tool):
+        return list(ctx.log.state().cuts)
 
 
 def _write(tool: str, ops: Sequence[Op], ctx: ToolContext) -> EditResult:
@@ -684,6 +727,12 @@ def cut_range(args: CutRangeArgs, ctx: ToolContext) -> EditResult:
     if ctx.duration is not None and r.start <= 0 and (r.end is None or r.end >= ctx.duration):
         # Never silently cut everything ("cut before 2:00" on a 1-minute clip): ask instead.
         raise ToolError(f"cut_range: {r.start:g}s to {_end(r)} would cut the whole video")
+    earlier = _earlier_cuts("cut_range", ctx)
+    if earlier and _covers_whole_video([*earlier, r], ctx.duration):
+        raise ToolError(
+            f"cut_range: {r.start:g}s to {_end(r)}, together with the cuts already made, "
+            "this would cut the whole video"
+        )
     op = Cut(request_id=ctx.request_id, source=ctx.source, time_range=args.time_range)
     return _write("cut_range", [op], ctx)
 
@@ -691,10 +740,15 @@ def cut_range(args: CutRangeArgs, ctx: ToolContext) -> EditResult:
 def cut_ranges(args: CutRangesArgs, ctx: ToolContext) -> EditResult:
     """Cut several ranges as one request: one ``Cut`` op per range, written together, so undo
     takes them all back. Each range is checked as ``cut_range`` checks its one, and together
-    they can't remove the whole video.
+    they, with the cuts already made, can't remove the whole video.
     """
     if _covers_whole_video(args.time_ranges, ctx.duration):
         raise ToolError("cut_ranges: together these ranges would cut the whole video")
+    earlier = _earlier_cuts("cut_ranges", ctx)
+    if earlier and _covers_whole_video([*earlier, *args.time_ranges], ctx.duration):
+        raise ToolError(
+            "cut_ranges: together with the cuts already made, this would cut the whole video"
+        )
     ops = [
         Cut(request_id=ctx.request_id, source=ctx.source, time_range=r) for r in args.time_ranges
     ]

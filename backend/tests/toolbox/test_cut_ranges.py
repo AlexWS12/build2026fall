@@ -2,7 +2,7 @@
 
 import pytest
 
-from vibe.contract import Cut, Keyframe, OpLog, Redo, Track, Undo
+from vibe.contract import Cut, Keyframe, OpLog, Redo, TimeRange, Track, Undo
 from vibe.toolbox import TOOLS, ToolContext, ToolError, call_tool
 
 DURATION = 60.0
@@ -177,3 +177,52 @@ def test_found_on_screen_ranges_cut_in_one_request() -> None:
 
     assert rec.writes == [2]
     assert spans(rec.state().cuts) == [(1.75, 3.25), (19.75, 21.25)]
+
+
+def earlier(log: OpLog, start: float, end: float) -> None:
+    """A cut already on the timeline, as an earlier request left it."""
+    log.append(Cut(request_id="req_0", source="agent", time_range=TimeRange(start=start, end=end)))
+
+
+REFUSED = "together with the cuts already made, this would cut the whole video"
+
+
+def test_ranges_that_with_an_earlier_cut_cover_the_whole_video_are_refused() -> None:
+    log = OpLog()
+    earlier(log, 0, 5)
+    before = len(log.ops)
+
+    with pytest.raises(ToolError, match=REFUSED):
+        cut(log, [{"start": 5, "end": 10}], duration=10.0)
+
+    assert len(log.ops) == before
+
+
+def test_an_open_end_after_an_earlier_cut_is_refused_without_a_duration() -> None:
+    log = OpLog()
+    earlier(log, 0, 5)
+
+    with pytest.raises(ToolError, match=REFUSED):
+        cut(log, [{"start": 5}], duration=None)
+
+    assert len(log.ops) == 1
+
+
+def test_cut_range_that_with_an_earlier_cut_covers_the_whole_video_is_refused() -> None:
+    log = OpLog()
+    earlier(log, 0, 5)
+
+    with pytest.raises(ToolError, match=REFUSED):
+        call_tool("cut_range", {"time_range": {"start": 5, "end": 10}}, ctx(log, duration=10.0))
+
+    assert len(log.ops) == 1
+
+
+def test_a_normal_cut_after_an_earlier_cut_still_works() -> None:
+    log = OpLog()
+    earlier(log, 0, 2)
+
+    cut(log, [{"start": 5, "end": 7}], duration=10.0)
+    call_tool("cut_range", {"time_range": {"start": 8, "end": 9}}, ctx(log, duration=10.0))
+
+    assert spans(log.state().cuts) == [(0, 2), (5, 7), (8, 9)]
