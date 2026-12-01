@@ -12,6 +12,7 @@ from typing import Any, Literal
 from vibe.agent.plan import Plan, ToolCall, mixes_history, ref, too_many_keeps
 from vibe.agent.timeparse import TimeParseError, parse_time_phrase
 from vibe.contract import WHOLE_CLIP, TimeRange
+from vibe.toolbox.tools import ON_SCREEN_LABELS
 
 _EDIT_VERBS = (
     r"blur|pixelate|black ?box|box|hide|mute|silence|unmute|restore|cut|remove|delete"
@@ -147,6 +148,62 @@ _LABELS = {
     "plates": "license_plate",
 }
 """Singular nouns mask every match too ("blur the face" = all faces): fail closed for privacy."""
+
+_ON_SCREEN_SYNONYMS: dict[str, str] = {
+    "puppy": "dog",
+    "puppies": "dog",
+    "bike": "bicycle",
+    "bikes": "bicycle",
+    "motorbike": "motorcycle",
+    "motorbikes": "motorcycle",
+    "phone": "cell phone",
+    "phones": "cell phone",
+    "cellphone": "cell phone",
+    "cellphones": "cell phone",
+    "people": "person",
+    "someone": "person",
+    "anyone": "person",
+    "man": "person",
+    "men": "person",
+    "woman": "person",
+    "women": "person",
+    "guy": "person",
+    "guys": "person",
+    "buses": "bus",
+    "plate": "license_plate",
+    "plates": "license_plate",
+    "licence plate": "license_plate",
+    "licence plates": "license_plate",
+    "license plate": "license_plate",
+    "license plates": "license_plate",
+}
+"""Words a user says for a detector label that isn't just the label with an "s" (a plural of
+a label is found by ``_ON_SCREEN_NOUNS`` below, so it isn't repeated here)."""
+_ON_SCREEN_NOUNS: dict[str, str] = {
+    **{label: label for label in ON_SCREEN_LABELS},
+    **{f"{label}s": label for label in ON_SCREEN_LABELS},
+    **_ON_SCREEN_SYNONYMS,
+}
+"""Every noun a cut may name ("cut every part with the dog"), mapped to its detector label. Only
+these match: an unknown noun ("cut the parts with the sunset") isn't found by a label, so it
+falls through to the existing behaviour (asked about)."""
+_ON_SCREEN_NOUN = (
+    r"(" + "|".join(re.escape(n) for n in sorted(_ON_SCREEN_NOUNS, key=len, reverse=True)) + r")"
+)
+_ON_SCREEN_THING = rf"(?:an?\s+|the\s+)?{_ON_SCREEN_NOUN}"
+_ON_SCREEN_SEEN = r"\s+(?:appears|is on screen|shows up)"
+_ON_SCREEN = (
+    # "cut every part with the dog" (also "cut out the parts with a dog": _CUT takes "out")
+    re.compile(
+        r"(?:(?:every|all)\s+)?(?:the\s+)?(?:parts?|bits?|scenes?|sections?|moments?)\s+"
+        rf"(?:with|where|showing)\s+{_ON_SCREEN_THING}(?:{_ON_SCREEN_SEEN})?"
+    ),
+    # "cut wherever a dog appears"
+    re.compile(rf"wherever\s+{_ON_SCREEN_THING}{_ON_SCREEN_SEEN}"),
+)
+"""Cuts by what's on screen (F-22), matched against the text after the verb. A noun in
+``_ON_SCREEN_NOUNS`` only, so "cut the part where she talks about X" (no such noun) and "remove
+the dog" (no part/wherever phrase) never reach ``find_on_screen``."""
 
 
 class _Steps:
@@ -444,10 +501,22 @@ def _isolate(match: re.Match[str], steps: _Steps) -> Matched:
     return _scope(when)
 
 
+def _cut_on_screen(rest: str, steps: _Steps) -> Matched:
+    """``find_on_screen`` then ``cut_ranges`` on its ``$ref``, for "every part with the dog"."""
+    for pattern in _ON_SCREEN:
+        if match := pattern.fullmatch(rest.strip()):
+            find = steps.add("find_on_screen", {"label": _ON_SCREEN_NOUNS[match.group(1)]})
+            steps.add("cut_ranges", {"time_ranges": ref(find)})
+            return "timed"
+    return None
+
+
 def _cut(match: re.Match[str], steps: _Steps) -> Matched:
     if (spoken := _spoken(match.group(1), steps)) is not None:
         steps.add("cut_range", spoken)
         return "timed"
+    if (on_screen := _cut_on_screen(match.group(1), steps)) is not None:
+        return on_screen
     when = _time(match.group(1))
     if when is None or when is _NO_TIME or when == WHOLE_CLIP:  # never guess what to cut
         return None
