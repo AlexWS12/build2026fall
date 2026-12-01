@@ -1,7 +1,7 @@
 import { render, screen } from '@testing-library/react'
-import { expect, test } from 'vitest'
+import { describe, expect, test } from 'vitest'
 import type { TimelineState } from '../api/types'
-import { fallbackDuration } from './timeline'
+import { fallbackDuration, fromScreen, toScreen } from './timeline'
 import { TimelineView } from './TimelineView'
 
 const empty: TimelineState = {
@@ -41,7 +41,7 @@ test('an open-ended span runs to the end of the video', () => {
     cuts: [{ start: 20, end: null }],
   }
   render(<TimelineView state={openEnded} duration={40} />)
-  expect(screen.getByTitle('cut: 0:20–end')).toHaveStyle({ left: '50%', width: '50%' })
+  expect(screen.getByTitle('cut at 0:20 (source 0:20–end)')).toHaveStyle({ left: '50%', width: '50%' })
 })
 
 test('without a duration, fits the latest time in the state', () => {
@@ -204,4 +204,39 @@ test('standing rules are listed in plain words, with their time', () => {
       'Standing rules: blur every face (whole video); black box every license plate except id_me (0:10 on)',
     ),
   ).toBeInTheDocument()
+})
+
+describe('after a cut, times read on screen, as chat reads them (bug 3)', () => {
+  const cutTwoToFour: TimelineState = {
+    ...empty,
+    cuts: [{ start: 2, end: 4 }],
+    mutes: [{ start: 6, end: 8, op_id: 'op_2', request_id: 'r_2', speaker: null }],
+  }
+
+  test('source and on-screen time convert both ways, like the backend', () => {
+    expect(toScreen(cutTwoToFour, 1)).toBe(1)
+    expect(toScreen(cutTwoToFour, 3)).toBe(2) // inside the cut: at the cut point
+    expect(toScreen(cutTwoToFour, 6)).toBe(4)
+    expect(fromScreen(cutTwoToFour, 2)).toBe(4) // at the cut point: the frame after the cut
+    expect(fromScreen(cutTwoToFour, 4)).toBe(6)
+    const tail: TimelineState = { ...empty, cuts: [{ start: 8, end: null }] }
+    expect(fromScreen(tail, 9)).toBe(8)
+  })
+
+  test('span titles and the playhead give on-screen times', () => {
+    render(<TimelineView state={cutTwoToFour} duration={20} time={6} onSeek={() => {}} />)
+    // Still drawn where it is in the source: 6 s of 20.
+    expect(screen.getByTitle('mute all audio (op_2, r_2): 0:04–0:06')).toHaveStyle({ left: '30%' })
+    expect(screen.getByTitle('cut at 0:02 (source 0:02–0:04)')).toBeInTheDocument()
+    expect(screen.getByRole('slider', { name: 'Playhead' })).toHaveAttribute('aria-valuetext', '0:04')
+  })
+
+  test('the ruler is labelled in on-screen time up to what the export lasts', () => {
+    const { container } = render(<TimelineView state={cutTwoToFour} duration={20} />)
+    const labels = [...container.querySelectorAll('[aria-hidden="true"] > span')]
+      .map((el) => el.textContent)
+      .filter((text) => text && /^\d+:\d\d$/.test(text))
+    expect(labels).toEqual(['0:00', '0:04', '0:09', '0:13', '0:18'])
+    expect(screen.getByText(/0:18 after cuts/)).toBeInTheDocument()
+  })
 })
