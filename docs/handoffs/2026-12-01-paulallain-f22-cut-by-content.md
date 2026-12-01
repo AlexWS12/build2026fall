@@ -67,5 +67,5 @@ In the app, on a clip analysed with a COCO detector (the default `tv-frcnn-mobil
 - Later: descriptions via F-13 (`targets` ref, with unsure items left out), "mute where X is on screen", and "keep only the parts with X".
 
 ## Gotchas
-- **The whole-video check only looks at the new ranges**, as `cut_range` does. If earlier cuts plus the new ones remove everything, it isn't refused, but the preview shows 0:00 before anything applies.
+- **Earlier cuts count** (follow-up to the #88 review, branch `paulallain/f22-review-fixes`): `cut_range` and `cut_ranges` refuse a cut that, together with the cuts already made, would remove the whole video, and `find_on_screen` leaves out time that's already cut, so the reply never lists a 0:02–0:02 part. One existing API test (`cut the first half` then `cut 0:00 to 0:05` → "nothing to render") now sets up its empty timeline directly, because the second request is refused.
 - **Faces-only analysis:** "no dog was seen" may mean nobody looked for dogs. The cache doesn't record which detectors ran (D-026).
