@@ -4,7 +4,7 @@ date: 2026-11-30
 branch: paulallain/f54-virtual-camera
 features: [F-54]
 base: main @ 3527f8a (F-53 merged, #69 via #78)
-head: 3bf5ad0
+head: 676d822
 status: ready for review
 ---
 
@@ -26,6 +26,7 @@ Follows [the F-53 handoff](2026-11-30-paulallain-f53-live-pipeline.md).
 - **`live/sink.py`:**
   - `TeeSink` writes one stream to several sinks; it closes all of them even if one fails.
   - `check_frame` is now public, so `vcam.py` can share it.
+- **Fix to F-53 (webcam timestamps):** `WebcamSource` stamped frames with `time.monotonic()`, which ticks every 15.6 ms on Windows. Two frames handed over back to back got the same `t`, and the pipeline stopped the run (`frames must arrive in increasing stream time`). A 3-minute run in OBS stopped this way at about 80 s. It now uses `time.perf_counter()` and nudges a tie forward by 1 µs, with a test. This bug is on main too and would have cut the demo segment.
 - **CLI:**
   - `--sink vcam`. `-o` is optional with it and also records the MP4.
   - The camera opens before any output file exists, so a missing driver leaves nothing behind.
@@ -57,6 +58,7 @@ While it runs, pick **"OBS Virtual Camera"** as a camera in OBS ("Video Capture 
   - **What another app sees.** In run 2, 8 s were captured from "OBS Virtual Camera" with ffmpeg, the way a video app reads it. In all 8 frames sampled, one per second, the person was covered by a blurred box and the room was shown. In run 1, 5 frames sampled from the MP4 recording looked the same. The other frames weren't checked one by one.
   - **Cost.** The camera's own cost is the `send` time above. The fps differences against F-53's runs (20.2 fps without the camera) are within run-to-run variation, and run 2 also had ffmpeg encoding on the same laptop. No slowdown is shown.
 - **Odd sizes are refused** as a precaution (the OBS driver uses NV12, which is 4:2:0). It isn't verified on a device.
+- **In OBS:** OBS Studio 32.1.2 with a "Video Capture Device" source set to "OBS Virtual Camera", during a 3-minute run with the fix above. The user reports that it looked right: the feed was live and the person was masked. The run was stopped by hand, so it printed no summary and there are no numbers from it.
 - **Not tested:** macOS and Linux (v4l2loopback), Unity Capture, the RTX 5070, and the demo laptop.
 
 ## Decisions
