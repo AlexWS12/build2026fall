@@ -11,7 +11,7 @@ later detections of the same object continue.
 """
 
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -65,6 +65,12 @@ class Tracker(Protocol):
 
     def tracks(self) -> list[Track]: ...
 
+    def forget(self, before: float) -> None:
+        """Drop keyframes older than ``before`` seconds (live mode, F-53), so a long stream
+        doesn't keep every keyframe it ever saw. Linking carries on from the live state, so
+        tracks keep their ids and can continue after a forget. Optional for the batch path."""
+        ...
+
 
 class _TrackBuilder:
     """Collects keyframes per track and numbers tracks ``trk_1``, ``trk_2``... by first sighting,
@@ -74,9 +80,11 @@ class _TrackBuilder:
         self._settings = settings
         self._labels: dict[int, str] = {}
         self._keyframes: dict[int, list[Keyframe]] = defaultdict(list)
+        self._next_key = 1  # a counter, not len(_labels): forget can remove labels
 
     def new(self, label: str) -> int:
-        key = len(self._labels) + 1
+        key = self._next_key
+        self._next_key += 1
         self._labels[key] = label
         return key
 
@@ -84,6 +92,28 @@ class _TrackBuilder:
         self._keyframes[key].append(
             Keyframe(t=t, box=d.box, conf=round(d.conf, 4), state=self._settings.state(d.conf))
         )
+
+    def forget(self, before: float, keep_ids: Collection[int] | None = None) -> None:
+        """Drop keyframes with ``t < before`` from every track (live mode, F-53). Ids are never
+        reused: ``new`` counts on, even past tracks whose label was dropped. A track left with no
+        keyframes is left out of ``tracks()`` (a ``Track`` needs at least one keyframe) until its
+        next keyframe comes in under the same id.
+
+        ``keep_ids`` are the keys that can still get keyframes (the linker's live tracks, and the
+        ones a tracker still maps ids to). A track with no keyframes left whose key is not in
+        ``keep_ids`` loses its label too, so ``_labels`` stays bounded on a long stream. ``None``
+        keeps every label."""
+        for key in list(self._keyframes):
+            kept = [k for k in self._keyframes[key] if k.t >= before]
+            if kept:
+                self._keyframes[key] = kept
+            else:
+                del self._keyframes[key]
+        if keep_ids is None:
+            return
+        for key in list(self._labels):
+            if key not in self._keyframes and key not in keep_ids:
+                del self._labels[key]
 
     def tracks(self) -> list[Track]:
         return [
@@ -94,6 +124,7 @@ class _TrackBuilder:
                 keyframes=self._keyframes[key],
             )
             for key, label in self._labels.items()
+            if self._keyframes.get(key)
         ]
 
 
@@ -131,6 +162,10 @@ class _Linker:
         self._settings = settings
         self._builder = builder
         self._live: list[_Live] = []
+
+    def live_keys(self) -> set[int]:
+        """The keys of the tracks this linker may still extend."""
+        return {lv.key for lv in self._live}
 
     def link(self, t: float, detections: Sequence[Detection]) -> None:
         """Link the detections of the frame at ``t`` (already filtered with ``keeps``). Call it
@@ -205,6 +240,12 @@ class IouTracker:
     def tracks(self) -> list[Track]:
         return self._builder.tracks()
 
+    def forget(self, before: float) -> None:
+        """Live mode (F-53): drop keyframes older than ``before``. Linking uses the live state
+        (last box, velocity), not these keyframes, so tracks keep going after a forget. Labels
+        of tracks that are neither linked live nor left with keyframes are dropped."""
+        self._builder.forget(before, keep_ids=self._linker.live_keys())
+
 
 class ByteTracker:
     """ByteTrack from Roboflow ``trackers`` (Apache 2.0; D-015), one instance per label.
@@ -251,11 +292,17 @@ class ByteTracker:
         # lost_track_buffer / 30 s (trackers 2.7). So max_gap seconds = max_gap * 30, whatever
         # the stride, and the Kalman step is the real elapsed time.
         buffer = max(1, round(self.settings.max_gap * 30))
+        self._lost_buffer_s = buffer / 30.0
+        """ByteTrack's lost-track buffer in seconds: ``buffer`` frames at the 30 per second the
+        library counts in. It is a little longer than ``max_gap`` when the rounding goes up, or
+        when ``max_gap`` is under one frame, so ``forget`` keeps ids for the longer of the two."""
         self._make = lambda: ByteTrackTracker(lost_track_buffer=buffer)
         self._builder = _TrackBuilder(self.settings)
         self._linker = _Linker(self.settings, self._builder)
         self._per_label: dict[str, Any] = {}
         self._keys: dict[tuple[str, int], int] = {}
+        self._seen: dict[tuple[str, int], float] = {}
+        """When each ByteTrack id was last returned, so ``forget`` can drop ids it has lost."""
         self._last_t: float | None = None
 
     def update(self, t: float, detections: Sequence[Detection], size: tuple[int, int]) -> None:
@@ -307,6 +354,7 @@ class ByteTracker:
                 if key is None:
                     key = self._builder.new(label)
                 self._keys[(label, tid)] = key
+            self._seen[(label, tid)] = t
             self._builder.add(key, t, Detection(label, box, conf))
             returned.append(box)
         self._linker.retire_covered(t, label, returned, self.CONFIRMED_OVERLAP)
@@ -316,6 +364,22 @@ class ByteTracker:
 
     def tracks(self) -> list[Track]:
         return self._builder.tracks()
+
+    def forget(self, before: float) -> None:
+        """Live mode (F-53): drop keyframes older than ``before``. A track that continues keeps
+        its id: the ids ByteTrack still holds (returned within its lost-track buffer) stay in
+        ``_keys``, and so do the live stand-ins. Ids it has lost for longer are dropped from
+        ``_keys``, and so are the labels of tracks left with no keyframes."""
+        if self._last_t is not None:
+            # Keep an id as long as ByteTrack might still re-find it: the longer of max_gap and
+            # its lost-track buffer, so a re-found id never gets a new key.
+            gone_before = self._last_t - max(self.settings.max_gap, self._lost_buffer_s)
+            for pair, seen in list(self._seen.items()):
+                if seen < gone_before:
+                    del self._seen[pair]
+                    self._keys.pop(pair, None)
+        keep = self._linker.live_keys() | set(self._keys.values())
+        self._builder.forget(before, keep_ids=keep)
 
 
 TRACKERS: dict[str, type[IouTracker] | type[ByteTracker]] = {
