@@ -23,6 +23,9 @@ cpu = ["torch>=2.7", "torchvision>=0.22"]
 cu128 = ["torch>=2.7", "torchvision>=0.22"]
 # F-10b: what the app's Analyse button needs for YuNet faces on any machine (no GPU, no PyTorch).
 vision = ["opencv-python-headless>=4.9"]
+# F-54: the live virtual camera (`python -m vibe.live --sink vcam`). Opt-in and imported only when
+# used. pyvirtualcam is GPL-2.0 (D-029); on Windows it needs OBS Studio's virtual camera driver.
+vcam = ["pyvirtualcam>=0.15"]
 
 [dependency-groups]
 dev = [

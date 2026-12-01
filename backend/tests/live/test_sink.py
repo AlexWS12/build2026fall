@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from vibe.live.errors import LiveError
-from vibe.live.sink import FileSink, NullSink
+from vibe.live.sink import FileSink, NullSink, TeeSink
 from vibe.video import VideoReader, probe
 
 WIDTH, HEIGHT = 160, 120
@@ -104,3 +104,86 @@ def test_file_sink_close_twice_is_fine(tmp_path: Path) -> None:
 def test_file_sink_rejects_odd_sizes(tmp_path: Path) -> None:
     with pytest.raises(LiveError, match="even"):
         FileSink(tmp_path / "out.mp4", fps=FPS, size=(161, 120))
+
+
+class ClosingFailsSink(NullSink):
+    """A sink whose close marks it closed, then raises."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__()
+        self.message = message
+
+    def close(self) -> None:
+        super().close()
+        raise RuntimeError(self.message)
+
+
+class WritingFailsSink(NullSink):
+    """A sink whose write always raises."""
+
+    def write(self, image: np.ndarray, t: float) -> None:
+        raise LiveError("disk full")
+
+
+def test_tee_sink_writes_every_frame_to_every_sink_in_order() -> None:
+    first, second = NullSink(), NullSink()
+    tee = TeeSink(first, second)
+    assert tee.sinks == (first, second)
+    for n, t in enumerate([0.0, 0.5, 1.0]):
+        tee.write(gradient(n), t)
+    tee.close()
+
+    assert [t for t, _ in first.frames] == [0.0, 0.5, 1.0]
+    assert [t for t, _ in second.frames] == [0.0, 0.5, 1.0]
+    for n in range(3):
+        assert np.array_equal(first.frames[n][1], gradient(n))
+        assert np.array_equal(second.frames[n][1], gradient(n))
+
+
+def test_tee_sink_close_closes_every_sink() -> None:
+    sinks = [NullSink(), NullSink()]
+    TeeSink(*sinks).close()
+    assert all(sink.closed for sink in sinks)
+
+
+def test_tee_sink_close_still_closes_the_rest_and_reraises_the_first_error() -> None:
+    first = ClosingFailsSink("first")
+    second = ClosingFailsSink("second")
+    last = NullSink()
+    tee = TeeSink(first, second, last)
+    with pytest.raises(RuntimeError, match="^first$"):
+        tee.close()
+    assert first.closed and second.closed and last.closed
+
+
+def test_tee_sink_write_error_propagates() -> None:
+    tee = TeeSink(NullSink(), WritingFailsSink())
+    with pytest.raises(LiveError, match="disk full"):
+        tee.write(gradient(0), 0.0)
+
+
+def test_tee_sink_needs_at_least_one_sink() -> None:
+    with pytest.raises(LiveError, match="at least one"):
+        TeeSink()
+
+
+def test_tee_sink_close_twice_is_fine() -> None:
+    sink = NullSink()
+    tee = TeeSink(sink)
+    tee.close()
+    tee.close()
+    assert sink.closed
+
+
+def test_tee_sink_closes_on_exit_and_writes_a_file_and_memory_together(tmp_path: Path) -> None:
+    path = tmp_path / "both.mp4"
+    memory = NullSink()
+    count = 10
+    with TeeSink(FileSink(path, fps=FPS, size=(WIDTH, HEIGHT)), memory) as tee:
+        for n in range(count):
+            tee.write(gradient(n * 2), n / FPS)
+
+    assert memory.closed
+    assert len(memory.frames) == count
+    with VideoReader(path) as reader:
+        assert len(reader) == count

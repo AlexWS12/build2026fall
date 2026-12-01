@@ -214,7 +214,7 @@ def test_webcam_does_not_yield_the_frame_read_on_open_and_stamps_from_the_next(m
     clock = FakeClock()
     container = FakeAvContainer([0, 1, 2, 3], clock)
     monkeypatch.setattr(source_module.av, "open", lambda *args, **kwargs: container)
-    monkeypatch.setattr(source_module, "time", SimpleNamespace(monotonic=clock))
+    monkeypatch.setattr(source_module, "time", SimpleNamespace(monotonic=clock, perf_counter=clock))
 
     source = WebcamSource("cam", platform="linux")
     assert source.size == (FakeAvFrame.width, FakeAvFrame.height)
@@ -235,7 +235,11 @@ def test_webcam_retries_when_the_camera_says_try_again(monkeypatch) -> None:
     clock = FakeClock()
     container = FakeAvContainer([0, EAGAIN, EAGAIN, 1, EAGAIN, 2], clock)
     monkeypatch.setattr(source_module.av, "open", lambda *args, **kwargs: container)
-    monkeypatch.setattr(source_module, "time", SimpleNamespace(monotonic=clock, sleep=clock.sleep))
+    monkeypatch.setattr(
+        source_module,
+        "time",
+        SimpleNamespace(monotonic=clock, perf_counter=clock, sleep=clock.sleep),
+    )
 
     with WebcamSource("0", platform="darwin") as source:
         frames = list(source)
@@ -249,8 +253,28 @@ def test_webcam_gives_up_on_a_camera_that_keeps_saying_try_again(monkeypatch) ->
     script: list[int | str] = [0] + [EAGAIN] * 10_000
     container = FakeAvContainer(script, clock)
     monkeypatch.setattr(source_module.av, "open", lambda *args, **kwargs: container)
-    monkeypatch.setattr(source_module, "time", SimpleNamespace(monotonic=clock, sleep=clock.sleep))
+    monkeypatch.setattr(
+        source_module,
+        "time",
+        SimpleNamespace(monotonic=clock, perf_counter=clock, sleep=clock.sleep),
+    )
 
     with WebcamSource("0", platform="darwin") as source:
         with pytest.raises(LiveError, match="no frame for 5 s"):
             next(iter(source))
+
+
+def test_webcam_times_rise_even_when_the_clock_does_not_move(monkeypatch) -> None:
+    # On Windows the coarse clock can give two back-to-back frames the same reading; t must
+    # still rise strictly, or the pipeline refuses the second frame.
+    clock = FakeClock()
+    container = FakeAvContainer([0, 1, 2, 3], clock)
+    monkeypatch.setattr(source_module.av, "open", lambda *args, **kwargs: container)
+    frozen = SimpleNamespace(perf_counter=lambda: 7.0, monotonic=lambda: 7.0, sleep=clock.sleep)
+    monkeypatch.setattr(source_module, "time", frozen)
+
+    with WebcamSource("cam", platform="linux") as source:
+        times = [f.t for f in source]
+
+    assert len(times) == 3
+    assert all(later > earlier for earlier, later in zip(times, times[1:], strict=False))
