@@ -4,7 +4,7 @@ date: 2026-12-01
 branch: paulallain/f22-cut-by-content
 features: [F-22]
 base: main @ 48fd77d
-head: 00447fb
+head: 4415547
 status: ready for review
 ---
 
@@ -20,9 +20,9 @@ status: ready for review
 ## What changed
 - **`find_on_screen(label)`** returns the source-time ranges where detector tracks with that label are on screen.
   - It uses sure keyframes only (`uncertain` boxes never cause a cut), and ignores hand-drawn boxes.
-  - Stretches split at gaps over 1 s and merge across tracks. Anything shorter than 0.5 s is dropped. Ranges are padded by 0.25 s and rounded out to the 0.25 s grid. These numbers are not measured.
+  - Stretches split at gaps over 1 s and merge across tracks. Anything shorter than 0.5 s is dropped, counted, and mentioned in the reply ("Left in 1 brief sighting under half a second"). Ranges are padded by 0.25 s and rounded out to the 0.25 s grid. These numbers are not measured.
   - It refuses with a plain reason, and never cuts on a guess, when:
-    - the label is unknown (the reply lists the 80 COCO names plus `face` and `license_plate`);
+    - the label is unknown, after ignoring case and spaces (the reply lists the 80 COCO names plus `face` and `license_plate`);
     - the video has no analysis;
     - nothing with that label was seen, or nothing was seen clearly.
 - **`cut_ranges(time_ranges)`** writes one `Cut` per range in a single request, so undo brings them all back. It refuses ranges that together remove the whole video.
@@ -48,10 +48,10 @@ uv run python -m vibe.toolbox find_on_screen --tracks <tracks.json> --duration <
 In the app, on a clip analysed with a COCO detector (the default `tv-frcnn-mobile`), type "cut every part with the dog". The reply is a preview with the new length; Accept applies it, and Undo brings it all back.
 
 ## Results
-- **Tests:** `uv run pytest --ignore=tests/benchmark -q` passed: 2625 passed, 4 skipped before the last small fix. After it, `tests/agent` plus `tests/test_api_preview.py` give 788 passed. `ruff check` and `ruff format --check` are clean.
+- **Tests:** `uv run pytest --ignore=tests/benchmark -q` on main at `c1d5501`: 2623 passed, 4 skipped (Windows 11). `ruff check` and `ruff format --check` are clean.
 - **Real detections:** a 20 s webcam recording, analysed with `tv-frcnn-mobile` on the RTX 3050 Laptop (Windows 11).
   - "tv": 2 ranges, with 20 uncertain keyframes left out.
-  - "refrigerator": refused, because it had only uncertain keyframes.
+  - "refrigerator": refused, because it had only uncertain keyframes (this run came before short sightings were counted too).
   - "person" and "dog": refused as not seen. That recording was the masked live output, so the person was already blurred.
 - **Not tested:**
   - the full chat flow in the browser (the API preview test covers request, preview and accept);
