@@ -25,7 +25,7 @@ from typing import Protocol
 import numpy as np
 
 from vibe.live.errors import LiveError
-from vibe.live.sink import _check_frame
+from vibe.live.sink import check_frame
 
 logger = logging.getLogger(__name__)
 
@@ -156,7 +156,7 @@ class VirtualCamSink:
         the camera shows the frame at its own rate."""
         with self._lock:
             self._check_usable()
-        _check_frame(image, self._size)
+        check_frame(image, self._size)
         frame = np.array(image, copy=True)
         with self._lock:
             self._check_usable()

@@ -151,7 +151,7 @@ class FileSink:
     def write(self, image: np.ndarray, t: float) -> None:
         if self._closed:
             raise LiveError(f"write after close: {self.path.name} is already finished")
-        _check_frame(image, self.size)
+        check_frame(image, self.size)
         frame = to_bt709(image)
         frame.time_base = TIME_BASE
         frame.pts = self._last_pts = max(round(t * 1000), self._last_pts + 1)
@@ -220,7 +220,7 @@ class TeeSink:
         self.close()
 
 
-def _check_frame(image: np.ndarray, size: tuple[int, int]) -> None:
+def check_frame(image: np.ndarray, size: tuple[int, int]) -> None:
     """Raise ``LiveError`` unless ``image`` is RGB uint8 of the sink's size."""
     width, height = size
     expected = f"{height}x{width}x3 uint8 RGB"

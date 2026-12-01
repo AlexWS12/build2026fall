@@ -16,8 +16,9 @@ once before the first run, and keep OBS's own virtual camera off while this runs
 2 s, and at the end of the run. ``-o`` is optional with ``vcam``: if given, the run also records an
 MP4 to it, the same as ``--sink file``. The camera is opened before the MP4 is created, so a missing
 driver leaves no output behind.
-For a file, the run goes as fast as it can unless ``--realtime`` plays it at its own frame
-rate. An offline run waits for the pipeline rather than dropping frames, so nothing is dropped.
+For a file, the run goes as fast as it can unless ``--realtime`` (or ``--sink vcam``) plays it at
+its own frame rate. An offline run waits for the pipeline rather than dropping frames, so nothing
+is dropped.
 ``--max-seconds`` stops a run after that much wall time; ``--loop`` needs it, since a looping file
 never ends. Prints a summary; ``--metrics-json`` also writes the numbers and the hardware they came
 from as JSON.
@@ -158,7 +159,7 @@ def _open_source(args: argparse.Namespace) -> FrameSource:
         if not device:
             raise CliError("webcam:<device> needs a device, e.g. webcam:0")
         return WebcamSource(device)
-    return FileSource(Path(args.source), realtime=args.realtime, loop=args.loop)
+    return FileSource(Path(args.source), realtime=_plays_in_real_time(args), loop=args.loop)
 
 
 def _open_sink(args: argparse.Namespace, source: FrameSource) -> Any:
@@ -176,7 +177,7 @@ def _open_sink(args: argparse.Namespace, source: FrameSource) -> Any:
     try:
         recording = FileSink(args.output, fps=source.fps, size=source.size)
     except BaseException:
-        with contextlib.suppress(LiveError):
+        with contextlib.suppress(Exception):  # keep the recording's error, not the close's
             camera.close()
         raise
     return TeeSink(camera, recording)
@@ -202,7 +203,13 @@ def _destination(args: argparse.Namespace, camera: Any) -> str:
 def _is_offline_file(args: argparse.Namespace, source: FrameSource) -> bool:
     """True for a file not played in real time. It runs as fast as it can, so the capture thread
     must wait for room rather than drop frames; a webcam or a real-time file drops instead."""
-    return isinstance(source, FileSource) and not args.realtime
+    return isinstance(source, FileSource) and not _plays_in_real_time(args)
+
+
+def _plays_in_real_time(args: argparse.Namespace) -> bool:
+    """A file plays at its own frame rate with ``--realtime``, and always into the virtual camera:
+    the camera shows the newest frame at its own pace, so an unpaced file would fast-forward."""
+    return args.realtime or args.sink == "vcam"
 
 
 def _stats_dict(stats: PipelineStats) -> dict[str, Any]:
