@@ -81,10 +81,11 @@ STEADY_NOISE_WORDS = frozenset(
 """Steady sounds: ``denoise`` (F-33) is enough for them."""
 CLICK_WORDS = frozenset(
     "tap taps tapping click clicks clicking typing knock knocks knocking thump thumps "
-    "bump bumps sounds".split()
+    "bump bumps".split()
 )
-"""Short sounds (and "background sounds", which may be anything): ``denoise`` doesn't touch
-them, so they plan ``isolate_voice`` (F-34), which keeps the voices and turns the rest down."""
+"""Short sounds: ``denoise`` doesn't touch them, so they plan ``isolate_voice`` (F-34), which
+keeps the voices and turns the rest down. "background sounds" plans it too (see ``_sounds``),
+but a bare "sounds" isn't here: "mute the sounds" is about muting, not a noise."""
 NOISE_WORDS = STEADY_NOISE_WORDS | CLICK_WORDS
 VOICE_WORDS = frozenset("voice voices speech talking speakers dialogue".split())
 
@@ -164,7 +165,8 @@ class _Steps:
     def add_filter(self, tool: str, args: dict[str, Any]) -> None:
         """An audio filter step, once. ``isolate_voice`` already turns down steady noise, so
         "remove the noise and keep the voices" is one ``isolate_voice``, not a ``denoise`` too.
-        Only exact repeats merge: same literal range, or both the whole clip."""
+        Only exact repeats merge: the same literal range, the same time phrase (one shared
+        ``resolve_time`` step, see ``time_arg``), or both the whole clip."""
         same = [c for c in self.calls if c.tool in ("denoise", "isolate_voice") and c.args == args]
         if any(c.tool in (tool, "isolate_voice") for c in same):
             return
@@ -173,8 +175,13 @@ class _Steps:
         self.add(tool, args)
 
     def time_arg(self, phrase: TimeRange | str) -> dict[str, Any]:
-        """A literal range, or a ``resolve_time`` step and a ref to it."""
+        """A literal range, or a ``resolve_time`` step and a ref to it. A phrase said twice
+        ("... for the first half and ... for the first half") reuses the first step, so both
+        edits point at the same range and ``add_filter`` can see they repeat."""
         if isinstance(phrase, str):
+            for call in self.calls:
+                if call.tool == "resolve_time" and call.args == {"phrase": phrase}:
+                    return ref(call.step_id)
             return ref(self.add("resolve_time", {"phrase": phrase}))
         return phrase.model_dump(exclude_none=True)
 
@@ -418,7 +425,10 @@ def _sounds(match: re.Match[str], steps: _Steps) -> Matched:
         return None
     if verb in ("cut", "delete") and when is not _NO_TIME and when != WHOLE_CLIP:
         return None  # cut that part out, or filter it? Ask.
-    clicks = not CLICK_WORDS.isdisjoint(re.findall(r"[a-z]+", sounds))
+    # "background sounds" may be anything, so it gets the filter that covers short sounds too.
+    clicks = not CLICK_WORDS.isdisjoint(re.findall(r"[a-z]+", sounds)) or bool(
+        re.search(r"\bbackground\s+sounds?\b", sounds)
+    )
     steps.add_filter("isolate_voice" if clicks else "denoise", _time_args(when, steps))
     return _scope(when)
 
