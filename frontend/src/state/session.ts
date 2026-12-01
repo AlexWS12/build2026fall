@@ -13,6 +13,7 @@ import type {
   Track,
   Transcript,
 } from '../api/types'
+import { restoredExport, withNotes, type SavedProject } from './saved'
 
 /**
  * The editing session as one explicit state machine.
@@ -97,6 +98,8 @@ export interface Snapshot extends ReviewData, PendingData {
   tracks: Track[]
   analysed: boolean
   messages: ChatRecord[]
+  /** What this browser kept from an earlier visit (saved.ts): notes and the export link. */
+  saved?: SavedProject | null
 }
 
 export interface OpenProject extends ReviewData, PendingData {
@@ -166,8 +169,10 @@ export type SessionEvent =
       tracks: Track[] | null
       refreshError: string | null
     }
-  /** The activity in flight failed. `sync`, when the server could still be read, is the truth. */
-  | { type: 'activity_failed'; message: string; sync?: Sync }
+  /** The activity in flight failed. `sync`, when the server could still be read, is the truth.
+   * `quiet`: one the UI started by itself (bringing a transcript back on reopen), so the chat
+   * says nothing and the button that starts it stays offered. */
+  | { type: 'activity_failed'; message: string; sync?: Sync; quiet?: boolean }
 
 export const initialSession: Session = { status: 'empty', error: null }
 
@@ -401,8 +406,9 @@ function projectTransition(project: OpenProject, event: ProjectEvent): OpenProje
     }
     case 'activity_failed': {
       if (idle) return project
-      const failed: OpenProject =
-        activity.kind === 'exporting'
+      const failed: OpenProject = event.quiet
+        ? { ...project, activity: IDLE }
+        : activity.kind === 'exporting'
           ? { ...project, activity: IDLE, export: { kind: 'failed', message: event.message } }
           : {
               ...project,
@@ -441,9 +447,9 @@ function fromSnapshot(snapshot: Snapshot): OpenProject {
     pending: snapshot.pending,
     pendingError: snapshot.pendingError,
     transcript: null,
-    chat,
+    chat: withNotes(chat, snapshot.saved?.notes ?? []),
     activity: IDLE,
-    export: { kind: 'none' },
+    export: restoredExport(snapshot.saved?.export ?? null, snapshot.timeline),
   }
 }
 
