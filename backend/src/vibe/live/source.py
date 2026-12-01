@@ -7,6 +7,7 @@ whether the frames came from a file or a camera.
 
 import sys
 import time
+from collections import deque
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -157,6 +158,13 @@ def webcam_input(
     )
 
 
+READ_TIMEOUT = 5.0
+"""Seconds a webcam may answer "try again" (EAGAIN) before the read gives up."""
+
+EAGAIN_SLEEP = 0.002
+"""Seconds to wait before asking again after EAGAIN (well under a frame at 60 fps)."""
+
+
 class WebcamSource:
     """A real camera, read through PyAV.
 
@@ -186,7 +194,7 @@ class WebcamSource:
         try:
             self._stream = self._container.streams.video[0]
             self._stream.thread_type = "AUTO"
-            self._frames = self._container.decode(self._stream)
+            self._pending: deque[VideoFrame] = deque()
             first = self._next_av_frame()
         except (av.error.FFmpegError, IndexError) as e:
             self._container.close()
@@ -230,10 +238,38 @@ class WebcamSource:
             frame = self._next_av_frame()
 
     def _next_av_frame(self) -> VideoFrame | None:
-        try:
-            return next(self._frames, None)
-        except av.error.FFmpegError as e:
-            raise LiveError(f"webcam {self.device!r} stopped delivering frames: {e}") from e
+        """The next decoded frame, or None at the end of the stream.
+
+        Packets are read one at a time, each with a fresh ``demux`` call, instead of through one
+        long ``decode`` generator: macOS's AVFoundation answers "no frame ready yet" with EAGAIN
+        (``av.error.BlockingIOError``), and an exception ends a generator for good. EAGAIN is
+        retried for up to ``READ_TIMEOUT`` seconds; any other error, or a camera silent for that
+        long, raises ``LiveError``.
+        """
+        deadline = time.monotonic() + READ_TIMEOUT
+        while not self._pending:
+            try:
+                packet = next(self._container.demux(self._stream), None)
+            except av.error.BlockingIOError as e:
+                if time.monotonic() > deadline:
+                    raise LiveError(
+                        f"webcam {self.device!r} gave no frame for {READ_TIMEOUT:g} s: {e}"
+                    ) from e
+                time.sleep(EAGAIN_SLEEP)
+                continue
+            except av.error.FFmpegError as e:
+                raise LiveError(f"webcam {self.device!r} stopped delivering frames: {e}") from e
+            if packet is None:
+                return None
+            try:
+                self._pending.extend(packet.decode())
+            except av.error.FFmpegError as e:
+                raise LiveError(
+                    f"webcam {self.device!r} sent a frame that can't be decoded: {e}"
+                ) from e
+            if packet.size == 0 and not self._pending:
+                return None  # the flush packet at the end of the stream, with nothing left
+        return self._pending.popleft()
 
 
 def _format_fps(fps: float) -> str:
