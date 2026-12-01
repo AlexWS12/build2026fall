@@ -10,7 +10,7 @@ status: ready for review
 
 # macOS webcam: `WebcamSource` retries EAGAIN instead of ending the stream
 
-Found while testing F-52 on a MacBook (branch `eduardo/f52-identity`, PR after the demo). On macOS, `python -m vibe.live webcam:0 ...` (and anything else reading `WebcamSource`) stopped on the first frame after the one read on open, with `LiveError: webcam '0' stopped delivering frames: [Errno 35] Resource temporarily unavailable`. AVFoundation answers "no frame ready yet" with EAGAIN (`av.error.BlockingIOError`). The old reader pulled frames from a single `container.decode()` generator, and an exception ends a generator for good. F-53 was only run on a Windows webcam, where DirectShow blocks instead. It's a bug fix in F-53's file, with no shared files, so it fits the freeze.
+Found while testing F-52 on a MacBook (branch `eduardo/f52-identity`, PR #84). On macOS, `python -m vibe.live webcam:0 ...` (and anything else reading `WebcamSource`) stopped on the first frame after the one read on open, with `LiveError: webcam '0' stopped delivering frames: [Errno 35] Resource temporarily unavailable`. AVFoundation answers "no frame ready yet" with EAGAIN (`av.error.BlockingIOError`). The old reader pulled frames from a single `container.decode()` generator, and an exception ends a generator for good. F-53 was only run on a Windows webcam, where DirectShow blocks instead. It's a bug fix in F-53's file, with no shared files.
 
 ## What changed
 - **`live/source.py`, `WebcamSource._next_av_frame`:**
