@@ -58,6 +58,7 @@ from vibe.live.sink import FileSink, TeeSink
 from vibe.live.source import FileSource, FrameSource, WebcamSource
 from vibe.modules import doctor
 from vibe.modules.identity import EMBEDDERS, IdentityLabeler, load, make_embedder
+from vibe.modules.identity.tracks import MatchSettings
 from vibe.modules.vision.detection import NotInstalled
 from vibe.render import UnsupportedEdit
 from vibe.video import VideoError
@@ -304,7 +305,10 @@ def _identity(args: argparse.Namespace) -> IdentityLabeler | None:
     if args.identity is None:
         return None
     template = load(args.identity)  # FileNotFoundError says how to enroll
-    return IdentityLabeler(template, make_embedder(args.embedder))
+    # An identity lapses no later than the lookahead after its last match, so a shorter --delay
+    # can't leave a track counted as the enrolled person while an unsure face shows (#84 review).
+    settings = MatchSettings(max_age=min(MatchSettings.max_age, args.delay))
+    return IdentityLabeler(template, make_embedder(args.embedder), settings)
 
 
 def _check_identity(args: argparse.Namespace, state: TimelineState, labels: frozenset[str]) -> None:

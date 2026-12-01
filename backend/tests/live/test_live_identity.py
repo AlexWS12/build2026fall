@@ -80,10 +80,18 @@ def untouched(out: OutputFrame, region: tuple[slice, slice]) -> bool:
     return np.array_equal(out.image[region], make_frame(out.index).image[region])
 
 
+CONFIRMED_BY = 0.6
+"""The identity holds from its second match (frame 3, 0.1 s), never backwards (#84 review): the
+keyframe before that stays unidentified, and its mask holds HOLD_SECONDS (0.5 s) past it."""
+
+
 def test_only_the_enrolled_person_stays_visible() -> None:
     identity = IdentityLabeler(template_of(RED), StubEmbedder())
-    for out in drawn(run(identity)):
-        assert untouched(out, ME_BODY), f"me masked on frame {out.index}"
+    outs = drawn(run(identity))
+    assert not untouched(outs[0], ME_BODY), "me shown before the identity was confirmed"
+    for out in outs:
+        if out.t >= CONFIRMED_BY:
+            assert untouched(out, ME_BODY), f"me masked on frame {out.index}"
         assert not untouched(out, OTHER_BODY), f"other shown on frame {out.index}"
         assert not out.image[OTHER_FACE].any(), f"other's face not boxed on frame {out.index}"
     assert identity.stats.matches > 0 and identity.stats.no_matches > 0
@@ -98,7 +106,8 @@ def test_without_identity_everyone_is_masked() -> None:
 def test_the_template_decides_who_is_kept() -> None:
     for out in drawn(run(IdentityLabeler(template_of(BLUE), StubEmbedder()))):
         assert not out.image[ME_FACE].any()
-        assert untouched(out, OTHER_BODY)
+        if out.t >= CONFIRMED_BY:
+            assert untouched(out, OTHER_BODY)
 
 
 def test_a_template_of_nobody_on_camera_keeps_everyone_masked() -> None:

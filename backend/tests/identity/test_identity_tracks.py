@@ -163,3 +163,55 @@ def test_bad_settings_are_refused() -> None:
         MatchSettings(accept=0.1, reject=0.5)
     with pytest.raises(ValueError):
         MatchSettings(min_matches=0)
+
+
+# --- #84 review: the face must be the box's own -------------------------------------------------
+
+
+class _Finder:
+    def __init__(self, faces):
+        self.faces = faces
+
+    def setInputSize(self, size):  # noqa: N802 (OpenCV's name)
+        pass
+
+    def detect(self, crop):
+        return None, None if self.faces is None else np.array(self.faces, np.float32)
+
+
+class _Recognizer:
+    def alignCrop(self, crop, row):  # noqa: N802
+        return row
+
+    def feature(self, aligned):
+        return np.array([float(aligned[0]), float(aligned[1]), 1.0], np.float32)
+
+
+def _sface(faces):
+    from vibe.modules.identity.embedder import SFaceEmbedder
+
+    embedder = object.__new__(SFaceEmbedder)
+    embedder._finder, embedder._recognizer = _Finder(faces), _Recognizer()
+    return embedder
+
+
+IMAGE = np.zeros((200, 200, 3), np.uint8)
+BOX = (0.25, 0.25, 0.75, 0.75)  # 50..150 px; with the 50% margin the crop is 0..200
+
+
+def test_the_face_at_the_box_centre_is_used() -> None:
+    assert _sface([[80, 80, 40, 40]]).embed(IMAGE, BOX) is not None
+
+
+def test_a_neighbours_face_in_the_margin_is_unsure() -> None:
+    # Cheek to cheek: YuNet misses this box's face (profile) but finds the neighbour's, off to
+    # the side. Taking it would give this box the neighbour's identity.
+    assert _sface([[140, 80, 40, 40]]).embed(IMAGE, BOX) is None
+
+
+def test_two_faces_near_the_centre_are_unsure() -> None:
+    assert _sface([[78, 80, 40, 40], [84, 82, 40, 40]]).embed(IMAGE, BOX) is None
+
+
+def test_no_face_found_is_unsure() -> None:
+    assert _sface(None).embed(IMAGE, BOX) is None

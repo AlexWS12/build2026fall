@@ -72,11 +72,15 @@ class _Evidence:
     matches: int = 0
     tainted: bool = False
     last_match: float | None = None
+    since: float | None = None
+    """When the track first had enough matches to count as the enrolled person."""
 
-    def add(self, verdict: Verdict, t: float) -> None:
+    def add(self, verdict: Verdict, t: float, min_matches: int = 1) -> None:
         if verdict == "match":
             self.matches += 1
             self.last_match = t
+            if self.since is None and self.matches >= min_matches:
+                self.since = t
         elif verdict == "no_match":
             self.tainted = True
 
@@ -147,7 +151,7 @@ class IdentityLabeler:
         return verdict
 
     def _add(self, track_id: str, verdict: Verdict, t: float) -> None:
-        self._evidence.setdefault(track_id, _Evidence()).add(verdict, t)
+        self._evidence.setdefault(track_id, _Evidence()).add(verdict, t, self._settings.min_matches)
 
     def observe(self, t: float, image: np.ndarray, tracks: Sequence[Track]) -> None:
         """Check the face and person tracks detected at ``t`` (their newest keyframe is at
@@ -195,10 +199,23 @@ class IdentityLabeler:
         for track in tracks:
             evidence = self._evidence.get(track.track_id)
             holds = now is not None and evidence is not None and evidence.holds(now, self._settings)
-            identity = self._template.identity if holds else None
-            out.append(track if track.identity == identity else track.model_copy(
-                update={"identity": identity}
-            ))  # fmt: skip
+            if not holds:
+                out.append(track if track.identity is None else track.model_copy(
+                    update={"identity": None}
+                ))  # fmt: skip
+                continue
+            # The identity holds from the match that confirmed it, not backwards: the tracker
+            # may have given this id to someone else before (the live pipeline still renders
+            # frames from then). Earlier keyframes stay a track with no identity, so they stay
+            # masked; the renderer merges tracks that share an id.
+            assert evidence is not None and evidence.since is not None
+            before = [k for k in track.keyframes if k.t < evidence.since]
+            after = [k for k in track.keyframes if k.t >= evidence.since]
+            if before:
+                out.append(track.model_copy(update={"keyframes": before, "identity": None}))
+            if after:
+                identified = {"keyframes": after, "identity": self._template.identity}
+                out.append(track.model_copy(update=identified))
         return out
 
 

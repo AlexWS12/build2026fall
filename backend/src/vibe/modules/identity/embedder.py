@@ -19,12 +19,16 @@ from typing import Protocol
 
 import numpy as np
 
-from vibe.modules.vision.detection import Box, NotInstalled, iou
+from vibe.modules.vision.detection import Box, NotInstalled
 
 CROP_MARGIN = 0.5
 """The crop YuNet looks at, around the face box, as a fraction of the box's size on each side."""
 
 MIN_FACE_PIXELS = 24
+CENTER_TOLERANCE = 0.25
+"""How far from the box's centre, as a share of its width and height, the face YuNet finds in the
+crop may be. Live face boxes are grown around the face (``grow=2.2``), so the box's own face sits
+at its centre and a neighbour's is off to one side: a face found further out isn't this box's."""
 """A face box narrower or shorter than this (in pixels) is too small to embed: unsure."""
 
 
@@ -103,18 +107,20 @@ class SFaceEmbedder:
         _, faces = self._finder.detect(crop)
         if faces is None or len(faces) == 0:
             return None
-        # The face YuNet finds in the crop that overlaps the given box most. Nothing overlapping
-        # means the box isn't on a face YuNet can align: unsure.
-        cw, ch = cx2 - cx1, cy2 - cy1
-        target = ((x1 - cx1) / cw, (y1 - cy1) / ch, (x2 - cx1) / cw, (y2 - cy1) / ch)
-        best, best_iou = None, 0.0
-        for row in faces:
-            fx, fy, fw, fh = (float(v) for v in row[:4])
-            overlap = iou(target, (fx / cw, fy / ch, (fx + fw) / cw, (fy + fh) / ch))
-            if overlap > best_iou:
-                best, best_iou = row, overlap
-        if best is None:
+        # The box's own face: the one face YuNet finds near the box's centre. None there (a
+        # profile it can't align, with a neighbour's face in the margin), or more than one: unsure.
+        # Taking any overlapping face could give a bystander's box the enrolled person's face.
+        bcx, bcy = (x1 + x2) / 2 - cx1, (y1 + y2) / 2 - cy1
+        tol_x, tol_y = (x2 - x1) * CENTER_TOLERANCE, (y2 - y1) * CENTER_TOLERANCE
+        centred = [
+            row
+            for row in faces
+            if abs(float(row[0]) + float(row[2]) / 2 - bcx) <= tol_x
+            and abs(float(row[1]) + float(row[3]) / 2 - bcy) <= tol_y
+        ]
+        if len(centred) != 1:
             return None
+        best = centred[0]
         aligned = self._recognizer.alignCrop(crop, best)
         return unit(self._recognizer.feature(aligned))
 
