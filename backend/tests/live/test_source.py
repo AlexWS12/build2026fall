@@ -170,20 +170,41 @@ class FakeAvFrame:
         return np.full((self.height, self.width, 3), self.number, dtype=np.uint8)
 
 
-class FakeAvContainer:
-    """Decodes the given frame numbers. Each decoded frame takes one frame time on the fake
-    clock, as a camera would."""
+class FakePacket:
+    """One packet holding one frame, decoded when asked."""
 
-    def __init__(self, numbers: list[int], clock: FakeClock) -> None:
+    size = 1
+
+    def __init__(self, frame: FakeAvFrame) -> None:
+        self._frame = frame
+
+    def decode(self) -> list[FakeAvFrame]:
+        return [self._frame]
+
+
+EAGAIN = "EAGAIN"
+"""In a fake camera's script: the read answers "try again", as AVFoundation does on macOS."""
+
+
+class FakeAvContainer:
+    """Demuxes the given frame numbers, one packet per ``demux`` call (as ``WebcamSource`` reads
+    them). Each frame takes one frame time on the fake clock, as a camera would. ``EAGAIN`` in the
+    script raises PyAV's BlockingIOError for that read and takes a millisecond."""
+
+    def __init__(self, numbers: list[int | str], clock: FakeClock) -> None:
         self.streams = SimpleNamespace(video=[SimpleNamespace(thread_type=None)])
         self.closed = False
         self._numbers = iter(numbers)
         self._clock = clock
 
-    def decode(self, stream):
+    def demux(self, stream):
         for number in self._numbers:
+            if number == EAGAIN:
+                self._clock.now += 0.001
+                raise source_module.av.error.BlockingIOError(35, "Resource temporarily unavailable")
             self._clock.now += 1.0 / 30
-            yield FakeAvFrame(number)
+            yield FakePacket(FakeAvFrame(int(number)))
+            return
 
     def close(self) -> None:
         self.closed = True
@@ -207,3 +228,29 @@ def test_webcam_does_not_yield_the_frame_read_on_open_and_stamps_from_the_next(m
     assert frames[0].t == 0.0
     assert frames[1].t == pytest.approx(1.0 / 30)
     assert container.closed
+
+
+def test_webcam_retries_when_the_camera_says_try_again(monkeypatch) -> None:
+    # AVFoundation (macOS) answers EAGAIN while no frame is ready; that must not end the stream.
+    clock = FakeClock()
+    container = FakeAvContainer([0, EAGAIN, EAGAIN, 1, EAGAIN, 2], clock)
+    monkeypatch.setattr(source_module.av, "open", lambda *args, **kwargs: container)
+    monkeypatch.setattr(source_module, "time", SimpleNamespace(monotonic=clock, sleep=clock.sleep))
+
+    with WebcamSource("0", platform="darwin") as source:
+        frames = list(source)
+
+    assert [int(f.image[0, 0, 0]) for f in frames] == [1, 2]
+    assert len(clock.sleeps) == 3
+
+
+def test_webcam_gives_up_on_a_camera_that_keeps_saying_try_again(monkeypatch) -> None:
+    clock = FakeClock()
+    script: list[int | str] = [0] + [EAGAIN] * 10_000
+    container = FakeAvContainer(script, clock)
+    monkeypatch.setattr(source_module.av, "open", lambda *args, **kwargs: container)
+    monkeypatch.setattr(source_module, "time", SimpleNamespace(monotonic=clock, sleep=clock.sleep))
+
+    with WebcamSource("0", platform="darwin") as source:
+        with pytest.raises(LiveError, match="no frame for 5 s"):
+            next(iter(source))
