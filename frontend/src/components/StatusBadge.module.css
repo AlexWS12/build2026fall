@@ -30,3 +30,21 @@
 .down::before {
   background: var(--danger);
 }
+
+/* Below 1280 px wide the header can't fit every label on one row (bug C): while the backend
+   answers, the badge is just its dot. "unreachable" always shows in full. */
+@media (max-width: 1279px) {
+  .badge:not(.down) {
+    padding: 5px 9px;
+    gap: 0;
+  }
+
+  .badge:not(.down) .text {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+}
