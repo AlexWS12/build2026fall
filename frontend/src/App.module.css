@@ -102,14 +102,27 @@ button.pill:disabled {
   flex-direction: column;
   gap: 12px;
   min-height: 0;
+  /* On a short window the panels' minimums can add up past the column: scroll, don't overlap. */
+  overflow-y: auto;
 }
 
+/* The chat is where editing happens, so it takes the column's spare height; Review and Transcript
+   keep only what they need (their lists scroll, and both collapse to their title bar). */
 .chat {
-  flex: 1;
+  flex: 1 1 auto;
+  min-height: 300px;
+}
+
+.sidePanel {
+  flex: 0 0 auto;
 }
 
 .timeline {
   grid-area: timeline;
+  /* A video with many tracks has dozens of lanes. Without a cap the timeline's `auto` row grows
+     to fit them and squeezes the player, which then clips the picture. Past the cap the lanes
+     scroll inside the panel. */
+  max-height: min(40vh, 440px);
 }
 
 /* On a wide screen the editor fills the window and the chat scrolls inside its panel. */

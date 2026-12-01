@@ -13,6 +13,11 @@
   opacity: 0.45;
 }
 
+.count {
+  font-size: 0.75rem;
+  color: var(--faint);
+}
+
 .hint {
   margin: 0;
   font-size: 0.83rem;

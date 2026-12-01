@@ -135,7 +135,8 @@ export function ChatPanel({
             onReject={() => onReject?.()}
           />
         )}
-        {!disabled && !waiting && (
+        {/* Examples help a first request; after that they only take room from the conversation. */}
+        {!disabled && !waiting && entries.length === 0 && (
           <div className={styles.suggestions} aria-label="Examples">
             {SUGGESTIONS.map((text) => (
               <button
@@ -182,7 +183,6 @@ export function ChatPanel({
             </svg>
           </button>
         </form>
-        <p className={styles.hint}>Enter sends. Press / to jump here.</p>
       </div>
     </Panel>
   )

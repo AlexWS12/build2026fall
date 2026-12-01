@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import type { Transcript } from '../api/types'
 import { Panel } from './Panel'
 import styles from './TranscriptPanel.module.css'
@@ -8,7 +9,12 @@ const clock = (seconds: number) => {
   return `${Math.floor(cs / 6000)}:${((cs % 6000) / 100).toFixed(2).padStart(5, '0')}`
 }
 
-/** The video's transcript (F-31): made on request, then used by the agent for "where he says X". */
+const WHAT_FOR = 'Lets you cut or mute by what\'s said: "cut where he says hello".'
+
+/**
+ * The video's transcript (F-31): made on request, then used by the agent for "where he says X".
+ * Until there is one it is just a title bar with its button, so the chat keeps the room.
+ */
 export function TranscriptPanel({
   transcript,
   disabled,
@@ -28,14 +34,27 @@ export function TranscriptPanel({
   className?: string
   onTranscribe: () => void
 }) {
+  const [collapsed, setCollapsed] = useState(false)
+  const segments = transcript?.segments.length ?? 0
+  const hasContent = busy || !!error || transcript !== null
   return (
     <Panel
       title="Transcript"
       className={className}
+      badge={
+        transcript && segments > 0 ? (
+          <span className={styles.count}>
+            {segments} {segments === 1 ? 'line' : 'lines'}
+          </span>
+        ) : null
+      }
+      collapsed={collapsed}
+      onToggle={hasContent ? () => setCollapsed((c) => !c) : undefined}
       actions={
         <button
           type="button"
           className={styles.button}
+          title={WHAT_FOR}
           disabled={disabled || busy}
           onClick={onTranscribe}
         >
@@ -43,9 +62,8 @@ export function TranscriptPanel({
         </button>
       }
     >
-      {!transcript && !busy && !error && (
-        <p className={styles.hint}>Lets you cut or mute by what's said: "cut where he says hello".</p>
-      )}
+      {hasContent ? (
+        <>
       {busy && <p className={styles.hint}>Transcribing…</p>}
       {error && <p role="alert">{error}</p>}
       {transcript && transcript.segments.length === 0 && <p className={styles.hint}>No speech found.</p>}
@@ -71,6 +89,8 @@ export function TranscriptPanel({
           ))}
         </ol>
       )}
+        </>
+      ) : null}
     </Panel>
   )
 }
