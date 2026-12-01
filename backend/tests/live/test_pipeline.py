@@ -332,3 +332,15 @@ def test_without_fps_the_detection_interval_is_not_checked():
 def test_fps_must_be_positive():
     with pytest.raises(ValueError, match="fps"):
         LivePipeline(blackout_masker, analyzer_with(), delay=1.0, fps=0.0)
+
+
+def test_a_detection_exactly_hold_seconds_later_does_not_count():
+    # every=2 on frames at t = 0, 0.25, 0.75: detections at 0 and 0.75. The frame at 0.25 has its
+    # next detection exactly HOLD_SECONDS later, where the lead-in would hinge on float rounding,
+    # so it is masked whole instead.
+    frames = [
+        LiveFrame(index=i, t=t, image=make_frame(i).image) for i, t in enumerate((0.0, 0.25, 0.75))
+    ]
+    out = run(LivePipeline(blackout_masker, analyzer_with(every=2)), frames)
+    assert out[1].masked_whole
+    assert out[1].reason == REASON_DETECTION_GAP

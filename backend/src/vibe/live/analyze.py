@@ -112,7 +112,8 @@ class LiveAnalyzer:
         """Stream time of the earliest successful detection at or after ``t``, or None if there is
         none yet. Only the last ``keep`` seconds of detections are remembered, so an answer is
         never earlier than that; a ``t`` older than that may get a later detection back, which
-        for the pipeline's check only ever means a frame is masked, never shown."""
+        for the pipeline's check only ever means a frame is masked, never shown. ``LivePipeline``
+        makes sure ``keep`` covers the frames it asks about (``keep >= delay + hold + 1``)."""
         i = bisect_left(self._detections, t)
         return self._detections[i] if i < len(self._detections) else None
 

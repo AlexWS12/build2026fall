@@ -69,6 +69,10 @@ REASON_RENDER_FAILED = "render failed"
 # Float noise allowance when comparing stream times.
 _EPSILON = 1e-9
 
+_GAP_MARGIN = 1e-6
+"""How much sooner than ``HOLD_SECONDS`` the next detection must be, so float rounding can never
+let a frame through that the renderer's lead-in doesn't reach."""
+
 KEEP_MARGIN = 1.0
 """Seconds of keyframes the analyser must keep beyond ``delay + hold``. The renderer draws a
 frame at t by interpolating between the keyframes on both sides of t, so it needs one keyframe
@@ -296,7 +300,10 @@ class LivePipeline:
         This uses the renderer's HOLD_SECONDS, not ``self._hold``: the lead-in that covers a
         person before their first detection is the renderer's, and so is this window."""
         nearest = self._analyzer.next_detection_at_or_after(t)
-        return nearest is not None and nearest <= t + HOLD_SECONDS + _EPSILON
+        # The tolerance is on the safe side: the renderer's lead-in starts at d - HOLD_SECONDS and
+        # only covers t when that is <= t, so a detection exactly HOLD_SECONDS later must not
+        # count on float rounding.
+        return nearest is not None and nearest <= t + HOLD_SECONDS - _GAP_MARGIN
 
     def _forget_old_failures(self, t: float) -> None:
         # Frames leave in time order, so no later frame is within hold of a failure older than
