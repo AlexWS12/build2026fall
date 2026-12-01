@@ -13,6 +13,7 @@ import type {
   Track,
   Transcript,
 } from '../api/types'
+import { formatAt } from '../components/timeline'
 import { restoredExport, withNotes, type SavedProject } from './saved'
 
 /**
@@ -320,7 +321,7 @@ function projectTransition(project: OpenProject, event: ProjectEvent): OpenProje
       return { ...project, activity: { kind: 'trimming' } }
     case 'trim_settled': {
       if (activity.kind !== 'trimming') return project
-      const text = `Trimmed to ${clock(event.start)}–${clock(event.end)}.`
+      const text = `Trimmed to ${formatAt(event.start)}–${formatAt(event.end)}.`
       return synced(
         { ...project, activity: IDLE, chat: [...project.chat, { kind: 'note', id: nextId(project), text }] },
         event.sync,
@@ -459,14 +460,6 @@ const withProject = (
 ): Session => (project === session.project ? session : { ...session, project, error: null })
 
 /** Takes the server's timeline and history, and marks a finished export stale if they moved. */
-/** Seconds as M:SS, with tenths when there are some: 2 -> "0:02", 8.5 -> "0:08.5". */
-function clock(seconds: number): string {
-  const tenths = Math.round(seconds * 10)
-  const whole = Math.floor(tenths / 10)
-  const text = `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`
-  return tenths % 10 ? `${text}.${tenths % 10}` : text
-}
-
 function synced(project: OpenProject, sync: Sync): OpenProject {
   const moved = JSON.stringify(sync.timeline) !== JSON.stringify(project.timeline)
   const exported =

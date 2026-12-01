@@ -2,7 +2,7 @@ import { useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
 import type { Rule, TimelineState, Track } from '../api/types'
 import { Panel } from './Panel'
 import { outputDuration } from './preview'
-import { fallbackDuration, formatTime, fromScreen, keptRange, lanesOf, toScreen } from './timeline'
+import { fallbackDuration, formatAt, formatTime, fromScreen, keptRange, lanesOf, toScreen } from './timeline'
 import styles from './TimelineView.module.css'
 
 /** The trim handles move in tenths of a second, and never closer than that to each other. */
@@ -64,7 +64,7 @@ export function TimelineView({
     cut ? { at: fromScreen(state, f * output), label: f * output } : { at: f * total, label: f * total },
   )
   const range = (start: number, end: number | null) =>
-    `${formatTime(screen(start))}–${end === null ? 'end' : formatTime(screen(end))}`
+    `${formatAt(screen(start))}–${end === null ? 'end' : formatAt(screen(end))}`
 
   // What earlier trims (cuts at either end) left: the handles start there and can't leave it,
   // since only undo brings cut footage back. Handles moved for another video or before another
@@ -187,7 +187,7 @@ export function TimelineView({
             <span className={styles.trimActions}>
               {alreadyTrimmed && !pending && (
                 <span className={styles.trimNote}>
-                  Kept {formatTime(keptStart)}–{formatTime(keptEnd)}. Undo brings the rest back.
+                  Kept {formatAt(keptStart)}–{formatAt(keptEnd)}. Undo brings the rest back.
                 </span>
               )}
               <button
@@ -199,7 +199,7 @@ export function TimelineView({
                   setHandles(null)
                 }}
               >
-                {pending ? `Trim to ${formatTime(trim.start)}–${formatTime(trim.end)}` : 'Drag to trim'}
+                {pending ? `Trim to ${formatAt(trim.start)}–${formatAt(trim.end)}` : 'Drag to trim'}
               </button>
               {pending && (
                 <button type="button" className={styles.trimReset} onClick={() => setHandles(null)}>
@@ -244,8 +244,8 @@ export function TimelineView({
                           style={{ left: percent(span.start), width: percent(end - span.start) }}
                           title={
                             lane.kind === 'cut'
-                              ? `cut at ${formatTime(screen(span.start))} (source ${formatTime(span.start)}–${
-                                  span.end === null ? 'end' : formatTime(span.end)
+                              ? `cut at ${formatAt(screen(span.start))} (source ${formatAt(span.start)}–${
+                                  span.end === null ? 'end' : formatAt(span.end)
                                 })`
                               : `${span.label}: ${range(span.start, span.end)}`
                           }
@@ -296,7 +296,7 @@ function describeRule(rule: Rule): string {
     r === null || (r.start === 0 && r.end === null)
       ? 'whole video'
       : r.end === null
-        ? `${formatTime(r.start)} on`
-        : `${formatTime(r.start)}–${formatTime(r.end)}`
+        ? `${formatAt(r.start)} on`
+        : `${formatAt(r.start)}–${formatAt(r.end)}`
   return `${what}${except} (${when})`
 }

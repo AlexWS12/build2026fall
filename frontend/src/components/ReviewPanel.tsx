@@ -1,7 +1,7 @@
 import type { ReviewItem, ReviewReply, TimelineState, Track } from '../api/types'
 import { Panel } from './Panel'
 import styles from './ReviewPanel.module.css'
-import { formatTime, toScreen, trackNames } from './timeline'
+import { formatAt, toScreen, trackNames } from './timeline'
 
 const KIND_LABEL: Record<ReviewItem['kind'], string> = {
   lost: 'Target lost',
@@ -47,7 +47,7 @@ export function ReviewPanel({
       {review && review.items.length > 0 && (
         <ol className={styles.items} aria-label="Review items">
           {review.items.map((item) => {
-            const at = (t: number) => formatTime(state ? toScreen(state, t) : t)
+            const at = (t: number) => formatAt(state ? toScreen(state, t) : t)
             const range = `${at(item.start)}–${at(item.end)}`
             const who = names.get(item.track_id) ?? item.label ?? item.track_id
             const what = `${KIND_LABEL[item.kind]}, ${who}, ${range}`
