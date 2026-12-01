@@ -14,9 +14,12 @@ raw frame never leaves the pipeline.
 
 Modules: ``source`` (``LiveFrame``, ``FileSource``, ``WebcamSource``), ``analyze``
 (``LiveAnalyzer``), ``buffer`` (``DelayBuffer``), ``pipeline`` (``LivePipeline``, the fail-closed
-core), ``sink`` (``FileSink``, ``NullSink``), ``metrics`` (``LiveMetrics``), ``realtime``
-(``run_realtime``, the capture thread and the drop-oldest queue) and ``rules`` (``rule_masker``,
-``check_live_rules``: F-51's standing rules as the pipeline's ``Masker``). ``__main__`` is the CLI.
+core), ``sink`` (``FileSink``, ``NullSink``, ``TeeSink``), ``metrics``
+(``LiveMetrics``), ``realtime`` (``run_realtime``, the capture thread and the drop-oldest queue)
+and ``rules`` (``rule_masker``,
+``check_live_rules``: F-51's standing rules as the pipeline's ``Masker``). ``vibe.live.vcam``
+holds the virtual camera sink (F-54). It is not re-exported here, so the pyvirtualcam-adjacent
+code stays out of this import. ``__main__`` is the CLI.
 """
 
 from vibe.live.analyze import LiveAnalyzer
@@ -26,7 +29,7 @@ from vibe.live.metrics import LiveMetrics
 from vibe.live.pipeline import LivePipeline, Masker, OutputFrame
 from vibe.live.realtime import run_realtime
 from vibe.live.rules import check_live_rules, rule_masker
-from vibe.live.sink import FileSink, FrameSink, NullSink
+from vibe.live.sink import FileSink, FrameSink, NullSink, TeeSink
 from vibe.live.source import FileSource, FrameSource, LiveFrame, WebcamSource, webcam_input
 
 __all__ = [
@@ -43,6 +46,7 @@ __all__ = [
     "Masker",
     "NullSink",
     "OutputFrame",
+    "TeeSink",
     "WebcamSource",
     "check_live_rules",
     "rule_masker",

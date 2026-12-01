@@ -8,19 +8,29 @@ errors). ``--detectors`` is required and repeatable: each is a detector spec, th
 ``VisionAnalysis`` takes (``stub:color=red`` is the test detector and finds nothing real).
 
 ``--sink file`` (the default) writes an H.264 MP4 to ``-o``; ``--sink null`` keeps nothing and only
-counts. For a file, the run goes as fast as it can unless ``--realtime`` plays it at its own frame
+counts. ``--sink vcam`` (F-54) sends the masked frames to a virtual camera, so another app can use
+the live feed as its webcam. It needs OBS Studio's Virtual Camera driver on Windows (OBS 26+) and
+the extra: ``uv sync --inexact --extra vcam`` in ``backend/``. Start and stop OBS's virtual camera
+once before the first run, and keep OBS's own virtual camera off while this runs. The feed is about
+``--delay`` behind the input. It shows black before the first frame, while no frame has arrived for
+2 s, and at the end of the run. ``-o`` is optional with ``vcam``: if given, the run also records an
+MP4 to it, the same as ``--sink file``. The camera is opened before the MP4 is created, so a missing
+driver leaves no output behind.
+For a file, the run goes as fast as it can unless ``--realtime`` plays it at its own frame
 rate. An offline run waits for the pipeline rather than dropping frames, so nothing is dropped.
 ``--max-seconds`` stops a run after that much wall time; ``--loop`` needs it, since a looping file
 never ends. Prints a summary; ``--metrics-json`` also writes the numbers and the hardware they came
 from as JSON.
 
 Exit codes: 0 on a finished run, 2 for bad input (an unknown detector, a rule no detector can
-find, an unreadable log, a missing ``-o``, ``--loop`` without ``--max-seconds``, a ``--delay`` too
-short for ``--every`` and ``--hold``, an ``--every`` that detects less often than every 0.5 s),
-with the reason on stderr.
+find, an unreadable log, a missing ``-o`` for the file sink, an ``-o`` that is not an ``.mp4``,
+``--loop`` without ``--max-seconds``, a ``--delay`` too short for ``--every`` and ``--hold``, an
+``--every`` that detects less often than every 0.5 s, and for ``--sink vcam`` a missing vcam extra
+or OBS driver), with the reason on stderr.
 """
 
 import argparse
+import contextlib
 import dataclasses
 import json
 import sys
@@ -35,7 +45,7 @@ from vibe.live.metrics import LiveMetrics
 from vibe.live.pipeline import LivePipeline, PipelineStats
 from vibe.live.realtime import run_realtime
 from vibe.live.rules import check_live_rules, rule_masker
-from vibe.live.sink import FileSink
+from vibe.live.sink import FileSink, TeeSink
 from vibe.live.source import FileSource, FrameSource, WebcamSource
 from vibe.modules import doctor
 from vibe.modules.vision.detection import NotInstalled
@@ -90,8 +100,13 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--delay", type=float, default=1.0, help="lookahead in seconds")
     parser.add_argument("--hold", type=float, default=0.5, help="seconds a detection covers")
     parser.add_argument("--keep", type=float, default=5.0, help="seconds of keyframes kept")
-    parser.add_argument("--sink", choices=["file", "null"], default="file")
-    parser.add_argument("-o", "--output", type=Path, help="the .mp4 to write (file sink)")
+    parser.add_argument("--sink", choices=["file", "null", "vcam"], default="file")
+    parser.add_argument(
+        "-o",
+        "--output",
+        type=Path,
+        help="the .mp4 to write (file sink: required; vcam: optional, also records)",
+    )
     parser.add_argument("--realtime", action="store_true", help="play a file at its frame rate")
     parser.add_argument("--loop", action="store_true", help="loop a file (ends with --max-seconds)")
     parser.add_argument("--max-seconds", type=float, help="stop after this much wall time")
@@ -116,18 +131,25 @@ def _check_args(args: argparse.Namespace) -> None:
             "pass at least one detector with --detectors, e.g. --detectors stub:color=red "
             "(the test detector, which finds only red blocks)"
         )
-    if args.sink == "file":
-        if args.output is None:
+    if args.sink == "null":
+        if args.output is not None:
+            raise CliError("--sink null writes nothing, so -o/--output does nothing; drop one")
+        return
+    if args.output is None:
+        if args.sink == "file":
             raise CliError(
                 "the file sink needs -o/--output, the .mp4 to write (or use --sink null)"
             )
-        if args.output.suffix.lower() != ".mp4":
-            raise CliError(f"live output is an .mp4 file, got {args.output.name}")
-        if not args.source.startswith(WEBCAM_PREFIX):
-            if Path(args.output).resolve() == Path(args.source).resolve():
-                raise CliError(f"{args.output} is the source video: it would be overwritten")
-    elif args.output is not None:
-        raise CliError("--sink null writes nothing, so -o/--output does nothing; drop one")
+        return  # vcam without -o: the camera only
+    _check_output(args)
+
+
+def _check_output(args: argparse.Namespace) -> None:
+    if args.output.suffix.lower() != ".mp4":
+        raise CliError(f"live output is an .mp4 file, got {args.output.name}")
+    if not args.source.startswith(WEBCAM_PREFIX):
+        if Path(args.output).resolve() == Path(args.source).resolve():
+            raise CliError(f"{args.output} is the source video: it would be overwritten")
 
 
 def _open_source(args: argparse.Namespace) -> FrameSource:
@@ -142,7 +164,39 @@ def _open_source(args: argparse.Namespace) -> FrameSource:
 def _open_sink(args: argparse.Namespace, source: FrameSource) -> Any:
     if args.sink == "null":
         return _CountingSink()
-    return FileSink(args.output, fps=source.fps, size=source.size)
+    if args.sink == "file":
+        return FileSink(args.output, fps=source.fps, size=source.size)
+    # The camera opens first, so a missing driver fails before any output file exists. It is
+    # imported here, not at module level, so the CLI stays import-light.
+    from vibe.live.vcam import VirtualCamSink
+
+    camera = VirtualCamSink(fps=source.fps, size=source.size)
+    if args.output is None:
+        return camera
+    try:
+        recording = FileSink(args.output, fps=source.fps, size=source.size)
+    except BaseException:
+        with contextlib.suppress(LiveError):
+            camera.close()
+        raise
+    return TeeSink(camera, recording)
+
+
+def _virtual_camera(sink: Any) -> Any:
+    """The VirtualCamSink in an opened ``--sink vcam``: the sink itself, or one of a TeeSink's
+    sinks (F-54)."""
+    from vibe.live.vcam import VirtualCamSink
+
+    return next(s for s in getattr(sink, "sinks", (sink,)) if isinstance(s, VirtualCamSink))
+
+
+def _destination(args: argparse.Namespace, camera: Any) -> str:
+    if args.sink == "null":
+        return "null sink"
+    if args.sink == "file":
+        return str(args.output)
+    text = f'virtual camera "{camera.device}"'
+    return text if args.output is None else f"{text} (+ {args.output})"
 
 
 def _is_offline_file(args: argparse.Namespace, source: FrameSource) -> bool:
@@ -160,12 +214,17 @@ def _format_ms(value: float | None) -> str:
 
 
 def _format_summary(
-    args: argparse.Namespace, metrics: LiveMetrics, stats: PipelineStats, hardware: Any
+    source: str,
+    metrics: LiveMetrics,
+    stats: PipelineStats,
+    hardware: Any,
+    destination: str,
+    vcam_stats: dict[str, Any] | None,
 ) -> str:
     summary = metrics.summary()
     gpus = ", ".join(f"{g.name} {g.vram_gb} GB" for g in hardware.gpus) or "no NVIDIA GPU"
     lines = [
-        f"live run: {args.source} -> {args.output if args.sink == 'file' else 'null sink'}",
+        f"live run: {source} -> {destination}",
         f"hardware: {hardware.cpu}; {hardware.os}; GPU: {gpus}",
         f"frames in {stats.frames_in}, out {stats.frames_out}, dropped {summary['dropped']}",
     ]
@@ -175,6 +234,12 @@ def _format_summary(
     else:
         lines.append("masked whole: 0")
     lines.append(f"analysis errors: {stats.analysis_errors}")
+    if vcam_stats is not None:
+        lines.append(
+            f"virtual camera: sent {vcam_stats['sent']}, repeats {vcam_stats['repeats']}, "
+            f"black when stale {vcam_stats['stale_black']}, "
+            f"send p50 {_format_ms(vcam_stats['send_p50_ms'])}"
+        )
     for name, stage in summary["stages"].items():
         lines.append(
             f"stage {name}: {stage['count']} calls, p50 {_format_ms(stage['p50_ms'])}, "
@@ -206,6 +271,7 @@ def _run(args: argparse.Namespace) -> None:
     check_live_rules(state, analyzer.labels)
 
     source = _open_source(args)
+    sink: Any = None
     try:
         # Built after the source opens, because the delay is checked against its frame rate. Both
         # this and the sink refuse before any output file is created.
@@ -213,7 +279,12 @@ def _run(args: argparse.Namespace) -> None:
             rule_masker(state), analyzer, delay=args.delay, hold=args.hold, fps=source.fps
         )
         sink = _open_sink(args, source)
+        camera = _virtual_camera(sink) if args.sink == "vcam" else None
+        destination = _destination(args, camera)
     except BaseException:
+        if sink is not None:
+            with contextlib.suppress(Exception):
+                sink.close()
         source.close()
         raise
 
@@ -240,13 +311,16 @@ def _run(args: argparse.Namespace) -> None:
 
     stats = pipeline.stats
     hardware = doctor.probe()
-    print(_format_summary(args, metrics, stats, hardware))
+    vcam_stats = camera.stats if camera is not None else None
+    print(_format_summary(args.source, metrics, stats, hardware, destination, vcam_stats))
     if args.metrics_json is not None:
         report = {
             "hardware": hardware.as_dict(),
             "metrics": metrics.summary(),
             "pipeline": _stats_dict(stats),
         }
+        if vcam_stats is not None:
+            report["vcam"] = vcam_stats
         args.metrics_json.write_text(json.dumps(report, indent=2), encoding="utf-8")
 
 

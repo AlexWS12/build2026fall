@@ -3,13 +3,16 @@ square, the colour stub detector and a person rule. No model, GPU or network. Th
 are unpaced, so nothing here asserts a duration; the one run with a time limit only needs to end."""
 
 import json
+import time
 from pathlib import Path
 
 import numpy as np
 import pytest
 
 from vibe.contract import AddRule, Effect, OpLog, Rule
+from vibe.live import vcam
 from vibe.live.__main__ import main
+from vibe.live.errors import LiveError
 from vibe.live.sink import FileSink
 from vibe.video import VideoReader
 
@@ -222,3 +225,173 @@ def test_every_longer_than_the_hold_at_30_fps_is_exit_2_and_writes_nothing(
     assert code == 2
     assert "--every" in capsys.readouterr().err
     assert not out.exists()
+
+
+class FakeCamera:
+    """Stands in for a virtual camera: keeps a copy of every frame sent and opens no device."""
+
+    def __init__(self) -> None:
+        self.sent: list[np.ndarray] = []
+        self.closed = False
+
+    @property
+    def device(self) -> str:
+        return "OBS Virtual Camera"
+
+    def send(self, frame: np.ndarray) -> None:
+        self.sent.append(np.array(frame, copy=True))
+
+    def sleep_until_next_frame(self) -> None:
+        time.sleep(0.002)
+
+    def close(self) -> None:
+        self.closed = True
+
+
+@pytest.fixture
+def cameras(monkeypatch: pytest.MonkeyPatch) -> list[FakeCamera]:
+    """Every virtual camera the CLI opens is a FakeCamera; the list collects them."""
+    opened: list[FakeCamera] = []
+
+    def open_fake(width: int, height: int, fps: float) -> FakeCamera:
+        camera = FakeCamera()
+        opened.append(camera)
+        return camera
+
+    monkeypatch.setattr(vcam, "_open_camera", open_fake)
+    return opened
+
+
+def is_black(image: np.ndarray) -> bool:
+    return not image.any()
+
+
+def test_vcam_sends_only_black_or_masked_frames(
+    square_clip: Path,
+    person_rule_log: Path,
+    cameras: list[FakeCamera],
+    capsys: pytest.CaptureFixture,
+) -> None:
+    code = main(
+        [
+            str(square_clip),
+            "--log",
+            str(person_rule_log),
+            "--detectors",
+            "stub:color=red",
+            "--sink",
+            "vcam",
+        ]
+    )
+    assert code == 0
+    (camera,) = cameras
+    assert camera.sent, "the fake camera received no frames"
+    for image in camera.sent:
+        assert is_black(image) or not is_red(image).any()
+    assert camera.closed
+    summary = capsys.readouterr().out
+    assert 'virtual camera "' in summary
+    assert "virtual camera: sent " in summary
+
+
+def test_vcam_with_o_also_records_every_frame(
+    square_clip: Path,
+    person_rule_log: Path,
+    tmp_path: Path,
+    cameras: list[FakeCamera],
+    capsys: pytest.CaptureFixture,
+) -> None:
+    out = tmp_path / "out.mp4"
+    code = main(
+        [
+            str(square_clip),
+            "--log",
+            str(person_rule_log),
+            "--detectors",
+            "stub:color=red",
+            "--sink",
+            "vcam",
+            "-o",
+            str(out),
+        ]
+    )
+    assert code == 0
+    assert cameras[0].closed
+    summary = capsys.readouterr().out
+    assert f'-> virtual camera "OBS Virtual Camera" (+ {out})' in summary
+    with VideoReader(out) as reader:
+        assert len(reader) == FRAMES
+        for n in range(len(reader)):
+            assert not is_red(reader.read(n).image[SQUARE]).any()
+
+
+def test_a_missing_vcam_driver_is_exit_2_and_writes_no_output(
+    square_clip: Path,
+    person_rule_log: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture,
+) -> None:
+    def no_driver(width: int, height: int, fps: float) -> None:
+        raise LiveError("the virtual camera driver was not found: install OBS Studio")
+
+    monkeypatch.setattr(vcam, "_open_camera", no_driver)
+    out = tmp_path / "out.mp4"
+    code = main(
+        [
+            str(square_clip),
+            "--log",
+            str(person_rule_log),
+            "--detectors",
+            "stub:color=red",
+            "--sink",
+            "vcam",
+            "-o",
+            str(out),
+        ]
+    )
+    assert code == 2
+    assert "OBS" in capsys.readouterr().err
+    assert not out.exists()
+
+
+def test_vcam_output_must_be_an_mp4(
+    square_clip: Path,
+    tmp_path: Path,
+    cameras: list[FakeCamera],
+    capsys: pytest.CaptureFixture,
+) -> None:
+    out = tmp_path / "out.mov"
+    code = main(
+        [str(square_clip), "--detectors", "stub:color=red", "--sink", "vcam", "-o", str(out)]
+    )
+    assert code == 2
+    assert ".mp4" in capsys.readouterr().err
+    assert cameras == []
+    assert not out.exists()
+
+
+def test_metrics_json_has_vcam_stats_when_vcam_is_used(
+    square_clip: Path,
+    person_rule_log: Path,
+    tmp_path: Path,
+    cameras: list[FakeCamera],
+) -> None:
+    metrics_path = tmp_path / "metrics.json"
+    code = main(
+        [
+            str(square_clip),
+            "--log",
+            str(person_rule_log),
+            "--detectors",
+            "stub:color=red",
+            "--sink",
+            "vcam",
+            "--metrics-json",
+            str(metrics_path),
+        ]
+    )
+    assert code == 0
+    report = json.loads(metrics_path.read_text(encoding="utf-8"))
+    assert set(report["vcam"]) == {"sent", "repeats", "stale_black", "send_p50_ms"}
+    assert report["vcam"]["sent"] > 0
