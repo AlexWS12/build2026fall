@@ -267,3 +267,69 @@ def test_a_dog_seen_inside_an_earlier_cut_is_not_listed_in_the_reply() -> None:
     found = done.steps[0].result
     assert found is not None and len(found["time_ranges"]) == 1
     assert describe(plan, done).startswith("Cut the part where a dog is on screen (")
+
+
+# --- Cuts by a described person (F-22 with F-13) -------------------------------------------
+
+
+class _Verdicts:
+    """The F-13 judge without a model: a fixed verdict per track id."""
+
+    def __init__(self, verdicts: dict[str, str]) -> None:
+        self.verdicts = verdicts
+
+    def ask(self, tracks, description, scene=None):
+        return self.verdicts
+
+
+def person_track(track_id: str, start: float, end: float) -> Track:
+    return dog_track(track_id, half_seconds(start, end)).model_copy(update={"label": "person"})
+
+
+def person_cuts(verdicts: dict[str, str]) -> tuple[bool, str]:
+    people = [
+        person_track("trk_1", 4.25, 8.75),
+        person_track("trk_2", 12.25, 14.75),
+        person_track("trk_3", 20.25, 21.75),
+    ]
+    return said(
+        "cut every part with the person in red", tracks=people, describer=_Verdicts(verdicts)
+    )
+
+
+def test_a_described_cut_names_the_person_and_each_part() -> None:
+    ok, reply = person_cuts({"trk_1": "yes", "trk_2": "no", "trk_3": "yes"})
+
+    assert ok, reply
+    assert reply == "Cut 2 parts where the person in red is on screen (0:04–0:09, 0:20–0:22)."
+
+
+@pytest.mark.parametrize(
+    ("verdicts", "left_in"),
+    [
+        ({"trk_1": "yes", "trk_2": "unsure", "trk_3": "no"}, "1 person"),
+        ({"trk_1": "yes"}, "2 people"),  # no answer is unsure too
+    ],
+)
+def test_a_described_cut_says_who_it_left_in_because_it_wasnt_sure(
+    verdicts: dict[str, str], left_in: str
+) -> None:
+    ok, reply = person_cuts(verdicts)
+
+    assert ok, reply
+    assert reply.startswith("Cut the part where the person in red is on screen (0:04–0:09).")
+    assert reply.endswith(f" Left in {left_in} who might also be in red.")
+
+
+def test_a_described_cut_with_nobody_sure_writes_nothing_and_says_why() -> None:
+    log = OpLog()
+    ok, reply = said(
+        "cut every part with the person in red",
+        log,
+        tracks=[person_track("trk_1", 4.25, 8.75)],
+        describer=_Verdicts({"trk_1": "unsure"}),
+    )
+
+    assert not ok
+    assert "surely matches 'in red'" in reply
+    assert list(log) == []

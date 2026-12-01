@@ -249,3 +249,113 @@ def test_a_padding_sliver_beside_an_earlier_cut_is_not_listed() -> None:
     # which is only padding, not a sighting.
     result = find_after_cuts([track("trk_1", [5.0, 5.5, 6.0, 6.5, 7.0])], [(5.0, 7.2)])
     assert spans(result) == [(4.75, 5.0)]
+
+
+# --- With a description (F-22 with F-13): sure matches only ------------------------------
+
+
+class FakeDescriber:
+    """Answers with fixed verdicts and records what it was asked."""
+
+    def __init__(self, verdicts: dict[str, str] | None = None, error: Exception | None = None):
+        self.verdicts, self.error = verdicts or {}, error
+        self.asked: list[tuple[list[str], str, list[str] | None]] = []
+
+    def ask(self, tracks, description, scene=None):
+        scene_ids = None if scene is None else [t.track_id for t in scene]
+        self.asked.append(([t.track_id for t in tracks], description, scene_ids))
+        if self.error is not None:
+            raise self.error
+        return self.verdicts
+
+
+PEOPLE = [
+    track("trk_p1", [2.0, 2.5, 3.0], label="person"),
+    track("trk_p2", [10.0, 10.5, 11.0], label="person"),
+    track("trk_p3", [20.0, 20.5, 21.0], label="person"),
+    track("trk_d1", [30.0, 30.5, 31.0]),  # a dog: not asked about
+]
+IN_RED = {"label": "person", "description": "in red"}
+
+
+def find_described(describer: FakeDescriber | None, tracks: list[Track] = PEOPLE, **args):
+    ctx = ToolContext("req_1", "agent", duration=60.0, tracks=tracks, describer=describer)
+    return call_tool("find_on_screen", {**IN_RED, **args}, ctx)
+
+
+def test_a_description_keeps_only_the_sure_matches_and_counts_the_unsure() -> None:
+    # p1 surely in red, p2 unsure (no answer), p3 surely not.
+    describer = FakeDescriber({"trk_p1": "yes", "trk_p3": "no"})
+
+    result = find_described(describer)
+
+    assert spans(result) == [(1.75, 3.25)]
+    assert result.track_ids == ["trk_p1"]
+    assert result.left_out_unsure == 1
+
+
+def test_only_tracks_with_the_label_are_judged_with_every_track_as_the_scene() -> None:
+    describer = FakeDescriber({"trk_p1": "yes"})
+
+    find_described(describer)
+
+    assert describer.asked == [
+        (["trk_p1", "trk_p2", "trk_p3"], "in red", [t.track_id for t in PEOPLE])
+    ]
+
+
+def test_hand_drawn_tracks_are_not_judged_or_cut() -> None:
+    drawn = track("trk_u1", [40.0, 40.5, 41.0], label="person", source="user")
+    describer = FakeDescriber({"trk_p1": "yes", "trk_u1": "yes"})
+
+    result = find_described(describer, [*PEOPLE, drawn])
+
+    assert "trk_u1" not in describer.asked[0][0]
+    assert result.track_ids == ["trk_p1"]
+
+
+def test_nobody_sure_but_some_unsure_cuts_nothing_and_says_how_many_might() -> None:
+    describer = FakeDescriber({"trk_p1": "unsure", "trk_p3": "no"})  # p2: no answer
+
+    with pytest.raises(ToolError, match=r"no person surely matches 'in red' \(2 might\)"):
+        find_described(describer)
+
+
+def test_nobody_matching_is_refused_as_not_seen() -> None:
+    describer = FakeDescriber({"trk_p1": "no", "trk_p2": "no", "trk_p3": "no"})
+
+    with pytest.raises(ToolError, match="no person in red was seen on screen"):
+        find_described(describer)
+
+
+def test_a_description_with_nothing_to_look_is_refused() -> None:
+    with pytest.raises(ToolError, match="nothing here can look at the video"):
+        find_described(None)
+
+
+def test_a_describer_that_cant_look_is_a_refusal_not_an_empty_answer() -> None:
+    from vibe.toolbox import DescriberError
+
+    describer = FakeDescriber(error=DescriberError("video unreadable"))
+
+    with pytest.raises(ToolError, match="couldn't check 'in red': video unreadable"):
+        find_described(describer)
+
+
+def test_without_a_description_nobody_is_asked_and_nothing_is_unsure() -> None:
+    describer = FakeDescriber()
+    ctx = ToolContext("req_1", "agent", duration=60.0, tracks=PEOPLE, describer=describer)
+
+    result = call_tool("find_on_screen", {"label": "person"}, ctx)
+
+    assert describer.asked == []
+    assert result.left_out_unsure == 0
+    assert len(result.time_ranges) == 3
+
+
+def test_the_label_is_checked_before_anything_is_judged() -> None:
+    describer = FakeDescriber({"trk_p1": "yes"})
+
+    with pytest.raises(ToolError, match="can't find 'unicorn' on screen"):
+        find_described(describer, label="unicorn")
+    assert describer.asked == []

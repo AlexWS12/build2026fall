@@ -197,6 +197,21 @@ _ON_SCREEN = (
 """Cuts by what's on screen (F-22), matched against the text after the verb. A noun in
 ``_ON_SCREEN_NOUNS`` only, so "cut the part where she talks about X" (no such noun) and "remove
 the dog" (no part/wherever phrase) never reach ``find_on_screen``."""
+_ON_SCREEN_PERSON = (
+    r"(?:an?\s+|the\s+)?(?:person|people)\s+((?:in|wearing|with|dressed\s+in)\s+.+?)"
+)
+_ON_SCREEN_DESCRIBED = (
+    # "cut every part with the person in red"
+    re.compile(
+        r"(?:(?:every|all)\s+)?(?:the\s+)?(?:parts?|bits?|scenes?|sections?|moments?)\s+"
+        rf"(?:with|where|showing)\s+{_ON_SCREEN_PERSON}(?:{_ON_SCREEN_SEEN})?"
+    ),
+    # "cut wherever the person in red appears"
+    re.compile(rf"wherever\s+{_ON_SCREEN_PERSON}{_ON_SCREEN_SEEN}"),
+)
+"""Cuts by a described person (F-22 with F-13): "the parts with the person in red". People only,
+like masks (``_DESCRIBED``). The description is checked by ``_is_description``; anything else
+("the person on the left", "the person in red from 0:10") is asked about."""
 
 
 class _Steps:
@@ -317,6 +332,16 @@ look. The template declines, so the planner asks or the LLM reads it, instead of
 description nobody gave."""
 
 
+def _is_description(description: str) -> bool:
+    """Whether ``description`` ("in red", "wearing a hat") is only about how someone looks, so a
+    judge can check it. Masks (``_described``) and cuts (``_cut_on_screen``) take the same ones."""
+    words = [w for w in (word.strip(",") for word in description.split()) if w]
+    if len(words) < 2 or words[-1] in _DANGLING:
+        return False  # "with the" before a time, or "in" alone: nothing to look for
+    # A second time ("... from 0:10 to 0:20 and from 0:30"), a place, an effect: not a look.
+    return not (set(words) & _NOT_A_DESCRIPTION or _TIME_WORDS.search(description))
+
+
 def _described(rest: str, verb: str, steps: _Steps) -> tuple[str, object, bool] | None:
     """Split "in red from 0:10 to 0:20" into a ``find_by_description`` step, its time, and
     whether the mask should follow the target (``add_mask``'s ``while_tracked``).
@@ -344,11 +369,9 @@ def _described(rest: str, verb: str, steps: _Steps) -> tuple[str, object, bool] 
         rest, before_time = _cut_sure_only(" ".join(words).rstrip(" ,"))
         words, sure_only = rest.split(), sure_only or before_time
     description = " ".join(words).strip(" ,")  # the user's words, commas inside included
+    if not _is_description(description):
+        return None
     words = [w for w in (word.strip(",") for word in words) if w]
-    if len(words) < 2 or words[-1] in _DANGLING:
-        return None  # "with the" before a time, or "in" alone: nothing to look for
-    if set(words) & _NOT_A_DESCRIPTION or _TIME_WORDS.search(description):
-        return None  # a second time ("... from 0:10 to 0:20 and from 0:30"), a place, an effect
     if verb.endswith("box") and words == ["in", "black"]:
         return None  # "box everyone in black": a black box, or the people in black?
     if exclude and sure_only:
@@ -499,6 +522,16 @@ def _cut_on_screen(rest: str, steps: _Steps) -> Matched:
     for pattern in _ON_SCREEN:
         if match := pattern.fullmatch(rest.strip()):
             find = steps.add("find_on_screen", {"label": _ON_SCREEN_NOUNS[match.group(1)]})
+            steps.add("cut_ranges", {"time_ranges": ref(find)})
+            return "timed"
+    for pattern in _ON_SCREEN_DESCRIBED:
+        if match := pattern.fullmatch(rest.strip()):
+            # A cut only ever takes sure matches, so "only if sure" adds nothing: drop it.
+            description = _cut_sure_only(match.group(1))[0].strip(" ,")
+            if not _is_description(description):
+                return None
+            args = {"label": "person", "description": description}
+            find = steps.add("find_on_screen", args)
             steps.add("cut_ranges", {"time_ranges": ref(find)})
             return "timed"
     return None

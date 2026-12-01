@@ -27,6 +27,7 @@ from vibe.contract import (
     RemoveRule,
     Rule,
     TimeRange,
+    Track,
     Undo,
     Unmute,
 )
@@ -242,6 +243,13 @@ class FindOnScreenArgs(Model):
         min_length=1,
         description='A detector label to find on screen: "dog", "car", "face", "license_plate".',
     )
+    description: str | None = Field(
+        default=None,
+        min_length=1,
+        description="Optional: only the tracks with the label that match this, as the user said "
+        'it ("in red", "wearing a hat"). Only sure matches count; unsure tracks are left in '
+        "the video and counted, so no cut rests on a guess.",
+    )
 
 
 class FindOnScreenResult(Model):
@@ -259,6 +267,33 @@ class FindOnScreenResult(Model):
         description="Sure sightings shorter than ONSCREEN_MIN_S, left in the video (likely false "
         "detections, but they may be real brief appearances).",
     )
+    left_out_unsure: int = Field(
+        default=0,
+        description="With a description: tracks the judge was unsure match it, left in the video.",
+    )
+
+
+def _sure_matches(
+    name: str, label: str, description: str, found: list[Track], ctx: ToolContext
+) -> tuple[list[Track], int]:
+    """The tracks in ``found`` the describer surely says match ``description``, and how many it
+    was unsure of. A cut removes footage, so unlike a mask it only takes sure answers (D-030)."""
+    if ctx.describer is None:
+        raise ToolError(f"{name}: nothing here can look at the video to check {description!r}")
+    try:
+        verdicts = ctx.describer.ask(found, description, ctx.tracks)
+    except DescriberError as exc:
+        raise ToolError(f"{name}: couldn't check {description!r}: {exc}") from None
+    sure = [t for t in found if verdicts.get(t.track_id) == "yes"]
+    unsure = sum(verdicts.get(t.track_id, "unsure") not in ("yes", "no") for t in found)
+    if not sure and unsure:
+        raise ToolError(
+            f"{name}: no {label} surely matches {description!r} ({unsure} might), and a cut "
+            "only takes sure matches"
+        )
+    if not sure:
+        raise ToolError(f"{name}: no {label} {description} was seen on screen")
+    return sure, unsure
 
 
 def _stretches(track_id: str, times: Sequence[float]) -> list[tuple[float, float, str]]:
@@ -300,6 +335,11 @@ def _uncut_pieces(start: float, end: float, cuts: Sequence[TimeRange]) -> list[t
 def find_on_screen(args: FindOnScreenArgs, ctx: ToolContext) -> FindOnScreenResult:
     """Where a detector saw ``label``, as source-time ranges for ``cut_ranges``.
 
+    With a ``description`` ("in red"), only the tracks the describer surely says match it count
+    (F-13's judge); unsure ones stay in the video and are counted, and if none is sure, nothing
+    is cut. Masks take unsure tracks too (privacy fails closed); a cut removes footage, so it
+    doesn't rest on a guess, the same rule as uncertain keyframes below.
+
     Only detector tracks count: a box drawn by hand says where a person put it, not what the
     detector saw. Uncertain keyframes are left out and counted, so a cut never rests on a guess.
     The sure keyframes make stretches on screen; stretches close together join across tracks,
@@ -322,6 +362,9 @@ def find_on_screen(args: FindOnScreenArgs, ctx: ToolContext) -> FindOnScreenResu
             f"{name}: no {label} was seen on screen; if the video was analysed for faces "
             f"only, re-analyse it with a detector that finds {label}"
         )
+    unsure_tracks = 0
+    if args.description is not None:
+        found, unsure_tracks = _sure_matches(name, label, args.description, found, ctx)
     uncertain = 0
     stretches: list[tuple[float, float, str]] = []
     for track in found:
@@ -374,6 +417,7 @@ def find_on_screen(args: FindOnScreenArgs, ctx: ToolContext) -> FindOnScreenResu
         count=len(ids),
         left_out_uncertain=uncertain,
         left_out_short=short,
+        left_out_unsure=unsure_tracks,
     )
 
 
