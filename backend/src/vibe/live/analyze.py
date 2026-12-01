@@ -11,6 +11,8 @@ be local (``stub`` or a model on this machine) so nothing here touches the netwo
 decided where the detectors are chosen, not here.
 """
 
+from bisect import bisect_left
+from collections import deque
 from collections.abc import Sequence
 
 from vibe.contract import Track
@@ -54,6 +56,9 @@ class LiveAnalyzer:
         self._seen = 0
         self._last_detection_t: float | None = None
         self._latest_t: float | None = None
+        # Stream times of the successful detections in the last ``keep`` seconds, oldest first.
+        # Failed detections are not recorded, so a gap in this list is a gap in coverage.
+        self._detections: deque[float] = deque()
 
     @classmethod
     def from_specs(
@@ -98,6 +103,18 @@ class LiveAnalyzer:
         self._tracker.update(frame.t, found, (width, height))
         self._tracker.forget(frame.t - self._keep)
         self._last_detection_t = frame.t
+        self._detections.append(frame.t)
+        cutoff = frame.t - self._keep  # the same window the tracker just forgot before
+        while self._detections and self._detections[0] < cutoff:
+            self._detections.popleft()
+
+    def next_detection_at_or_after(self, t: float) -> float | None:
+        """Stream time of the earliest successful detection at or after ``t``, or None if there is
+        none yet. Only the last ``keep`` seconds of detections are remembered, so an answer is
+        never earlier than that; a ``t`` older than that may get a later detection back, which
+        for the pipeline's check only ever means a frame is masked, never shown."""
+        i = bisect_left(self._detections, t)
+        return self._detections[i] if i < len(self._detections) else None
 
     def tracks(self) -> list[Track]:
         """The tracks as they stand now (keyframes only on detection frames)."""

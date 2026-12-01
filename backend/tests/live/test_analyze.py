@@ -201,3 +201,34 @@ def test_every_is_the_detection_interval_and_is_read_only():
     assert analyzer.every == 7
     with pytest.raises(AttributeError):
         analyzer.every = 3  # type: ignore[misc]
+
+
+def test_next_detection_at_or_after_is_the_first_successful_detection_from_t():
+    analyzer = red_analyzer(every=3)
+    assert analyzer.next_detection_at_or_after(0.0) is None  # nothing observed yet
+    feed(analyzer, 10)  # detection frames 0, 3, 6, 9 (t = 0, 0.1, 0.2, 0.3)
+    assert analyzer.next_detection_at_or_after(0.0) == pytest.approx(0.0)
+    assert analyzer.next_detection_at_or_after(0.05) == pytest.approx(0.1)
+    assert analyzer.next_detection_at_or_after(0.3) == pytest.approx(0.3)
+    assert analyzer.next_detection_at_or_after(0.31) is None
+
+
+def test_a_failed_detection_is_not_recorded_as_a_detection():
+    analyzer = LiveAnalyzer([ExplodingDetector()], IouTracker(), every=2)
+    analyzer.observe(make_frame(0, 0.0))  # succeeds
+    analyzer.observe(make_frame(1, 1 / FPS))  # not a detection frame
+    with pytest.raises(RuntimeError, match="the model fell over"):
+        analyzer.observe(make_frame(2, 2 / FPS))  # detection frame, fails
+    assert analyzer.next_detection_at_or_after(0.0) == pytest.approx(0.0)
+    assert analyzer.next_detection_at_or_after(1 / FPS) is None
+
+
+def test_only_the_last_keep_seconds_of_detections_are_remembered():
+    analyzer = red_analyzer(every=3, keep=1.0)
+    feed(analyzer, 300)  # 10 seconds, detections every 0.1 s
+    newest = analyzer.last_detection_t
+    assert newest is not None
+    # Older detections were forgotten with the tracker's keyframes, so the earliest one that is
+    # still remembered is within keep of the newest.
+    earliest = analyzer.next_detection_at_or_after(0.0)
+    assert earliest is not None and earliest >= newest - 1.0
