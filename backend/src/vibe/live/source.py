@@ -165,6 +165,11 @@ EAGAIN_SLEEP = 0.002
 """Seconds to wait before asking again after EAGAIN (well under a frame at 60 fps)."""
 
 
+MIN_FRAME_STEP_S = 1e-6
+"""How far a webcam frame's time is pushed past the previous one when the clock gives both the
+same reading, so stream time always rises."""
+
+
 class WebcamSource:
     """A real camera, read through PyAV.
 
@@ -225,13 +230,21 @@ class WebcamSource:
         origin: float | None = None
         # The frame read in __init__ is stale by now, so the stream starts at the next frame read.
         frame: VideoFrame | None = self._next_av_frame()
+        last_t: float | None = None
         while frame is not None:
-            now = time.monotonic()
+            # perf_counter, not monotonic: on Windows monotonic ticks every 15.6 ms, so two frames
+            # the camera hands over back to back would get the same time, and the pipeline needs t
+            # to rise strictly. Nudging a tie forward by a microsecond keeps the order either way.
+            now = time.perf_counter()
             if origin is None:
                 origin = now
+            t = now - origin
+            if last_t is not None and t <= last_t:
+                t = last_t + MIN_FRAME_STEP_S
+            last_t = t
             yield LiveFrame(
                 index=index,
-                t=now - origin,
+                t=t,
                 image=frame.to_ndarray(format="rgb24"),
             )
             index += 1
