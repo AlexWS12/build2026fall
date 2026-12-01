@@ -20,3 +20,14 @@ test("the server's own detail still wins", async () => {
   vi.stubGlobal('fetch', vi.fn(async () => new Response(body, { status: 409 })))
   await expect(httpClient.getState('p1')).rejects.toThrow('this project is busy')
 })
+
+test('nothing waiting for a go-ahead is a quiet 200 with null (bug F)', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => new Response('null', { status: 200 })))
+  await expect(httpClient.getPreview('p1')).resolves.toBeNull()
+})
+
+test('a 404 from the preview route means the project is gone, not "nothing waiting"', async () => {
+  const body = JSON.stringify({ detail: 'no such project' })
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(body, { status: 404 })))
+  await expect(httpClient.getPreview('p1')).rejects.toThrow('no such project')
+})

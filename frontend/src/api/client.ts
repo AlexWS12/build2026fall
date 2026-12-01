@@ -141,14 +141,9 @@ export const httpClient: ApiClient = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ text }),
     }),
-  getPreview: async (projectId) => {
-    try {
-      return await call<PreviewReply>(project(projectId, '/preview'))
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 404) return null // nothing is waiting
-      throw error
-    }
-  },
+  // A 200 with null when nothing waits (bug F: a 404 here filled the console after every
+  // request). A 404 now means the project itself is gone, which is an error like any other.
+  getPreview: (projectId) => call<PreviewReply | null>(project(projectId, '/preview')),
   acceptPreview: (projectId) => post(project(projectId, '/preview/accept')),
   rejectPreview: (projectId) => post(project(projectId, '/preview/reject')),
   getState: (projectId) => call(project(projectId, '/state')),

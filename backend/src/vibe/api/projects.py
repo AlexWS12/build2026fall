@@ -810,15 +810,20 @@ def get_export(project_id: str, name: str, storage: StorageDep) -> FileResponse:
 
 
 @router.get("/{project_id}/preview")
-def get_preview(project_id: str, storage: StorageDep) -> PreviewReply:
-    """The edit waiting for a go-ahead, shown as the state it would make. 404 if none waits.
+def get_preview(project_id: str, storage: StorageDep) -> PreviewReply | None:
+    """The edit waiting for a go-ahead, shown as the state it would make. ``null`` if none waits.
+
+    "Nothing waiting" is the usual answer (the UI asks after every request), so it is a 200 with
+    ``null``, not a 404 that every browser logs as an error. 404 still means no such project.
 
     Worked out again from the current timeline each time, so it never shows a stale picture.
     An edit that can't run any more (the timeline changed, or the saved plan is no good) is
     still answered, with ``problem`` set, so it can be seen and discarded.
     """
     project = _open(storage, project_id)
-    pending = _pending_or_404(project, clean_up=False)  # a GET changes no files
+    pending = _waiting(project, clean_up=False)  # a GET changes no files
+    if pending is None:
+        return None
     duration = _probe(storage, project).duration
     log = project.log()
     before = fold(log.ops)
