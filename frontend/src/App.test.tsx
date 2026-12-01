@@ -376,7 +376,7 @@ describe('App wired to a backend', () => {
 
     fireEvent.change(screen.getByLabelText('Request'), { target: { value: 'mute the first 5 seconds' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-    expect(await screen.findByText('The timeline changed since.')).toBeInTheDocument()
+    expect(await screen.findByText('Out of date')).toBeInTheDocument()
   })
 
   test('a failed export says why', async () => {
