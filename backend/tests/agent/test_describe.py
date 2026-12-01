@@ -167,3 +167,67 @@ def test_everyone_except_with_no_people_says_people() -> None:
     )
     assert not ok
     assert reply.startswith("I found no people in this video")
+
+
+# --- find_on_screen -> cut_ranges (F-22) ----------------------------------------------------
+
+
+def dog_track(track_id: str, times: list[float], state: str = "detected") -> Track:
+    keyframes = [{"t": t, "box": (0.1, 0.1, 0.3, 0.3), "conf": 0.9, "state": state} for t in times]
+    return Track.model_validate(
+        {"track_id": track_id, "label": "dog", "source": "detector", "keyframes": keyframes}
+    )
+
+
+def half_seconds(start: float, end: float) -> list[float]:
+    return [start + 0.5 * i for i in range(round((end - start) / 0.5) + 1)]
+
+
+def dog_cuts(tracks: list[Track]) -> str:
+    """Run the dog plan (find_on_screen then cut_ranges) on a 90 s video; the chat's reply."""
+    plan = Plan(
+        calls=(
+            ToolCall(step_id="s1", tool="find_on_screen", args={"label": "dog"}),
+            ToolCall(step_id="s2", tool="cut_ranges", args={"time_ranges": {"$ref": "s1"}}),
+        )
+    )
+    done = execute_plan(plan, OpLog(), request_id="r_1", duration=90.0, tracks=tracks)
+    assert done.ok, done.error
+    return describe(plan, done)
+
+
+def test_cut_ranges_names_the_label_and_each_part() -> None:
+    reply = dog_cuts(
+        [
+            dog_track("trk_1", half_seconds(4.25, 8.75)),
+            dog_track("trk_2", half_seconds(12.25, 14.75)),
+            dog_track("trk_3", half_seconds(20.25, 21.75)),
+        ]
+    )
+
+    assert reply == "Cut 3 parts where a dog is on screen (0:04–0:09, 0:12–0:15, 0:20–0:22)."
+
+
+def test_one_part_is_the_part() -> None:
+    reply = dog_cuts([dog_track("trk_1", half_seconds(10.25, 11.75))])
+
+    assert reply == "Cut the part where a dog is on screen (0:10–0:12)."
+
+
+def test_sightings_left_out_as_unsure_are_mentioned() -> None:
+    # Two unsure keyframes (a track of their own): they make no cut, and the reply says so.
+    sure = dog_track("trk_1", half_seconds(10.25, 11.75))
+    unsure = dog_track("trk_2", [40.0, 41.0], state="uncertain")
+
+    reply = dog_cuts([sure, unsure])
+
+    assert reply == (
+        "Cut the part where a dog is on screen (0:10–0:12). Some unsure sightings were left out."
+    )
+
+
+def test_brief_sightings_left_in_are_mentioned() -> None:
+    sure = dog_track("trk_1", half_seconds(10.0, 11.5))
+    blip = dog_track("trk_2", [40.0, 40.2])  # 0.2 s: too short to cut
+    reply = dog_cuts([sure, blip])
+    assert reply.endswith("Left in 1 brief sighting under half a second.")

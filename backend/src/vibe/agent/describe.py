@@ -70,6 +70,35 @@ def _left_visible(plan: Plan, step: StepReport, steps: dict[str, StepReport]) ->
     return f", leaving the {one} {found.args['description']} visible"
 
 
+def _on_screen(plan: Plan, step: StepReport, steps: dict[str, StepReport]) -> StepReport | None:
+    """The find_on_screen step a cut_ranges step's ranges came from, if it was one."""
+    call = next(c for c in plan.calls if c.step_id == step.step_id)
+    found = steps.get(as_ref(call.args.get("time_ranges")) or "")
+    return found if found is not None and found.tool == "find_on_screen" else None
+
+
+def _cut_parts(plan: Plan, step: StepReport, steps: dict[str, StepReport]) -> str:
+    """ "Cut 3 parts where a dog is on screen (0:04–0:09, 0:12–0:15, 0:20–0:22)." """
+    ranges = step.args["time_ranges"]
+    found = _on_screen(plan, step, steps)
+    label = str(found.args.get("label")).strip().lower() if found is not None else None
+    part = "the part" if len(ranges) == 1 else f"{len(ranges)} parts"
+    where = ""
+    if label is not None:
+        one = _NOUNS.get(label, (label.replace("_", " "),))[0]
+        where = f" where {'an' if one[0] in 'aeiou' else 'a'} {one} is on screen"
+    listed = ", ".join(_when(r) for r in ranges)
+    unsure = int((found.result or {}).get("left_out_uncertain", 0)) if found is not None else 0
+    left_out = ""
+    if unsure:  # a count of keyframes, not sightings, so no number
+        left_out = " Some unsure sightings were left out."
+    short = int((found.result or {}).get("left_out_short", 0)) if found is not None else 0
+    if short:
+        brief = "sighting" if short == 1 else "sightings"
+        left_out += f" Left in {short} brief {brief} under half a second."
+    return f"Cut {part}{where} ({listed}).{left_out}"
+
+
 def _sentence(plan: Plan, step: StepReport, steps: dict[str, StepReport]) -> str:
     args = step.args
     when = _when(args.get("time_range"))
@@ -87,6 +116,8 @@ def _sentence(plan: Plan, step: StepReport, steps: dict[str, StepReport]) -> str
             return f"Marked {what} as checked ({when})."
         case "cut_range":
             return f"Cut {when}."
+        case "cut_ranges":
+            return _cut_parts(plan, step, steps)
         case "keep_range":
             return f"Kept only {when}; the rest is cut."
         case "mute" | "unmute":

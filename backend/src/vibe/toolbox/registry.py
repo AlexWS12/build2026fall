@@ -51,6 +51,20 @@ _TOOLS = (
         run=tools.find_speech,
     ),
     ToolSpec(
+        name="find_on_screen",
+        kind="query",
+        description=(
+            "Find when a detector label is on screen, from the video's analysis: a COCO object "
+            "such as 'dog' or 'car', or 'face' or 'license_plate'. Returns time ranges, padded "
+            "and merged, to chain into cut_ranges. Refused if the video wasn't analysed or nothing "
+            "with that label was detected; boxes drawn by hand don't count."
+        ),
+        args=tools.FindOnScreenArgs,
+        result=tools.FindOnScreenResult,
+        returns="time_ranges",
+        run=tools.find_on_screen,
+    ),
+    ToolSpec(
         name="add_mask",
         kind="edit",
         description="Hide tracks with an effect (blur, pixelate, box) over a time range, or "
@@ -71,6 +85,20 @@ _TOOLS = (
         returns="none",
         run=tools.cut_range,
         ref_args={"time_range": "time_range"},
+    ),
+    ToolSpec(
+        name="cut_ranges",
+        kind="edit",
+        description=(
+            "Remove several time ranges from the output in one edit, e.g. every part where a "
+            "dog is on screen (ranges from find_on_screen). Undo takes them all back together. "
+            "Refused if together they would remove the whole video."
+        ),
+        args=tools.CutRangesArgs,
+        result=tools.EditResult,
+        returns="none",
+        run=tools.cut_ranges,
+        ref_args={"time_ranges": "time_ranges"},
     ),
     ToolSpec(
         name="keep_range",

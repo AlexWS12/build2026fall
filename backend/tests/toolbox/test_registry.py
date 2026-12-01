@@ -13,8 +13,10 @@ def test_the_registry_has_the_planners_tools() -> None:
         "find_by_description",
         "resolve_time",
         "find_speech",
+        "find_on_screen",
         "add_mask",
         "cut_range",
+        "cut_ranges",
         "keep_range",
         "mute",
         "unmute",
@@ -52,5 +54,9 @@ def test_ref_arguments_are_real_fields(spec: ToolSpec) -> None:
 
 
 def test_query_tools_return_something_a_later_step_can_use() -> None:
-    assert {s.returns for s in SPECS if s.kind == "query"} <= {"track_ids", "time_range"}
+    assert {s.returns for s in SPECS if s.kind == "query"} <= {
+        "track_ids",
+        "time_range",
+        "time_ranges",
+    }
     assert {s.returns for s in SPECS if s.kind == "edit"} == {"none"}
