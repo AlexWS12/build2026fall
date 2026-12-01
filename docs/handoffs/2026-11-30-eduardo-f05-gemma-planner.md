@@ -11,8 +11,6 @@ status: in progress
 # F-05 follow-up: Gemma 4 E4B on Ollama plans the requests no template reads (D-023), but the exit check hasn't passed yet
 
 > **Shared file changed, heads-up needed:** `backend/src/vibe/config.py` gets `VIBE_PLANNER_LLM`, `VIBE_PLANNER_URL` and `VIBE_PLANNER_MODEL`. No contract, toolbox, route or dependency changes: the chat route's request and reply are the same.
->
-> It's a feature, so the PR waits until after the 12-04 demo (Sprint 7 freeze).
 
 ## What changed
 - **`agent/llm.py` (new), `OllamaPlanner`:**
@@ -60,7 +58,7 @@ None. D-023 is followed as written. But see the first gotcha: the tag D-023 name
 - **Pin the model tag.** Find the exact build R-1b measured (Paul's `ollama list` digest) and set `VIBE_PLANNER_MODEL`'s default to a tag that names that quantization, so a later pull can't swap it for a heavier build.
 - **Make a misspelled setting visible.** Today it's a log line, and the user just sees templates-only replies. Consider refusing at startup, or saying in the reply that the LLM is off.
 - Heads-up in the team chat about the three `VIBE_PLANNER_*` settings in `config.py` before the PR.
-- After the freeze: rebase again, run the tests, and open the PR with this entry.
+- Then rebase again, run the tests, and open the PR with this entry.
 
 ## Gotchas
 - **`gemma4:e4b` today isn't what R-1b measured.** R-1b (Nov 17) lists `gemma4:e4b` as a 6.6 GB download using about 3.9 GB of VRAM on an 8 GB card. The tag pulled on Nov 30 with Ollama 0.40.19 is 9.5 GB (`ollama show`: 8.1B parameters, `nvfp4`, vision and audio included) and needs 8.8 GiB to load. On an 8 GB machine it can't load at all, and on the demo GPU it would compete with the vision models. Check the digest before relying on D-023's numbers.
