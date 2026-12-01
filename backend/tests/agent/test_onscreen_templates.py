@@ -171,3 +171,61 @@ def test_spoken_phrases_never_plan_find_on_screen(text: str) -> None:
 def test_unknown_or_unsupported_nouns_fall_through_to_the_existing_path(text: str) -> None:
     plan = parse(text)
     assert plan is None or "find_on_screen" not in [c.tool for c in plan.calls]
+
+
+# --- A described person (F-22 with F-13) ---------------------------------------------------
+
+
+def described_plan(description: str) -> list[dict]:
+    args = {"label": "person", "description": description}
+    return [
+        {"step_id": "s1", "tool": "find_on_screen", "args": args},
+        {"step_id": "s2", "tool": "cut_ranges", "args": {"time_ranges": {"$ref": "s1"}}},
+    ]
+
+
+@pytest.mark.parametrize(
+    ("text", "description"),
+    [
+        ("cut every part with the person in red", "in red"),
+        ("cut all the parts with a person in red", "in red"),
+        ("remove the scenes with a person in a blue jacket", "in a blue jacket"),
+        ("cut the parts showing people wearing hats", "wearing hats"),
+        ("cut every part with the person with a bag", "with a bag"),
+        ("cut every part where the person in red appears", "in red"),
+        ("cut wherever the person in red appears", "in red"),
+        ("cut wherever a person dressed in green shows up", "dressed in green"),
+        # A cut only takes sure matches anyway: "only if sure" changes nothing.
+        ("cut every part with the person in red, only if sure", "in red"),
+    ],
+)
+def test_a_described_person_plans_find_on_screen_with_the_description(
+    text: str, description: str
+) -> None:
+    assert calls(text) == described_plan(description)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "cut the part with the person on the left",  # a place, not a look
+        "cut the part with the person in red from 0:10 to 0:20",  # a time inside
+        "cut every part with the person in",  # nothing to look for
+        "cut every part with the person except the one in red",  # a negation
+        "cut every part with the person in red and the person in blue",  # two targets
+        "cut every part with the dog in red",  # descriptions are for people only
+        "cut wherever the person in red is",  # no "appears" / "on screen"
+    ],
+)
+def test_a_description_that_isnt_only_a_look_is_not_planned(text: str) -> None:
+    plan = parse(text)
+    assert plan is None or all(
+        "description" not in c.args for c in plan.calls if c.tool == "find_on_screen"
+    )
+
+
+def test_masking_a_described_person_is_unchanged() -> None:
+    assert [c["tool"] for c in calls("blur the person in red")] == [
+        "find_by_description",
+        "add_mask",
+    ]

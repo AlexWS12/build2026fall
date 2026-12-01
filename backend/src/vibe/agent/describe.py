@@ -84,9 +84,13 @@ def _cut_parts(plan: Plan, step: StepReport, steps: dict[str, StepReport]) -> st
     label = str(found.args.get("label")).strip().lower() if found is not None else None
     part = "the part" if len(ranges) == 1 else f"{len(ranges)} parts"
     where = ""
+    description = found.args.get("description") if found is not None else None
     if label is not None:
         one = _NOUNS.get(label, (label.replace("_", " "),))[0]
-        where = f" where {'an' if one[0] in 'aeiou' else 'a'} {one} is on screen"
+        if description:  # "where the person in red is on screen"
+            where = f" where the {one} {description} is on screen"
+        else:
+            where = f" where {'an' if one[0] in 'aeiou' else 'a'} {one} is on screen"
     listed = ", ".join(_when(r) for r in ranges)
     unsure = int((found.result or {}).get("left_out_uncertain", 0)) if found is not None else 0
     left_out = ""
@@ -96,6 +100,11 @@ def _cut_parts(plan: Plan, step: StepReport, steps: dict[str, StepReport]) -> st
     if short:
         brief = "sighting" if short == 1 else "sightings"
         left_out += f" Left in {short} brief {brief} under half a second."
+    maybe = int((found.result or {}).get("left_out_unsure", 0)) if found is not None else 0
+    if maybe and label is not None and description:  # tracks, so a number reads right
+        nouns = _NOUNS.get(label, (label, f"{label}s"))
+        who = nouns[0] if maybe == 1 else nouns[1]
+        left_out += f" Left in {maybe} {who} who might also be {description}."
     return f"Cut {part}{where} ({listed}).{left_out}"
 
 
