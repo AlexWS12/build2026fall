@@ -16,6 +16,7 @@ from pathlib import Path
 from pydantic import TypeAdapter, ValidationError
 
 from vibe.contract import OP_ADAPTER, History, Op, OpLog, TimelineState, Track, new_id
+from vibe.modules.topics import topic_judge
 from vibe.modules.transcribe import Transcript
 from vibe.storage import Storage, StorageError
 from vibe.toolbox.context import OpSink, ToolContext
@@ -31,6 +32,7 @@ EXAMPLES = {
     "find_objects": '{"label": "face"}',
     "resolve_time": '{"phrase": "first half"}',
     "find_speech": '{"text": "hola"}',
+    "find_topic": '{"topic": "the weather"}',
     "find_on_screen": '{"label": "dog"}',
     "add_mask": '{"targets": ["trk_1"], "effect": {"type": "blur"}, '
     '"time_range": {"start": 0, "end": 5}}',
@@ -38,6 +40,7 @@ EXAMPLES = {
     "cut_ranges": '{"time_ranges": [{"start": 10, "end": 20}, {"start": 30, "end": 40}]}',
     "keep_range": '{"time_range": {"start": 10, "end": 20}}',
     "mute": '{"time_range": {"start": 10, "end": 20}}',
+    "mute_ranges": '{"time_ranges": [{"start": 10, "end": 20}, {"start": 30, "end": 40}]}',
     "unmute": '{"time_range": {"start": 12, "end": 15}}',
     "denoise": '{"time_range": {"start": 10, "end": 20}, "strength": 0.5}',
     "isolate_voice": '{"time_range": {"start": 10, "end": 20}, "strength": 0.8}',
@@ -92,7 +95,10 @@ def _parser() -> argparse.ArgumentParser:
             help="tracks .json to search (find_objects, find_on_screen; required)",
         )
         cmd.add_argument(
-            "--transcript", type=Path, help="transcript .json to search (find_speech; required)"
+            "--transcript",
+            type=Path,
+            help="transcript .json to search (find_speech, find_topic; required). find_topic "
+            "reads it with VIBE_BACKEND's topic judge: keywords on stub, a model otherwise",
         )
         cmd.add_argument(
             "--duration", type=float, help="video length in seconds (resolve_time, keep_range)"
@@ -188,6 +194,7 @@ def _run(args: argparse.Namespace) -> str:
         duration=args.duration,
         tracks=_load_tracks(args.tracks) if args.tracks is not None else None,
         transcript=_load_transcript(args.transcript) if args.transcript is not None else None,
+        topics=topic_judge() if spec.name == "find_topic" else None,
     )
     return call_tool(spec.name, tool_args, ctx).model_dump_json(indent=2)
 

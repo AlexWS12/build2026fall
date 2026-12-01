@@ -131,7 +131,29 @@ _SPOKEN = re.compile(
     r"(?:(?:he|she|they|i|you|we|someone|somebody)\s+)?(?:says?|said)\s+(.+)"
     r"|the\s+words?\s+(.+)"
 )
-"""Where words are said (F-21, words only: "where she talks about X" is a topic, for the LLM)."""
+"""Where words are said (F-21, words: ``find_speech``). Before ``_TOPIC``."""
+
+_TOPIC = re.compile(
+    r"(?:(?:the\s+)?(?P<which>first|second|third|fourth|fifth|last|1st|2nd|3rd|4th|5th)\s+time"
+    r"\s+(?:that\s+)?"
+    r"|(?:(?:all\s+)?the\s+(?:parts?|bits?|sections?)\s+)?(?:where|when)\s+)"
+    r"(?:(?:he|she|they|i|you|we|someone|somebody|people)"
+    r"(?:'s|'re|'m|\s+(?:is|are|was|were|am))?\s+)?"
+    r"(?:(?:talks?|talked|talking|speaks?|spoke|speaking)\s+about|discuss(?:es|ed|ing)?)"
+    r"\s+(?P<topic>.+)"
+    r"|(?:all\s+)?the\s+(?:parts?|bits?|sections?)\s+about\s+(?P<about>.+)"
+)
+"""Where a topic is talked about (F-21: ``find_topic``): "where she talks about the weather",
+"the parts about her job", "the first time he talks about money". Every stretch unless one is
+picked; a time after the topic narrows where to look (see ``_topic``)."""
+_ORDINALS = {"first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5, "last": -1}
+_ORDINALS |= {"1st": 1, "2nd": 2, "3rd": 3, "4th": 4, "5th": 5}
+# "the" / "a" / "an": what's left when the topic was only a time phrase ("talks about the last 5
+# seconds"); a judge could match that to anything, so it's asked instead (#91 review).
+_VAGUE_TOPICS = frozenset(
+    "it that this them him her those these something stuff things the a an".split()
+)
+"""A topic only the conversation knows ("cut where she talks about it"): asked, not guessed."""
 
 _EFFECTS = {"blur": "blur", "hide": "blur", "pixelate": "pixelate", "box": "box"}
 _LABELS = {
@@ -439,6 +461,52 @@ def _spoken(rest: str, steps: _Steps, bare_words: bool = False) -> dict[str, Any
     return {"time_range": ref(steps.add("find_speech", {"text": words}))}
 
 
+def _topic(rest: str, steps: _Steps) -> dict[str, Any] | None:
+    """``{"time_ranges": $ref}`` to a ``find_topic`` step for "where she talks about X", for
+    ``cut_ranges`` or ``mute_ranges``, else None. "the first / last time ..." picks one stretch
+    (``which``). A time after the topic ("about the weather in the first half") is where to
+    look (``time_range``)."""
+    match = _TOPIC.fullmatch(rest.strip())
+    if match is None:
+        return None
+    split = _topic_and_time(match.group("topic") or match.group("about"))
+    if split is None:
+        return None
+    topic, when = split
+    args: dict[str, Any] = {"topic": topic, **_time_args(when, steps)}
+    if match.group("which"):
+        args["which"] = _ORDINALS[match.group("which")]
+    return {"time_ranges": ref(steps.add("find_topic", args))}
+
+
+def _topic_and_time(text: str) -> tuple[str, object] | None:
+    """The topic in the user's words and the time after it (``_NO_TIME`` if none), or None.
+
+    Unquoted, the time is the longest ending that reads as a time phrase, and a topic with a
+    time word left in it is asked about ("the weather in the last minute" may be a time no
+    grammar reads yet). Quoting the topic skips that check: "'his first car' after 1:00".
+    """
+    text = text.strip()
+    if len(text) > 1 and text[0] in "\"'":
+        close = text.find(text[0], 1)
+        if close < 0:
+            return None
+        topic, when = text[1:close].strip(), _time(text[close + 1 :].strip(" ,"))
+    else:
+        words, when = text.split(), _NO_TIME
+        for i in range(1, len(words)):
+            found = parse_time_phrase(" ".join(words[i:]))
+            if found is not None:
+                words, when = words[:i], found
+                break
+        topic = " ".join(words).strip(" ,")
+        if _TIME_WORDS.search(topic):
+            return None
+    if when is None or not topic or topic in _VAGUE_TOPICS:
+        return None
+    return topic, when
+
+
 def _effect(verb: str) -> dict[str, str]:
     return {"type": _EFFECTS[verb.replace("black", "").strip()]}
 
@@ -464,6 +532,9 @@ def _stop_rule(match: re.Match[str], steps: _Steps) -> Matched:
 def _mute(match: re.Match[str], steps: _Steps) -> Matched:
     if (spoken := _spoken(match.group(1), steps, bare_words=True)) is not None:
         steps.add("mute", spoken)
+        return "timed"
+    if (topic := _topic(match.group(1), steps)) is not None:
+        steps.add("mute_ranges", topic)
         return "timed"
     when = _time(match.group(1))
     if when is None:
@@ -543,6 +614,9 @@ def _cut(match: re.Match[str], steps: _Steps) -> Matched:
         return "timed"
     if (on_screen := _cut_on_screen(match.group(1), steps)) is not None:
         return on_screen
+    if (topic := _topic(match.group(1), steps)) is not None:
+        steps.add("cut_ranges", topic)
+        return "timed"
     when = _time(match.group(1))
     if when is None or when is _NO_TIME or when == WHOLE_CLIP:  # never guess what to cut
         return None

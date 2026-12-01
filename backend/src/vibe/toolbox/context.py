@@ -55,6 +55,20 @@ class Describer(Protocol):
     ) -> Mapping[str, Verdict]: ...
 
 
+class TopicJudgeError(Exception):
+    """A topic judge couldn't answer (no server, a reply it can't read, a topic with no words to
+    look for). The tool turns it into a ``ToolError``: "couldn't tell" never becomes "not about
+    it". Defined here so the toolbox needs no model code."""
+
+
+class TopicJudge(Protocol):
+    """Reads transcript passages so a tool doesn't have to: is each one about ``topic`` ("the
+    weather", "her new job")? Returns one verdict per passage, in order, and raises
+    :class:`TopicJudgeError` if it can't. ``vibe.modules.topics`` has the judges."""
+
+    def judge(self, passages: Sequence[str], topic: str) -> Sequence[Verdict]: ...
+
+
 @dataclass(frozen=True)
 class ToolContext:
     request_id: str
@@ -72,3 +86,6 @@ class ToolContext:
     describer: Describer | None = None
     """Answers ``find_by_description`` (F-13). ``None`` means nothing here can look at the
     video, so a description request fails instead of guessing."""
+    topics: TopicJudge | None = None
+    """Answers ``find_topic`` (F-21). ``None`` means nothing here can read for topics, so a
+    topic request fails instead of guessing."""

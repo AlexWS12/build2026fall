@@ -4,7 +4,15 @@ The planner, the API and the UI's hand edits all go through ``call_tool``, so ev
 in the same op log and undo works the same way (docs/ARCHITECTURE.md, "Toolbox").
 """
 
-from vibe.toolbox.context import Describer, DescriberError, OpSink, ToolContext, Verdict
+from vibe.toolbox.context import (
+    Describer,
+    DescriberError,
+    OpSink,
+    ToolContext,
+    TopicJudge,
+    TopicJudgeError,
+    Verdict,
+)
 from vibe.toolbox.registry import HAND_TOOLS, TOOLS, UI_TOOLS, call_tool
 from vibe.toolbox.spec import Returns, ToolError, ToolKind, ToolSpec, describe_errors
 
@@ -20,6 +28,8 @@ __all__ = [
     "ToolError",
     "ToolKind",
     "ToolSpec",
+    "TopicJudge",
+    "TopicJudgeError",
     "Verdict",
     "call_tool",
     "describe_errors",

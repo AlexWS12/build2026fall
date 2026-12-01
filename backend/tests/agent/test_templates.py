@@ -554,3 +554,10 @@ def test_undo_and_redo_are_one_call_with_no_arguments(text: str, tool: str) -> N
 )
 def test_undo_requests_that_are_not_plain_give_none(text: str) -> None:
     assert parse(text) is None
+
+
+def test_a_topic_that_is_only_a_time_phrase_is_asked() -> None:
+    # #91 review: "about the last 5 seconds" left the topic "the", which a judge could match.
+    from vibe.agent import Clarify, plan_request
+
+    assert isinstance(plan_request("mute where she talks about the last 5 seconds"), Clarify)

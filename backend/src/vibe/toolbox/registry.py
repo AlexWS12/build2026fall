@@ -51,6 +51,21 @@ _TOOLS = (
         run=tools.find_speech,
     ),
     ToolSpec(
+        name="find_topic",
+        kind="query",
+        description=(
+            "Find every stretch where a topic is talked about ('the weather'), from the video's "
+            "transcript, or only the Nth one. Returns time ranges to chain into cut_ranges or "
+            "mute_ranges. Refused if there's no transcript, nothing is about the topic, or the "
+            "judge is unsure about a part."
+        ),
+        args=tools.FindTopicArgs,
+        result=tools.FindTopicResult,
+        returns="time_ranges",
+        run=tools.find_topic,
+        ref_args={"time_range": "time_range"},
+    ),
+    ToolSpec(
         name="find_on_screen",
         kind="query",
         description=(
@@ -93,8 +108,9 @@ _TOOLS = (
         kind="edit",
         description=(
             "Remove several time ranges from the output in one edit, e.g. every part where a "
-            "dog is on screen (ranges from find_on_screen). Undo takes them all back together. "
-            "Refused if together they would remove the whole video."
+            "dog is on screen (ranges from find_on_screen) or a topic is talked about (from "
+            "find_topic). Undo takes them all back together. Refused if together they would "
+            "remove the whole video."
         ),
         args=tools.CutRangesArgs,
         result=tools.EditResult,
@@ -125,6 +141,20 @@ _TOOLS = (
         returns="none",
         run=tools.mute,
         ref_args={"time_range": "time_range"},
+    ),
+    ToolSpec(
+        name="mute_ranges",
+        kind="edit",
+        description=(
+            "Silence all audio, or one speaker, over several time ranges in one edit, e.g. every "
+            "part where a topic is talked about (ranges from find_topic). Undo takes them all "
+            "back together."
+        ),
+        args=tools.MuteRangesArgs,
+        result=tools.EditResult,
+        returns="none",
+        run=tools.mute_ranges,
+        ref_args={"time_ranges": "time_ranges"},
     ),
     ToolSpec(
         name="unmute",
