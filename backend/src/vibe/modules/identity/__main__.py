@@ -23,6 +23,7 @@ from pathlib import Path
 
 import numpy as np
 
+from vibe.live.errors import LiveError
 from vibe.modules.identity.embedder import EMBEDDERS, make_embedder
 from vibe.modules.identity.template import (
     enroll,
@@ -128,7 +129,7 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
         return int(args.run(args))
-    except (NotInstalled, VideoError, ValueError, OSError) as exc:
+    except (NotInstalled, LiveError, VideoError, ValueError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
