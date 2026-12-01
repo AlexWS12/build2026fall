@@ -82,8 +82,52 @@ export function fallbackDuration(state: TimelineState): number {
   return Math.max(10, Math.ceil(latest * 1.1))
 }
 
+/** Whole seconds as M:SS, for clocks and lengths: 8.7 -> "0:08". */
 export const formatTime = (seconds: number) =>
   `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`
+
+/*
+ * On-screen time is the time in the edited video: the source with its cuts taken out. Chat
+ * requests read times that way (agent/execute.py, ScreenTime), so every time the UI shows next to
+ * the edit is on-screen too (bug 3). The lanes are still drawn on the source, where every edit is.
+ * These mirror TimelineState.source_to_output / output_to_source (contract/state.py).
+ */
+
+const sortedCuts = (state: TimelineState) => [...state.cuts].sort((a, b) => a.start - b.start)
+
+/** Where source time `t` shows on screen. Inside a cut, at the cut point. */
+export function toScreen(state: TimelineState, t: number): number {
+  let removed = 0
+  for (const cut of sortedCuts(state)) {
+    if (cut.start >= t) break
+    removed += Math.min(cut.end ?? t, t) - cut.start
+  }
+  return t - removed
+}
+
+/** The source time shown at on-screen time `t`; at a cut point, the frame after the cut. Past
+ * the end of what's left, the start of the last cut that runs to the end. */
+export function fromScreen(state: TimelineState, t: number): number {
+  let source = Math.max(0, t)
+  for (const cut of sortedCuts(state)) {
+    if (cut.start > source) break
+    if (cut.end === null) return cut.start
+    source += cut.end - cut.start
+  }
+  return source
+}
+
+/**
+ * Where an edit starts or ends, as M:SS with tenths when there are some: 2 -> "0:02",
+ * 1.8 -> "0:01.8". The same as the chat's replies, so a trim, a review item or a span's
+ * tooltip never reads a different time from the chat line about it (bug D).
+ */
+export function formatAt(seconds: number): string {
+  const tenths = Math.round(seconds * 10)
+  const whole = Math.floor(tenths / 10)
+  const text = `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`
+  return tenths % 10 ? `${text}.${tenths % 10}` : text
+}
 
 /**
  * The part of the source that cuts at its two ends leave: what trimming has kept so far. Cuts in

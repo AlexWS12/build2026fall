@@ -133,7 +133,7 @@ function App({ api = defaultClient }: { api?: ApiClient }) {
               disabled={!canSend(session)}
               onClick={commands.analyse}
             >
-              Not analysed · Analyse video
+              <span className={styles.wide}>Not analysed · </span>Analyse video
             </button>
           )}
           <Toolbar
@@ -193,6 +193,7 @@ function App({ api = defaultClient }: { api?: ApiClient }) {
             review={project.review}
             reviewError={project.reviewError}
             tracks={project.tracks}
+            state={shown}
             busy={!canSend(session)}
             onSeek={(seconds) => player.current?.seek(seconds)}
             onReview={commands.review}

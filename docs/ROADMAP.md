@@ -52,7 +52,7 @@ Status: `idea` → `planned` → `in progress` → `done` (or `dropped`, with a 
 | F-31 | Transcription with word timestamps | Should | F-03 | done | Whisper family. paul, `paul/f31-transcribe`: module (an F-08 `Analysis`, so stub / local / remote), CLI, `POST /api/projects/{id}/transcript` and the Transcript panel |
 | F-32 | Who spoke when (diarization) + mute a specific speaker | Should | F-31 | idea | Needs separation if speakers overlap |
 | F-33 | Background noise reduction | Must | F-03 | in progress | nickolas, `nickolas/f33-denoise` |
-| F-34 | Remove a specific sound ("the fan noise", "the music") | Stretch | F-33 | in progress | nickolas, `nickolas/f34-isolate-voice` (on F-33b): phase A `isolate_voice` keeps the voices and turns down taps, clicks and fans (stub). Phase B, keeping only the main speaker, needs F-32 |
+| F-34 | Remove a specific sound ("the fan noise", "the music") | Stretch | F-33 | in progress | nickolas, `nickolas/f34-isolate-voice` (on F-33b): phase A `isolate_voice` keeps the voices and turns down taps, clicks and fans (stub). Phase B, keeping only the main speaker, needs F-32. Review nits from #41 (sound words getting the noise question, filter merge over time phrases): `nickolas/f34-review-nits` |
 
 ### Human in the loop
 | ID | Feature | Priority | Depends on | Status | Notes |
@@ -76,7 +76,7 @@ Status: `idea` → `planned` → `in progress` → `done` (or `dropped`, with a 
 ### Other stretches
 | ID | Feature | Priority | Depends on | Status | Notes |
 |---|---|---|---|---|---|
-| F-60 | Photos as one-frame videos | Stretch | F-11 | idea | Done before at Knight Hacks |
+| F-60 | Photos as one-frame videos | Stretch | F-11 | in progress | Done before at Knight Hacks. jean, `jean/f60-photos-as-one-frame-videos`: JPEG/PNG/WebP → one-frame MP4 on upload and CLI |
 | F-61 | Captions / subtitles from the transcript | Stretch | F-31 | done | paulallain, `paulallain/f61-captions`: `.srt` / `.vtt` downloads and a CC toggle in the player, following cuts and mutes; burn-in is a follow-up. Merged in #51. |
 | F-62 | Multi-clip projects (join, reorder) | Stretch | F-20 | idea | |
 | F-63 | Background replacement and other generative edits | Stretch | F-15 | idea | |
@@ -305,6 +305,7 @@ Recorded on 2026-11-30 from merged PRs and handoffs.
 | Demo bugs 3, 4, 6–11 from [the dry run](handoffs/2026-11-30-alex-demo-dry-run.md) | _open_ | | Each bug's repro no longer reproduces | planned |
 | F-14 follow-up: hand-drawn user tracks mask the whole clip (privacy fails closed) | christopher | | Undo + redraw keeps the whole clip masked | planned |
 | Demo clip, cache filled the evening before, machine and window size (1920×1080) | _open_ | | Runbook steps all pass on the demo machine | planned |
+| F-34 review nits from #41: sound words no longer get the noise question; filters over one time phrase merge | nickolas | nickolas/f34-review-nits | "mute the typing", "blur the ceiling fan" get the right question; tests in `tests/agent` | ready for review |
 | Rehearsal: two full run-throughs with the runbook | everyone | | Timed run-through with no surprises | planned |
 
 **Closed:** (filled in at sprint close)

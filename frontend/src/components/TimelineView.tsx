@@ -2,7 +2,7 @@ import { useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
 import type { Rule, TimelineState, Track } from '../api/types'
 import { Panel } from './Panel'
 import { outputDuration } from './preview'
-import { fallbackDuration, formatTime, keptRange, lanesOf } from './timeline'
+import { fallbackDuration, formatAt, formatTime, fromScreen, keptRange, lanesOf, toScreen } from './timeline'
 import styles from './TimelineView.module.css'
 
 /** The trim handles move in tenths of a second, and never closer than that to each other. */
@@ -54,8 +54,17 @@ export function TimelineView({
 
   const total = duration ?? fallbackDuration(state)
   const percent = (t: number) => `${Math.min(100, (t / total) * 100)}%`
-  const ticks = [0, 0.25, 0.5, 0.75, 1].map((f) => f * total)
   const output = outputDuration(state, total)
+  // Times read on screen, as chat requests do (bug 3); the lanes are still drawn on the source.
+  // A tick sits where its on-screen time is shown, so after a cut the labels stay round and
+  // the ticks bunch up around the cut.
+  const cut = state.cuts.length > 0
+  const screen = (t: number) => toScreen(state, t)
+  const ticks = [0, 0.25, 0.5, 0.75, 1].map((f) =>
+    cut ? { at: fromScreen(state, f * output), label: f * output } : { at: f * total, label: f * total },
+  )
+  const range = (start: number, end: number | null) =>
+    `${formatAt(screen(start))}–${end === null ? 'end' : formatAt(screen(end))}`
 
   // What earlier trims (cuts at either end) left: the handles start there and can't leave it,
   // since only undo brings cut footage back. Handles moved for another video or before another
@@ -115,13 +124,14 @@ export function TimelineView({
       <div className={styles.timeline}>
         {state.cuts.length > 0 && duration !== null && (
           <p className={styles.summary}>
-            {formatTime(total)} of source, {formatTime(output)} after cuts
+            {formatTime(total)} of source, {formatTime(output)} after cuts. Times are after cuts,
+            as chat reads them.
           </p>
         )}
         <div className={`${styles.axis}${onSeek ? ` ${styles.scrub}` : ''}`} aria-hidden="true" {...scrub}>
-          {ticks.map((t) => (
-            <span key={t} style={{ left: percent(t) }}>
-              {formatTime(t)}
+          {ticks.map((t, i) => (
+            <span key={i} style={{ left: percent(t.at) }}>
+              {formatTime(t.label)}
             </span>
           ))}
         </div>
@@ -177,7 +187,7 @@ export function TimelineView({
             <span className={styles.trimActions}>
               {alreadyTrimmed && !pending && (
                 <span className={styles.trimNote}>
-                  Kept {formatTime(keptStart)}–{formatTime(keptEnd)}. Undo brings the rest back.
+                  Kept {formatAt(keptStart)}–{formatAt(keptEnd)}. Undo brings the rest back.
                 </span>
               )}
               <button
@@ -189,7 +199,7 @@ export function TimelineView({
                   setHandles(null)
                 }}
               >
-                {pending ? `Trim to ${formatTime(trim.start)}–${formatTime(trim.end)}` : 'Drag to trim'}
+                {pending ? `Trim to ${formatAt(trim.start)}–${formatAt(trim.end)}` : 'Drag to trim'}
               </button>
               {pending && (
                 <button type="button" className={styles.trimReset} onClick={() => setHandles(null)}>
@@ -212,7 +222,7 @@ export function TimelineView({
               'aria-valuemin': 0,
               'aria-valuemax': Math.round(total * 10) / 10,
               'aria-valuenow': Math.round((time ?? 0) * 10) / 10,
-              'aria-valuetext': formatTime(time ?? 0),
+              'aria-valuetext': formatTime(screen(time ?? 0)),
               onKeyDown: seekByKey,
             })}
           >
@@ -232,9 +242,13 @@ export function TimelineView({
                           key={`${span.start}-${span.label}`}
                           className={`${styles.span} ${styles[lane.kind]}${dimmed ? ` ${styles.dimmed}` : ''}`}
                           style={{ left: percent(span.start), width: percent(end - span.start) }}
-                          title={`${span.label}: ${formatTime(span.start)}–${
-                            span.end === null ? 'end' : formatTime(span.end)
-                          }`}
+                          title={
+                            lane.kind === 'cut'
+                              ? `cut at ${formatAt(screen(span.start))} (source ${formatAt(span.start)}–${
+                                  span.end === null ? 'end' : formatAt(span.end)
+                                })`
+                              : `${span.label}: ${range(span.start, span.end)}`
+                          }
                           onMouseEnter={() => span.requestId && onFocusRequest?.(span.requestId)}
                           onMouseLeave={() => span.requestId && onFocusRequest?.(null)}
                         />
@@ -245,6 +259,14 @@ export function TimelineView({
               ))}
             </ul>
             <span className={styles.playheadRail} ref={rail} aria-hidden="true">
+              {/* What's cut isn't on screen: grey it across every lane. */}
+              {state.cuts.map((c) => (
+                <span
+                  key={`gone-${c.start}`}
+                  className={styles.cutShade}
+                  style={{ left: percent(c.start), width: percent((c.end ?? total) - c.start) }}
+                />
+              ))}
               {time !== undefined && <span className={styles.playhead} style={{ left: percent(time) }} />}
             </span>
           </div>
@@ -274,7 +296,7 @@ function describeRule(rule: Rule): string {
     r === null || (r.start === 0 && r.end === null)
       ? 'whole video'
       : r.end === null
-        ? `${formatTime(r.start)} on`
-        : `${formatTime(r.start)}–${formatTime(r.end)}`
+        ? `${formatAt(r.start)} on`
+        : `${formatAt(r.start)}–${formatAt(r.end)}`
   return `${what}${except} (${when})`
 }

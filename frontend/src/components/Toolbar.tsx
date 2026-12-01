@@ -1,4 +1,4 @@
-import { useMemo, useRef } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import type { HistoryReply, Track } from '../api/types'
 import type { ExportState } from '../state/session'
 import { HistoryMenu } from './HistoryMenu'
@@ -85,6 +85,25 @@ export function Toolbar({
 }
 
 function ExportResult({ exported, tracks }: { exported: ExportState; tracks: Track[] }) {
+  const spots = useRef<HTMLDetailsElement>(null)
+  // The open list hangs over the player (bug C): a click anywhere else or Escape closes it, so it
+  // never swallows a click meant for Target or Preview.
+  useEffect(() => {
+    const close = (event: Event) => {
+      const list = spots.current
+      if (!list?.open) return
+      if (event instanceof KeyboardEvent ? event.key === 'Escape' : !list.contains(event.target as Node)) {
+        list.open = false
+      }
+    }
+    document.addEventListener('pointerdown', close, true)
+    document.addEventListener('keydown', close)
+    return () => {
+      document.removeEventListener('pointerdown', close, true)
+      document.removeEventListener('keydown', close)
+    }
+  }, [])
+
   if (exported.kind === 'none') return null
   if (exported.kind === 'failed') {
     return (
@@ -97,12 +116,20 @@ function ExportResult({ exported, tracks }: { exported: ExportState; tracks: Tra
   const names = trackNames(tracks)
   return (
     <span className={styles.result}>
-      <a href={result.url} download={result.name}>
-        Download export ({formatTime(result.duration)})
+      <a
+        href={result.url}
+        download={result.name}
+        aria-label={`Download export (${formatTime(result.duration)})`}
+      >
+        Download<span className={styles.wide}> export</span> ({formatTime(result.duration)})
       </a>
-      {stale && <span className={styles.stale}>The timeline changed since.</span>}
+      {stale && (
+        <span className={styles.stale} title="The timeline changed since this export. Export again for the current edit.">
+          Out of date
+        </span>
+      )}
       {result.issues.length > 0 && (
-        <details>
+        <details ref={spots}>
           <summary>
             {result.issues.length} {result.issues.length === 1 ? 'spot' : 'spots'} to check
           </summary>

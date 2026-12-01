@@ -403,7 +403,10 @@ export interface paths {
         };
         /**
          * Get Preview
-         * @description The edit waiting for a go-ahead, shown as the state it would make. 404 if none waits.
+         * @description The edit waiting for a go-ahead, shown as the state it would make. ``null`` if none waits.
+         *
+         *     "Nothing waiting" is the usual answer (the UI asks after every request), so it is a 200 with
+         *     ``null``, not a 404 that every browser logs as an error. 404 still means no such project.
          *
          *     Worked out again from the current timeline each time, so it never shows a stale picture.
          *     An edit that can't run any more (the timeline changed, or the saved plan is no good) is
@@ -1884,7 +1887,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["PreviewReply"];
+                    "application/json": components["schemas"]["PreviewReply"] | null;
                 };
             };
             /** @description Validation Error */

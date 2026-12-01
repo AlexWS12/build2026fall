@@ -32,6 +32,12 @@ def preview_route(project_id: str, tail: str = "") -> str:
     return f"/api/projects/{project_id}/preview{tail}"
 
 
+def nothing_waiting(client: TestClient, project_id: str) -> bool:
+    """GET /preview says nothing waits: a quiet 200 with null (bug F), not a 404."""
+    response = client.get(preview_route(project_id))
+    return response.status_code == 200 and response.json() is None
+
+
 def log_bytes(storage: Storage, project_id: str) -> bytes:
     return storage.open_project(project_id).timeline_path.read_bytes()
 
@@ -89,7 +95,7 @@ def test_accepting_applies_the_request_with_its_own_id(
         ("cut", proposed["request_id"], "agent"),
         ("cut", proposed["request_id"], "agent"),
     ]
-    assert client.get(preview_route(project_id)).status_code == 404  # nothing is waiting now
+    assert nothing_waiting(client, project_id)  # nothing is waiting now
 
 
 def test_rejecting_discards_it_and_writes_nothing(
@@ -104,13 +110,15 @@ def test_rejecting_discards_it_and_writes_nothing(
     assert rejected.json()["status"] == "not_applied"
     assert "Nothing was changed" in rejected.json()["reply"]
     assert log_bytes(storage, project_id) == before
-    assert client.get(preview_route(project_id)).status_code == 404
+    assert nothing_waiting(client, project_id)
 
 
-def test_accept_or_reject_with_nothing_waiting_is_404(client: TestClient, project_id: str) -> None:
+def test_accept_or_reject_with_nothing_waiting_is_404_and_get_says_null(
+    client: TestClient, project_id: str
+) -> None:
     assert client.post(preview_route(project_id, "/accept")).status_code == 404
     assert client.post(preview_route(project_id, "/reject")).status_code == 404
-    assert client.get(preview_route(project_id)).status_code == 404
+    assert nothing_waiting(client, project_id)
 
 
 def test_a_new_request_waits_until_the_preview_is_settled(
@@ -129,7 +137,7 @@ def test_a_mute_still_applies_at_once(client: TestClient, project_id: str) -> No
     body = raw_ask(client, project_id, "mute 0:01 to 0:02").json()
 
     assert body["status"] == "applied"
-    assert client.get(preview_route(project_id)).status_code == 404
+    assert nothing_waiting(client, project_id)
 
 
 def test_a_refused_cut_is_not_applied_and_leaves_no_preview(
@@ -142,7 +150,7 @@ def test_a_refused_cut_is_not_applied_and_leaves_no_preview(
     assert body["status"] == "not_applied"
     assert "end of the video" in body["reply"]
     assert log_bytes(storage, project_id) == before
-    assert client.get(preview_route(project_id)).status_code == 404
+    assert nothing_waiting(client, project_id)
 
 
 def test_accepting_checks_the_plan_again_and_a_refusal_writes_nothing(
@@ -171,7 +179,7 @@ def test_accepting_checks_the_plan_again_and_a_refusal_writes_nothing(
     assert accepted.status_code == 200
     assert accepted.json()["status"] == "not_applied"
     assert log_bytes(storage, project_id) == before
-    assert client.get(preview_route(project_id)).status_code == 404  # settled, not stuck
+    assert nothing_waiting(client, project_id)  # settled, not stuck
 
 
 def test_a_preview_the_timeline_no_longer_allows_says_why_and_can_still_be_discarded(
@@ -199,7 +207,7 @@ def test_a_preview_the_timeline_no_longer_allows_says_why_and_can_still_be_disca
     assert empty(shown.json()["state"])  # the real timeline: nothing would change
     assert shown.json()["preview"]["removed"] == []
     assert client.post(preview_route(project_id, "/reject")).status_code == 200
-    assert client.get(preview_route(project_id)).status_code == 404
+    assert nothing_waiting(client, project_id)
 
 
 def test_a_good_preview_has_no_problem(client: TestClient, project_id: str) -> None:
@@ -215,7 +223,7 @@ def test_a_corrupt_pending_file_is_not_applied_and_does_not_crash(
     project.pending_path.write_text("{not json")
     before = log_bytes(storage, project_id)
 
-    assert client.get(preview_route(project_id)).status_code == 404
+    assert nothing_waiting(client, project_id)
     assert client.post(preview_route(project_id, "/accept")).status_code == 404
     assert log_bytes(storage, project_id) == before
 
@@ -277,7 +285,7 @@ def test_if_clearing_the_pending_file_fails_after_accept_the_edit_is_not_applied
     ops = storage.open_project(project_id).log().ops
     assert [(op.kind, op.request_id) for op in ops] == [("cut", proposed["request_id"])]
     # The leftover file is not a waiting preview: it was applied already.
-    assert client.get(preview_route(project_id)).status_code == 404
+    assert nothing_waiting(client, project_id)
     assert client.post(preview_route(project_id, "/accept")).status_code == 404
     assert len(storage.open_project(project_id).log().ops) == 1
     assert raw_ask(client, project_id, "mute 0:05 to 0:06").status_code == 200  # not blocked
@@ -299,7 +307,7 @@ def test_a_stored_plan_that_cant_run_is_shown_as_a_problem_and_can_be_discarded(
     assert shown.status_code == 200  # the project must still open
     assert shown.json()["problem"]
     assert client.post(preview_route(project_id, "/reject")).status_code == 200
-    assert client.get(preview_route(project_id)).status_code == 404
+    assert nothing_waiting(client, project_id)
 
 
 def test_a_stored_plan_of_the_wrong_shape_is_a_problem_not_a_crash(
@@ -320,7 +328,7 @@ def test_a_stored_plan_of_the_wrong_shape_is_a_problem_not_a_crash(
     assert accepted.status_code == 200
     assert accepted.json()["status"] == "not_applied"
     assert log_bytes(storage, project_id) == before
-    assert client.get(preview_route(project_id)).status_code == 404  # settled, not stuck
+    assert nothing_waiting(client, project_id)  # settled, not stuck
 
 
 @pytest.mark.parametrize("tail", ["/undo", "/redo"])
@@ -369,7 +377,7 @@ def test_a_cut_that_is_already_in_place_is_not_proposed(
 
     assert body["status"] == "not_applied"
     assert "already" in body["reply"]
-    assert client.get(preview_route(project_id)).status_code == 404
+    assert nothing_waiting(client, project_id)
     assert log_bytes(storage, project_id) == before
 
 
@@ -409,7 +417,7 @@ def test_a_proposal_that_cant_be_saved_is_an_error_with_nothing_pending_or_writt
     assert "Nothing was changed" in response.json()["detail"]
     assert log_bytes(storage, project_id) == before
     monkeypatch.undo()
-    assert client.get(preview_route(project_id)).status_code == 404
+    assert nothing_waiting(client, project_id)
 
 
 # --- Review fixes (PR #43) --------------------------------------------------------------------
@@ -481,7 +489,7 @@ def test_accept_refuses_when_the_plan_would_now_write_something_else(
     assert accepted.json()["status"] == "not_applied"
     assert "changed since" in accepted.json()["reply"]
     assert log_bytes(storage, project_id) == before
-    assert client.get(preview_route(project_id)).status_code == 404  # settled, not stuck
+    assert nothing_waiting(client, project_id)  # settled, not stuck
 
 
 def test_accept_writes_the_previewed_ops(
@@ -528,7 +536,7 @@ def test_a_summary_that_fails_leaves_nothing_waiting(
 
     assert response.status_code == 500
     monkeypatch.undo()
-    assert client.get(preview_route(project_id)).status_code == 404
+    assert nothing_waiting(client, project_id)
     assert raw_ask(client, project_id, "mute 0:05 to 0:06").status_code == 200  # not blocked
 
 
@@ -548,7 +556,7 @@ def test_a_settled_preview_whose_file_could_not_be_cleared_is_not_waiting(
     monkeypatch.undo()
 
     assert rejected.json()["status"] == "not_applied"
-    assert client.get(preview_route(project_id)).status_code == 404
+    assert nothing_waiting(client, project_id)
     assert raw_ask(client, project_id, "mute 0:05 to 0:06").status_code == 200  # not blocked
 
 
@@ -577,7 +585,11 @@ def test_reading_the_preview_never_changes_files(
     monkeypatch.undo()
     pending_path = storage.open_project(project_id).pending_path
 
-    assert client.get(preview_route(project_id)).status_code == 404
+    assert nothing_waiting(client, project_id)
     assert pending_path.exists()
     assert raw_ask(client, project_id, "mute 0:05 to 0:06").status_code == 200
     assert not pending_path.exists()
+
+
+def test_preview_of_an_unknown_project_is_still_404(client: TestClient) -> None:
+    assert client.get(preview_route("prj_nope")).status_code == 404

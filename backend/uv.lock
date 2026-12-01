@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = "==3.12.*"
 resolution-markers = [
     "extra != 'extra-4-vibe-cpu' and extra == 'extra-4-vibe-cu128'",
@@ -626,7 +626,7 @@ name = "pytest"
 version = "9.1.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "colorama", marker = "sys_platform == 'win32' or (extra == 'extra-4-vibe-cpu' and extra == 'extra-4-vibe-cu128')" },
+    { name = "colorama", marker = "sys_platform == 'win32'" },
     { name = "iniconfig" },
     { name = "packaging" },
     { name = "pluggy" },
@@ -905,7 +905,7 @@ standard = [
     { name = "httptools" },
     { name = "python-dotenv" },
     { name = "pyyaml" },
-    { name = "uvloop", marker = "(platform_python_implementation != 'PyPy' and sys_platform != 'cygwin' and sys_platform != 'win32') or (platform_python_implementation == 'PyPy' and extra == 'extra-4-vibe-cpu' and extra == 'extra-4-vibe-cu128') or (sys_platform == 'cygwin' and extra == 'extra-4-vibe-cpu' and extra == 'extra-4-vibe-cu128') or (sys_platform == 'win32' and extra == 'extra-4-vibe-cpu' and extra == 'extra-4-vibe-cu128')" },
+    { name = "uvloop", marker = "platform_python_implementation != 'PyPy' and sys_platform != 'cygwin' and sys_platform != 'win32'" },
     { name = "watchfiles" },
     { name = "websockets" },
 ]
@@ -932,6 +932,7 @@ dependencies = [
     { name = "av" },
     { name = "fastapi" },
     { name = "numpy" },
+    { name = "pillow" },
     { name = "pydantic" },
     { name = "python-multipart" },
     { name = "uvicorn", extra = ["standard"] },
@@ -965,6 +966,7 @@ requires-dist = [
     { name = "fastapi", specifier = ">=0.115" },
     { name = "numpy", specifier = ">=2.5" },
     { name = "opencv-python-headless", marker = "extra == 'vision'", specifier = ">=4.9" },
+    { name = "pillow", specifier = ">=11" },
     { name = "pydantic", specifier = ">=2.9" },
     { name = "python-multipart", specifier = ">=0.0.9" },
     { name = "torch", marker = "sys_platform == 'darwin' and extra == 'cpu'", specifier = ">=2.7" },

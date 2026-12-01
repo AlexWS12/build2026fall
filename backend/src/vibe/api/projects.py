@@ -95,6 +95,7 @@ from vibe.render import (
 from vibe.storage import ChatRecord, PendingPreview, Project, ProjectInfo, Storage, StorageError
 from vibe.toolbox import UI_TOOLS
 from vibe.video import FrameIndex, NoAudioStream, VideoError, VideoInfo, probe
+from vibe.video.photo import ImageError, identify, photo_to_video
 
 logger = logging.getLogger(__name__)
 
@@ -348,6 +349,16 @@ def create_project(file: UploadFile, storage: StorageDep) -> ProjectInfo:
         except OSError as e:
             logger.exception("saving an upload failed")
             raise HTTPException(status_code=500, detail="couldn't save the upload") from e
+        # A photo (JPEG, PNG, WebP) becomes a one-frame video first (F-60); other pictures
+        # (HEIC, RAW, GIF...) get 400 saying why.
+        if identify(path) is not None:
+            photo = path.with_name("photo.mp4")
+            try:
+                photo_to_video(path, photo)
+            except ImageError as e:
+                logger.info("upload %r isn't a usable photo: %s", file.filename, e)
+                raise HTTPException(status_code=400, detail=str(e)) from e
+            path = photo
         try:
             probe(path)
         except VideoError as e:
@@ -749,10 +760,11 @@ def create_export(project_id: str, storage: StorageDep) -> ExportReply:
         _refuse_while_waiting(project, "before exporting")
         analysed, tracks = _tracks(storage, project)
         name = f"{new_id('export')}.mp4"
+        state = project.state()
         try:
             result = export(
                 storage.video_path(project.info.video),
-                project.state(),
+                state,
                 tracks,
                 project.exports_dir / name,
                 noise_profile=lambda rate, layout: cached_noise_profile(
@@ -770,8 +782,11 @@ def create_export(project_id: str, storage: StorageDep) -> ExportReply:
             name=name,
             url=f"/api/projects/{project.id}/exports/{name}",
             duration=result.duration,
+            # Times in the exported file (on-screen time), where the user will look (bug 3).
             issues=[
-                f"{i.track_id}: {i.message} ({clock(i.first_seen)}–{clock(i.last_seen)})"
+                f"{i.track_id}: {i.message} "
+                f"({clock(state.source_to_output(i.first_seen))}–"
+                f"{clock(state.source_to_output(i.last_seen))})"
                 for i in result.issues
             ],
         )
@@ -795,15 +810,20 @@ def get_export(project_id: str, name: str, storage: StorageDep) -> FileResponse:
 
 
 @router.get("/{project_id}/preview")
-def get_preview(project_id: str, storage: StorageDep) -> PreviewReply:
-    """The edit waiting for a go-ahead, shown as the state it would make. 404 if none waits.
+def get_preview(project_id: str, storage: StorageDep) -> PreviewReply | None:
+    """The edit waiting for a go-ahead, shown as the state it would make. ``null`` if none waits.
+
+    "Nothing waiting" is the usual answer (the UI asks after every request), so it is a 200 with
+    ``null``, not a 404 that every browser logs as an error. 404 still means no such project.
 
     Worked out again from the current timeline each time, so it never shows a stale picture.
     An edit that can't run any more (the timeline changed, or the saved plan is no good) is
     still answered, with ``problem`` set, so it can be seen and discarded.
     """
     project = _open(storage, project_id)
-    pending = _pending_or_404(project, clean_up=False)  # a GET changes no files
+    pending = _waiting(project, clean_up=False)  # a GET changes no files
+    if pending is None:
+        return None
     duration = _probe(storage, project).duration
     log = project.log()
     before = fold(log.ops)

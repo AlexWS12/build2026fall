@@ -81,3 +81,16 @@
   font-size: 0.87rem;
   color: var(--danger);
 }
+
+/* Words dropped below 1280 px wide so the header fits one row (bug C). Still read by screen
+   readers, so the accessible name doesn't change. */
+@media (max-width: 1279px) {
+  .wide {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+}

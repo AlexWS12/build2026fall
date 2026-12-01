@@ -8,6 +8,8 @@ dependencies = [
     "av>=19.0",
     "fastapi>=0.115",
     "numpy>=2.5",
+    # F-60 photo support: reads JPEG/PNG/WebP and applies their EXIF orientation.
+    "pillow>=11",
     "pydantic>=2.9",
     "python-multipart>=0.0.9",
     "uvicorn[standard]>=0.30",
