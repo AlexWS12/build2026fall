@@ -3,14 +3,14 @@ author: eduardo
 date: 2026-11-30
 branch: eduardo/f52-identity
 features: [F-52]
-base: v0.6.0 @ 3527f8a
-head: 26980fd
-status: in progress
+base: v0.6.0 @ 48fd77d
+head: (see the PR)
+status: ready for review
 ---
 
 # F-52, live first: enroll a face, then `vibe.live --identity id_me` keeps only that person visible
 
-This is a feature, so the PR waits until after the 12-04 demo (Sprint 7 is a freeze). It changes no contract, toolbox, API or dependency files. `except_identities` and `Track.identity` were already in the contract (F-51), and the renderer already spared a track whose identity a rule names. Nothing ever set `Track.identity` until now. Shared-ish files touched: `live/analyze.py` and `live/__main__.py` (Paul's F-53), and `docs/ARCHITECTURE.md`. New code is in `backend/src/vibe/modules/identity/`.
+This is a feature, opened during the Sprint 7 freeze at Eduardo's call. It shouldn't merge before the demo unless the sprint lead agrees. It changes no contract, toolbox, API or dependency files. `except_identities` and `Track.identity` were already in the contract (F-51), and the renderer already spared a track whose identity a rule names. Nothing ever set `Track.identity` until now. Shared-ish files touched: `live/analyze.py` and `live/__main__.py` (Paul's F-53), and `docs/ARCHITECTURE.md`. New code is in `backend/src/vibe/modules/identity/`.
 
 ## What changed
 - **Enrollment** (`modules/identity/template.py`, CLI `python -m vibe.modules.identity enroll SOURCE --id id_me`, plus `list` and `remove`):
@@ -35,12 +35,13 @@ This is a feature, so the PR waits until after the 12-04 demo (Sprint 7 is a fre
   - CLI: `--identity id_me` and `--embedder sface|stub`. It refuses an id that isn't enrolled, a template from another embedder, and `--identity` with no face detector.
   - It warns (but runs) when a rule excepts an id the run doesn't check: the example `live_only_me.jsonl` without `--identity` still masks everyone, as before.
   - The summary and `--metrics-json` report the face checks, matches, no-matches and unsure. The JSON is unchanged when `--identity` isn't used.
-- **macOS webcam fix** (`live/source.py`, `384d3e2`): `WebcamSource` now retries AVFoundation's EAGAIN instead of stopping. Without it no Mac webcam run gets past the first frame. It's also open on its own for the freeze as [AlexWS12/build2026fall#79](https://github.com/AlexWS12/build2026fall/pull/79) ([2026-11-30-eduardo-fix-macos-webcam.md](2026-11-30-eduardo-fix-macos-webcam.md)). Once #79 merges, rebasing this branch on `main` drops the duplicate.
+- **macOS webcam fix:** the webcam runs below needed it. It shipped on its own in [AlexWS12/build2026fall#79](https://github.com/AlexWS12/build2026fall/pull/79) ([2026-11-30-eduardo-fix-macos-webcam.md](2026-11-30-eduardo-fix-macos-webcam.md)), so it's no longer on this branch.
+- **Rebased on `main` at `48fd77d`**, after F-54 (#80, the virtual camera). `live/__main__.py` conflicted with F-54 in the docstring's exit codes, the printed summary and the metrics JSON. Both are kept: the vcam stats and the identity line and key. The `--identity` flag works with any `--sink`, but `--sink vcam` with `--identity` hasn't been run.
 - **Enroll CLI** (`e57be39`): webcam errors print one line and exit 2, instead of a traceback.
 
 ## How to check it
 ```bash
-cd backend && VIBE_BACKEND=stub uv run pytest --ignore=tests/benchmark -q   # 2319 passed, 1 skipped (at 26980fd)
+cd backend && VIBE_BACKEND=stub uv run pytest --ignore=tests/benchmark -q   # 2350 passed, 1 skipped (after the rebase on 48fd77d)
 uv run pytest tests/identity tests/live/test_live_identity.py -q            # the 35 identity tests
 ```
 Run on macOS (arm64), stub backend, no GPU. `tests/live/test_live_identity.py` runs the real `LiveAnalyzer` and pipeline on synthetic frames with two people: a white body with a red face ("me"), and a green body with a blue face. With a red template, "me" is untouched on every drawn frame and the other person is boxed. With no labeler, or a template of nobody on camera, both are masked. With a blue template, it's the other way round. A failing embedder masks every frame whole.
