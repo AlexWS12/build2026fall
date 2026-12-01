@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 
 from vibe.api import projects
 from vibe.api.app import app
-from vibe.contract import AddMask, AddRule, Effect, Rule, Track, Undo
+from vibe.contract import AddMask, AddRule, Cut, Effect, Rule, TimeRange, Track, Undo
 from vibe.modules.transcribe import Segment, Transcript, TranscriptAnalysis, Word
 from vibe.modules.vision import save_tracks
 from vibe.modules.vision.cache import default_tracks_key
@@ -1180,8 +1180,9 @@ def test_export_of_a_standing_rule_on_an_analysed_video_renders(
 @pytest.mark.parametrize(
     ("requests", "reason"),
     [
-        # On screen, after the first cut, 0:00-0:05 is everything left.
-        (["cut the first half", "cut 0:00 to 0:05"], "nothing to render"),
+        # The first cut leaves the second half; the rest is written below, not asked for,
+        # because the toolbox refuses a cut that would remove the whole video.
+        (["cut the first half"], "nothing to render"),
     ],
 )
 def test_export_the_renderer_refuses_is_422_with_the_reason_and_no_file(
@@ -1190,6 +1191,9 @@ def test_export_the_renderer_refuses_is_422_with_the_reason_and_no_file(
     project_id = upload(client, long_clip)["project_id"]
     for text in requests:
         assert ask(client, project_id, text)["status"] == "applied"
+    storage.open_project(project_id).append(
+        Cut(request_id="r_rest", source="agent", time_range=TimeRange(start=5))
+    )
 
     response = client.post(f"/api/projects/{project_id}/exports")
 

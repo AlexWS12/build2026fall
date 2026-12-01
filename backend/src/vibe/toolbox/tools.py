@@ -27,6 +27,7 @@ from vibe.contract import (
     RemoveRule,
     Rule,
     TimeRange,
+    Track,
     Undo,
     Unmute,
 )
@@ -234,6 +235,192 @@ def find_speech(args: FindSpeechArgs, ctx: ToolContext) -> FindSpeechResult:
     return FindSpeechResult(time_range=TimeRange(start=start, end=end))
 
 
+# --- find_on_screen ----------------------------------------------------------------------
+
+
+class FindOnScreenArgs(Model):
+    label: str = Field(
+        min_length=1,
+        description='A detector label to find on screen: "dog", "car", "face", "license_plate".',
+    )
+    description: str | None = Field(
+        default=None,
+        min_length=1,
+        description="Optional: only the tracks with the label that match this, as the user said "
+        'it ("in red", "wearing a hat"). Only sure matches count; unsure tracks are left in '
+        "the video and counted, so no cut rests on a guess.",
+    )
+
+
+class FindOnScreenResult(Model):
+    time_ranges: list[TimeRange] = Field(
+        description="Source-time ranges where the label is on screen, merged and padded, in order. "
+        "Pass them to cut_ranges."
+    )
+    track_ids: list[str] = Field(description="The detector tracks the ranges came from.")
+    count: int = Field(description="How many tracks are in track_ids.")
+    left_out_uncertain: int = Field(
+        description="Keyframes the detector was unsure of, ignored, so no cut rests on a guess."
+    )
+    left_out_short: int = Field(
+        default=0,
+        description="Sure sightings shorter than ONSCREEN_MIN_S, left in the video (likely false "
+        "detections, but they may be real brief appearances).",
+    )
+    left_out_unsure: int = Field(
+        default=0,
+        description="With a description: tracks the judge was unsure match it, left in the video.",
+    )
+
+
+def _sure_matches(
+    name: str, label: str, description: str, found: list[Track], ctx: ToolContext
+) -> tuple[list[Track], int]:
+    """The tracks in ``found`` the describer surely says match ``description``, and how many it
+    was unsure of. A cut removes footage, so unlike a mask it only takes sure answers (D-030)."""
+    if ctx.describer is None:
+        raise ToolError(f"{name}: nothing here can look at the video to check {description!r}")
+    try:
+        verdicts = ctx.describer.ask(found, description, ctx.tracks)
+    except DescriberError as exc:
+        raise ToolError(f"{name}: couldn't check {description!r}: {exc}") from None
+    sure = [t for t in found if verdicts.get(t.track_id) == "yes"]
+    unsure = sum(verdicts.get(t.track_id, "unsure") not in ("yes", "no") for t in found)
+    if not sure and unsure:
+        raise ToolError(
+            f"{name}: no {label} surely matches {description!r} ({unsure} might), and a cut "
+            "only takes sure matches"
+        )
+    if not sure:
+        raise ToolError(f"{name}: no {label} {description} was seen on screen")
+    return sure, unsure
+
+
+def _stretches(track_id: str, times: Sequence[float]) -> list[tuple[float, float, str]]:
+    """Runs of sure sightings in one track's keyframe times; a gap over ONSCREEN_GAP_S splits."""
+    runs: list[tuple[float, float, str]] = []
+    for t in times:
+        if runs and t - runs[-1][1] <= ONSCREEN_GAP_S:
+            runs[-1] = (runs[-1][0], t, track_id)
+        else:
+            runs.append((t, t, track_id))
+    return runs
+
+
+_PIECE_MIN_S = 0.25
+"""A piece of a sighting left after the earlier cuts that is shorter than this is gone: that short,
+it is only padding beside a cut (``ONSCREEN_PAD_S``, ``TRACKED_GRID_S``), not a sighting."""
+
+
+def _uncut_pieces(start: float, end: float, cuts: Sequence[TimeRange]) -> list[tuple[float, float]]:
+    """``[start, end)`` minus ``cuts`` (merged, source time): the pieces left, in order."""
+    pieces: list[tuple[float, float]] = []
+    at = start
+    for cut in sorted(cuts, key=lambda c: c.start):
+        if at >= end:
+            break
+        cut_end = end if cut.end is None else cut.end
+        if cut_end <= at:
+            continue
+        if cut.start >= end:
+            break
+        if cut.start > at:
+            pieces.append((at, cut.start))
+        at = max(at, cut_end)
+    if at < end:
+        pieces.append((at, end))
+    return [(s, e) for s, e in pieces if e - s >= _PIECE_MIN_S]
+
+
+def find_on_screen(args: FindOnScreenArgs, ctx: ToolContext) -> FindOnScreenResult:
+    """Where a detector saw ``label``, as source-time ranges for ``cut_ranges``.
+
+    With a ``description`` ("in red"), only the tracks the describer surely says match it count
+    (F-13's judge); unsure ones stay in the video and are counted, and if none is sure, nothing
+    is cut. Masks take unsure tracks too (privacy fails closed); a cut removes footage, so it
+    doesn't rest on a guess, the same rule as uncertain keyframes below.
+
+    Only detector tracks count: a box drawn by hand says where a person put it, not what the
+    detector saw. Uncertain keyframes are left out and counted, so a cut never rests on a guess.
+    The sure keyframes make stretches on screen; stretches close together join across tracks,
+    stretches too short are dropped, and the rest are padded and rounded outward to the grid.
+    """
+    name = "find_on_screen"
+    label = args.label.strip().lower()  # "Dog" from the LLM, " dog" from a CLI
+    if label not in ON_SCREEN_LABELS and label.replace(" ", "_") in ON_SCREEN_LABELS:
+        label = label.replace(" ", "_")  # "license plate"
+    if label not in ON_SCREEN_LABELS:
+        known = ", ".join(sorted(ON_SCREEN_LABELS))
+        raise ToolError(f"{name}: can't find {args.label!r} on screen; it can find: {known}")
+    if ctx.tracks is None:
+        raise ToolError(
+            f"{name}: analyse the video first, so I can tell where a {label} is on screen"
+        )
+    found = [t for t in ctx.tracks if t.label == label and t.source == "detector"]
+    if not found:
+        raise ToolError(
+            f"{name}: no {label} was seen on screen; if the video was analysed for faces "
+            f"only, re-analyse it with a detector that finds {label}"
+        )
+    unsure_tracks = 0
+    if args.description is not None:
+        found, unsure_tracks = _sure_matches(name, label, args.description, found, ctx)
+    uncertain = 0
+    stretches: list[tuple[float, float, str]] = []
+    for track in found:
+        sure = [k.t for k in track.keyframes if k.state != "uncertain"]
+        uncertain += len(track.keyframes) - len(sure)
+        stretches.extend(_stretches(track.track_id, sure))
+
+    # Merge across tracks: sorted by start, a stretch that starts within the gap of the last one
+    # extends it.
+    merged: list[tuple[float, float, set[str]]] = []
+    for start, end, track_id in sorted(stretches):
+        if merged and start - merged[-1][1] <= ONSCREEN_GAP_S:
+            last_start, last_end, sources = merged[-1]
+            merged[-1] = (last_start, max(last_end, end), sources | {track_id})
+        else:
+            merged.append((start, end, {track_id}))
+
+    padded: list[tuple[float, float, set[str]]] = []
+    short = 0
+    for start, end, sources in merged:
+        if end - start < ONSCREEN_MIN_S:
+            short += 1
+            continue
+        low = max(0.0, math.floor((start - ONSCREEN_PAD_S) / TRACKED_GRID_S) * TRACKED_GRID_S)
+        high = math.ceil((end + ONSCREEN_PAD_S) / TRACKED_GRID_S) * TRACKED_GRID_S
+        if ctx.duration is not None:
+            high = min(high, ctx.duration)
+        if high > low:
+            padded.append((low, high, sources))
+    if not padded:
+        raise ToolError(
+            f"{name}: no {label} was seen clearly on screen ({uncertain} uncertain "
+            f"keyframes and {short} sightings under {ONSCREEN_MIN_S:g} s left out)"
+        )
+    # Time already cut is not on screen for the user: a sighting inside a cut is dropped, and
+    # one that runs across a cut is listed as the pieces either side of it.
+    cuts = _earlier_cuts(name, ctx)
+    time_ranges: list[TimeRange] = []
+    track_ids: set[str] = set()
+    for low, high, sources in padded:
+        for start, end in _uncut_pieces(low, high, cuts):
+            time_ranges.append(TimeRange(start=start, end=end))
+            track_ids |= sources
+    if not time_ranges:
+        raise ToolError(f"{name}: every {label} sighting is already cut")
+    ids = sorted(track_ids)
+    return FindOnScreenResult(
+        time_ranges=time_ranges,
+        track_ids=ids,
+        count=len(ids),
+        left_out_uncertain=uncertain,
+        left_out_short=short,
+        left_out_unsure=unsure_tracks,
+    )
+
+
 # --- Edit tools ---------------------------------------------------------------------------
 
 
@@ -271,6 +458,14 @@ class RemoveMaskArgs(Model):
 
 class CutRangeArgs(Model):
     time_range: TimeRange
+
+
+class CutRangesArgs(Model):
+    time_ranges: list[TimeRange] = Field(
+        min_length=1,
+        description="Source-time ranges to cut, e.g. from find_on_screen. One edit: undo "
+        "takes them all back.",
+    )
 
 
 class KeepRangeArgs(Model):
@@ -327,6 +522,15 @@ def _timeline_errors(tool: str) -> Iterator[None]:
         raise ToolError(f"{tool}: couldn't apply the edit to the timeline: {exc}") from None
 
 
+def _earlier_cuts(tool: str, ctx: ToolContext) -> list[TimeRange]:
+    """The cuts already on the timeline, in source time. Without a timeline to read there are
+    none, so a tool with no log checks only the ranges it was given."""
+    if ctx.log is None:
+        return []
+    with _timeline_errors(tool):
+        return list(ctx.log.state().cuts)
+
+
 def _write(tool: str, ops: Sequence[Op], ctx: ToolContext) -> EditResult:
     """Append one request's ops as one unit: all of them land, or none do."""
     if ctx.log is None:
@@ -360,6 +564,110 @@ TRACKED_GRID_S = 0.25
 """``while_tracked`` ranges are rounded outward to this, so targets that come and go together
 share one op instead of each writing its own. Rounding only ever adds time: past the hold the
 renderer keeps the held box (marked lost), which errs on the masked side."""
+
+
+ON_SCREEN_LABELS: frozenset[str] = frozenset(
+    {
+        "person",
+        "bicycle",
+        "car",
+        "motorcycle",
+        "airplane",
+        "bus",
+        "train",
+        "truck",
+        "boat",
+        "traffic light",
+        "fire hydrant",
+        "stop sign",
+        "parking meter",
+        "bench",
+        "bird",
+        "cat",
+        "dog",
+        "horse",
+        "sheep",
+        "cow",
+        "elephant",
+        "bear",
+        "zebra",
+        "giraffe",
+        "backpack",
+        "umbrella",
+        "handbag",
+        "tie",
+        "suitcase",
+        "frisbee",
+        "skis",
+        "snowboard",
+        "sports ball",
+        "kite",
+        "baseball bat",
+        "baseball glove",
+        "skateboard",
+        "surfboard",
+        "tennis racket",
+        "bottle",
+        "wine glass",
+        "cup",
+        "fork",
+        "knife",
+        "spoon",
+        "bowl",
+        "banana",
+        "apple",
+        "sandwich",
+        "orange",
+        "broccoli",
+        "carrot",
+        "hot dog",
+        "pizza",
+        "donut",
+        "cake",
+        "chair",
+        "couch",
+        "potted plant",
+        "bed",
+        "dining table",
+        "toilet",
+        "tv",
+        "laptop",
+        "mouse",
+        "remote",
+        "keyboard",
+        "cell phone",
+        "microwave",
+        "oven",
+        "toaster",
+        "sink",
+        "refrigerator",
+        "book",
+        "clock",
+        "vase",
+        "scissors",
+        "teddy bear",
+        "hair drier",
+        "toothbrush",
+        "face",
+        "license_plate",
+    }
+)
+"""What ``find_on_screen`` can look for: the 80 COCO classes the detectors name (torchvision,
+ultralytics and RF-DETR use these strings), plus ``face`` (YuNet, EgoBlur) and
+``license_plate`` (EgoBlur). Static, so the toolbox needn't load a detector to know them."""
+
+ONSCREEN_GAP_S = 1.0
+"""A gap this short between two sightings of a label, in one track or across tracks, joins
+them into one stretch on screen: the detector missed a few frames, not the object. A longer
+gap splits a track. shortcut: not measured, tune with real detector output."""
+
+ONSCREEN_PAD_S = 0.25
+"""Seconds added on each side of a stretch on screen, so a cut doesn't clip the object at its
+edge. shortcut: not measured, like SPEECH_PAD."""
+
+ONSCREEN_MIN_S = 0.5
+"""A stretch on screen shorter than this, before padding, is detector flicker and is dropped.
+shortcut: not measured."""
 
 
 def _tracked_ranges(
@@ -463,8 +771,47 @@ def cut_range(args: CutRangeArgs, ctx: ToolContext) -> EditResult:
     if ctx.duration is not None and r.start <= 0 and (r.end is None or r.end >= ctx.duration):
         # Never silently cut everything ("cut before 2:00" on a 1-minute clip): ask instead.
         raise ToolError(f"cut_range: {r.start:g}s to {_end(r)} would cut the whole video")
+    earlier = _earlier_cuts("cut_range", ctx)
+    if earlier and _covers_whole_video([*earlier, r], ctx.duration):
+        raise ToolError(
+            f"cut_range: {r.start:g}s to {_end(r)}, together with the cuts already made, "
+            "this would cut the whole video"
+        )
     op = Cut(request_id=ctx.request_id, source=ctx.source, time_range=args.time_range)
     return _write("cut_range", [op], ctx)
+
+
+def cut_ranges(args: CutRangesArgs, ctx: ToolContext) -> EditResult:
+    """Cut several ranges as one request: one ``Cut`` op per range, written together, so undo
+    takes them all back. Each range is checked as ``cut_range`` checks its one, and together
+    they, with the cuts already made, can't remove the whole video.
+    """
+    if _covers_whole_video(args.time_ranges, ctx.duration):
+        raise ToolError("cut_ranges: together these ranges would cut the whole video")
+    earlier = _earlier_cuts("cut_ranges", ctx)
+    if earlier and _covers_whole_video([*earlier, *args.time_ranges], ctx.duration):
+        raise ToolError(
+            "cut_ranges: together with the cuts already made, this would cut the whole video"
+        )
+    ops = [
+        Cut(request_id=ctx.request_id, source=ctx.source, time_range=r) for r in args.time_ranges
+    ]
+    return _write("cut_ranges", ops, ctx)
+
+
+def _covers_whole_video(ranges: Sequence[TimeRange], duration: float | None) -> bool:
+    """Whether ``ranges`` together run from 0 to the end of the video (or to an open end)."""
+    pieces = sorted((r.start, math.inf if r.end is None else r.end) for r in ranges)
+    if not pieces or pieces[0][0] > 0:
+        return False
+    reach = pieces[0][1]
+    for start, end in pieces[1:]:
+        if start > reach:
+            break  # a gap: the cuts from 0 stop here
+        reach = max(reach, end)
+    if reach == math.inf:
+        return True
+    return duration is not None and reach >= duration
 
 
 END_TOLERANCE_S = 0.1

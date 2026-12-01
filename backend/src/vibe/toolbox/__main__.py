@@ -31,9 +31,11 @@ EXAMPLES = {
     "find_objects": '{"label": "face"}',
     "resolve_time": '{"phrase": "first half"}',
     "find_speech": '{"text": "hola"}',
+    "find_on_screen": '{"label": "dog"}',
     "add_mask": '{"targets": ["trk_1"], "effect": {"type": "blur"}, '
     '"time_range": {"start": 0, "end": 5}}',
     "cut_range": '{"time_range": {"start": 10, "end": 20}}',
+    "cut_ranges": '{"time_ranges": [{"start": 10, "end": 20}, {"start": 30, "end": 40}]}',
     "keep_range": '{"time_range": {"start": 10, "end": 20}}',
     "mute": '{"time_range": {"start": 10, "end": 20}}',
     "unmute": '{"time_range": {"start": 12, "end": 15}}',
@@ -85,7 +87,9 @@ def _parser() -> argparse.ArgumentParser:
         where.add_argument("--log", type=Path, help="timeline .jsonl file to append to")
         where.add_argument("--project", help="project id in VIBE_DATA_DIR to write to")
         cmd.add_argument(
-            "--tracks", type=Path, help="tracks .json to search (find_objects; required)"
+            "--tracks",
+            type=Path,
+            help="tracks .json to search (find_objects, find_on_screen; required)",
         )
         cmd.add_argument(
             "--transcript", type=Path, help="transcript .json to search (find_speech; required)"

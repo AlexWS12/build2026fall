@@ -43,7 +43,7 @@ Status: `idea` → `planned` → `in progress` → `done` (or `dropped`, with a 
 |---|---|---|---|---|---|
 | F-20 | Cut / keep a time range | Must | F-04 | done | Source→output time mapping in the derived state |
 | F-21 | Cut by transcript ("cut where she talks about X") | Should | F-31 | in progress | paul, `paul/f31-transcribe`: words only (`find_speech`, "cut / mute where he says X"); topics need the LLM. Applies once the plan executor exists |
-| F-22 | Cut by on-screen content ("cut the part with the dog") | Stretch | F-10 | idea | |
+| F-22 | Cut by on-screen content ("cut the part with the dog") | Stretch | F-10 | in review | paulallain, `paulallain/f22-cut-by-content`: `find_on_screen` + `cut_ranges` (D-030), always previewed (F-44); detector labels only. Feature freeze: the lead's call |
 
 ### Audio
 | ID | Feature | Priority | Depends on | Status | Notes |
@@ -305,7 +305,7 @@ Recorded on 2026-11-30 from merged PRs and handoffs.
 | Demo bugs 3, 4, 6–11 from [the dry run](handoffs/2026-11-30-alex-demo-dry-run.md) | _open_ | | Each bug's repro no longer reproduces | planned |
 | F-14 follow-up: hand-drawn user tracks mask the whole clip (privacy fails closed) | christopher | | Undo + redraw keeps the whole clip masked | planned |
 | Demo clip, cache filled the evening before, machine and window size (1920×1080) | _open_ | | Runbook steps all pass on the demo machine | planned |
-| F-34 review nits from #41: sound words no longer get the noise question; filters over one time phrase merge | nickolas | nickolas/f34-review-nits | "mute the typing", "blur the ceiling fan" get the right question; tests in `tests/agent` | ready for review |
+| F-34 review nits from #41: sound words no longer get the noise question; filters over one time phrase merge | nickolas | nickolas/f34-review-nits | "mute the typing", "blur the ceiling fan" get the right question; tests in `tests/agent` | done (#77) |
 | Rehearsal: two full run-throughs with the runbook | everyone | | Timed run-through with no surprises | planned |
 
 **Closed:** (filled in at sprint close)

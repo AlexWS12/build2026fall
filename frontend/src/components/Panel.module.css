@@ -20,6 +20,18 @@
   border-bottom: 1px solid var(--border);
 }
 
+/* A panel showing only its title bar has nothing under the bar to separate. */
+.closed .bar {
+  border-bottom: 0;
+}
+
+.heading {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
 .title {
   margin: 0;
   font-size: 0.73rem;
@@ -29,8 +41,50 @@
   color: var(--faint);
 }
 
+.toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: -4px -6px;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  cursor: pointer;
+}
+
+.toggle:hover {
+  color: var(--text);
+}
+
+.chevron {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform 120ms;
+}
+
+.toggle[aria-expanded='true'] .chevron {
+  transform: rotate(90deg);
+}
+
 .body {
   flex: 1;
   min-height: 0;
   padding: 12px;
+  /* A panel with a height cap (the timeline) scrolls its content instead of clipping it. */
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chevron {
+    transition: none;
+  }
 }

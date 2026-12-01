@@ -19,6 +19,7 @@ export function TimelineView({
   className,
   onSeek,
   onFocusRequest,
+  onHoverTrack,
   onTrim,
   trimDisabled = false,
 }: {
@@ -34,6 +35,8 @@ export function TimelineView({
   className?: string
   onSeek?: (seconds: number) => void
   onFocusRequest?: (requestId: string | null) => void
+  /** A mask lane's target while the pointer is on its lane (to outline it in the player). */
+  onHoverTrack?: (trackId: string | null) => void
   /** Keep only `start`..`end` of the source (the trim handles). No handles without it. */
   onTrim?: (start: number, end: number) => void
   /** True while the project is busy: the handles stay put and Trim waits. */
@@ -228,7 +231,12 @@ export function TimelineView({
           >
             <ul className={styles.lanes} aria-label="Timeline lanes">
               {lanesOf(state, tracks).map((lane) => (
-                <li key={lane.id} className={styles.lane}>
+                <li
+                  key={lane.id}
+                  className={styles.lane}
+                  onMouseEnter={() => onHoverTrack?.(lane.kind === 'mask' ? lane.id : null)}
+                  onMouseLeave={() => onHoverTrack?.(null)}
+                >
                   <span className={styles.laneName} title={lane.id}>
                     {lane.name}
                   </span>

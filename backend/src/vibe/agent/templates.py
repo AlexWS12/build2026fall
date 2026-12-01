@@ -12,6 +12,7 @@ from typing import Any, Literal
 from vibe.agent.plan import Plan, ToolCall, mixes_history, ref, too_many_keeps
 from vibe.agent.timeparse import TimeParseError, parse_time_phrase
 from vibe.contract import WHOLE_CLIP, TimeRange
+from vibe.toolbox.tools import ON_SCREEN_LABELS
 
 _EDIT_VERBS = (
     r"blur|pixelate|black ?box|box|hide|mute|silence|unmute|restore|cut|remove|delete"
@@ -148,6 +149,70 @@ _LABELS = {
 }
 """Singular nouns mask every match too ("blur the face" = all faces): fail closed for privacy."""
 
+_ON_SCREEN_SYNONYMS: dict[str, str] = {
+    "puppy": "dog",
+    "puppies": "dog",
+    "bike": "bicycle",
+    "bikes": "bicycle",
+    "motorbike": "motorcycle",
+    "motorbikes": "motorcycle",
+    "phone": "cell phone",
+    "phones": "cell phone",
+    "cellphone": "cell phone",
+    "cellphones": "cell phone",
+    "people": "person",
+    "buses": "bus",
+    "plate": "license_plate",
+    "plates": "license_plate",
+    "licence plate": "license_plate",
+    "licence plates": "license_plate",
+    "license plate": "license_plate",
+    "license plates": "license_plate",
+}
+"""Words a user says for a detector label that isn't just the label with an "s" (a plural of
+a label is found by ``_ON_SCREEN_NOUNS`` below, so it isn't repeated here). No words for one
+individual ("the man", "someone"): a label finds everyone with it, so those are asked about."""
+_ON_SCREEN_NOUNS: dict[str, str] = {
+    **{label: label for label in ON_SCREEN_LABELS},
+    **{f"{label}s": label for label in ON_SCREEN_LABELS},
+    **_ON_SCREEN_SYNONYMS,
+}
+"""Every noun a cut may name ("cut every part with the dog"), mapped to its detector label. Only
+these match: an unknown noun ("cut the parts with the sunset") isn't found by a label, so it
+falls through to the existing behaviour (asked about)."""
+_ON_SCREEN_NOUN = (
+    r"(" + "|".join(re.escape(n) for n in sorted(_ON_SCREEN_NOUNS, key=len, reverse=True)) + r")"
+)
+_ON_SCREEN_THING = rf"(?:an?\s+|the\s+)?{_ON_SCREEN_NOUN}"
+_ON_SCREEN_SEEN = r"\s+(?:appears|is on screen|shows up)"
+_ON_SCREEN = (
+    # "cut every part with the dog" (also "cut out the parts with a dog": _CUT takes "out")
+    re.compile(
+        r"(?:(?:every|all)\s+)?(?:the\s+)?(?:parts?|bits?|scenes?|sections?|moments?)\s+"
+        rf"(?:with|where|showing)\s+{_ON_SCREEN_THING}(?:{_ON_SCREEN_SEEN})?"
+    ),
+    # "cut wherever a dog appears"
+    re.compile(rf"wherever\s+{_ON_SCREEN_THING}{_ON_SCREEN_SEEN}"),
+)
+"""Cuts by what's on screen (F-22), matched against the text after the verb. A noun in
+``_ON_SCREEN_NOUNS`` only, so "cut the part where she talks about X" (no such noun) and "remove
+the dog" (no part/wherever phrase) never reach ``find_on_screen``."""
+_ON_SCREEN_PERSON = (
+    r"(?:an?\s+|the\s+)?(?:person|people)\s+((?:in|wearing|with|dressed\s+in)\s+.+?)"
+)
+_ON_SCREEN_DESCRIBED = (
+    # "cut every part with the person in red"
+    re.compile(
+        r"(?:(?:every|all)\s+)?(?:the\s+)?(?:parts?|bits?|scenes?|sections?|moments?)\s+"
+        rf"(?:with|where|showing)\s+{_ON_SCREEN_PERSON}(?:{_ON_SCREEN_SEEN})?"
+    ),
+    # "cut wherever the person in red appears"
+    re.compile(rf"wherever\s+{_ON_SCREEN_PERSON}{_ON_SCREEN_SEEN}"),
+)
+"""Cuts by a described person (F-22 with F-13): "the parts with the person in red". People only,
+like masks (``_DESCRIBED``). The description is checked by ``_is_description``; anything else
+("the person on the left", "the person in red from 0:10") is asked about."""
+
 
 class _Steps:
     """Numbers steps s1, s2, ... across the whole request."""
@@ -267,6 +332,16 @@ look. The template declines, so the planner asks or the LLM reads it, instead of
 description nobody gave."""
 
 
+def _is_description(description: str) -> bool:
+    """Whether ``description`` ("in red", "wearing a hat") is only about how someone looks, so a
+    judge can check it. Masks (``_described``) and cuts (``_cut_on_screen``) take the same ones."""
+    words = [w for w in (word.strip(",") for word in description.split()) if w]
+    if len(words) < 2 or words[-1] in _DANGLING:
+        return False  # "with the" before a time, or "in" alone: nothing to look for
+    # A second time ("... from 0:10 to 0:20 and from 0:30"), a place, an effect: not a look.
+    return not (set(words) & _NOT_A_DESCRIPTION or _TIME_WORDS.search(description))
+
+
 def _described(rest: str, verb: str, steps: _Steps) -> tuple[str, object, bool] | None:
     """Split "in red from 0:10 to 0:20" into a ``find_by_description`` step, its time, and
     whether the mask should follow the target (``add_mask``'s ``while_tracked``).
@@ -294,11 +369,9 @@ def _described(rest: str, verb: str, steps: _Steps) -> tuple[str, object, bool] 
         rest, before_time = _cut_sure_only(" ".join(words).rstrip(" ,"))
         words, sure_only = rest.split(), sure_only or before_time
     description = " ".join(words).strip(" ,")  # the user's words, commas inside included
+    if not _is_description(description):
+        return None
     words = [w for w in (word.strip(",") for word in words) if w]
-    if len(words) < 2 or words[-1] in _DANGLING:
-        return None  # "with the" before a time, or "in" alone: nothing to look for
-    if set(words) & _NOT_A_DESCRIPTION or _TIME_WORDS.search(description):
-        return None  # a second time ("... from 0:10 to 0:20 and from 0:30"), a place, an effect
     if verb.endswith("box") and words == ["in", "black"]:
         return None  # "box everyone in black": a black box, or the people in black?
     if exclude and sure_only:
@@ -444,10 +517,32 @@ def _isolate(match: re.Match[str], steps: _Steps) -> Matched:
     return _scope(when)
 
 
+def _cut_on_screen(rest: str, steps: _Steps) -> Matched:
+    """``find_on_screen`` then ``cut_ranges`` on its ``$ref``, for "every part with the dog"."""
+    for pattern in _ON_SCREEN:
+        if match := pattern.fullmatch(rest.strip()):
+            find = steps.add("find_on_screen", {"label": _ON_SCREEN_NOUNS[match.group(1)]})
+            steps.add("cut_ranges", {"time_ranges": ref(find)})
+            return "timed"
+    for pattern in _ON_SCREEN_DESCRIBED:
+        if match := pattern.fullmatch(rest.strip()):
+            # A cut only ever takes sure matches, so "only if sure" adds nothing: drop it.
+            description = _cut_sure_only(match.group(1))[0].strip(" ,")
+            if not _is_description(description):
+                return None
+            args = {"label": "person", "description": description}
+            find = steps.add("find_on_screen", args)
+            steps.add("cut_ranges", {"time_ranges": ref(find)})
+            return "timed"
+    return None
+
+
 def _cut(match: re.Match[str], steps: _Steps) -> Matched:
     if (spoken := _spoken(match.group(1), steps)) is not None:
         steps.add("cut_range", spoken)
         return "timed"
+    if (on_screen := _cut_on_screen(match.group(1), steps)) is not None:
+        return on_screen
     when = _time(match.group(1))
     if when is None or when is _NO_TIME or when == WHOLE_CLIP:  # never guess what to cut
         return None

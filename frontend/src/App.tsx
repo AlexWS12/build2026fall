@@ -36,6 +36,8 @@ function App({ api = defaultClient }: { api?: ApiClient }) {
   const [measured, setMeasured] = useState<{ url: string; seconds: number } | null>(null)
   const [position, setPosition] = useState<{ url: string; seconds: number } | null>(null)
   const [focusedRequest, setFocusedRequest] = useState<string | null>(null)
+  /** The target the pointer is on in the timeline or the review list, outlined in the player. */
+  const [hoveredTrack, setHoveredTrack] = useState<string | null>(null)
   const [recent, setRecent] = useState<ProjectInfo[]>([])
 
   // Refreshed whenever the start screen comes back, so a project just made is listed.
@@ -160,6 +162,7 @@ function App({ api = defaultClient }: { api?: ApiClient }) {
           state={shown}
           tracks={project.tracks}
           analysed={project.analysed}
+          highlight={hoveredTrack}
           className={styles.player}
           handle={player}
           onTime={(seconds) => setPosition({ url: videoUrl, seconds })}
@@ -190,6 +193,7 @@ function App({ api = defaultClient }: { api?: ApiClient }) {
             onFocusRequest={setFocusedRequest}
           />
           <ReviewPanel
+            className={styles.sidePanel}
             review={project.review}
             reviewError={project.reviewError}
             tracks={project.tracks}
@@ -197,8 +201,10 @@ function App({ api = defaultClient }: { api?: ApiClient }) {
             busy={!canSend(session)}
             onSeek={(seconds) => player.current?.seek(seconds)}
             onReview={commands.review}
+            onHoverTrack={setHoveredTrack}
           />
           <TranscriptPanel
+            className={styles.sidePanel}
             transcript={project.transcript}
             // The server holds the project busy while Whisper runs, like any other activity.
             disabled={!canSend(session)}
@@ -220,6 +226,7 @@ function App({ api = defaultClient }: { api?: ApiClient }) {
           className={styles.timeline}
           onSeek={(seconds) => player.current?.seek(seconds)}
           onFocusRequest={setFocusedRequest}
+          onHoverTrack={setHoveredTrack}
           onTrim={(start, end) => void commands.trim(start, end)}
           trimDisabled={!canSend(session)}
         />

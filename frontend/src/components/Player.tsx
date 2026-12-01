@@ -2,7 +2,7 @@ import { useEffect, useImperativeHandle, useRef, useState, type CSSProperties, t
 import type { TargetRequest, TimelineState, Track } from '../api/types'
 import { Panel } from './Panel'
 import styles from './Player.module.css'
-import { cutAt, masksAt, mutedAt, outputDuration, type PreviewMask } from './preview'
+import { boxAt, cutAt, masksAt, mutedAt, outputDuration, type PreviewMask } from './preview'
 import { TargetBar, TargetLayer } from './TargetLayer'
 import type { EffectType } from './targets'
 import { formatTime, toScreen, trackNames } from './timeline'
@@ -25,6 +25,7 @@ export function Player({
   duration,
   state,
   tracks,
+  highlight,
   className,
   handle,
   onTime,
@@ -44,6 +45,8 @@ export function Player({
   duration?: number | null
   state?: TimelineState | null
   tracks?: Track[]
+  /** A track to outline and name on the picture (hovered in the timeline or review list). */
+  highlight?: string | null
   className?: string
   handle?: Ref<PlayerHandle>
   onTime?: (seconds: number) => void
@@ -224,6 +227,13 @@ export function Player({
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [targeting])
+  // Only while the target is on screen: outside its track there's no box worth pointing at.
+  const highlighted = highlight ? (tracks ?? []).find((t) => t.track_id === highlight) : undefined
+  const frames = highlighted?.keyframes ?? []
+  const onScreen =
+    highlighted && frames.length > 0 && time >= frames[0].t && time <= frames[frames.length - 1].t
+  const outline = onScreen ? boxAt(highlighted, time) : null
+  const outlineName = highlighted ? (trackNames(tracks ?? []).get(highlighted.track_id) ?? '') : ''
   const ratio = aspect || measuredAspect
   const output = state && duration ? outputDuration(state, duration) : null
 
@@ -335,7 +345,17 @@ export function Player({
                     />
                   ),
                 )}
+                {outline && (
+                  <span className={styles.outline} style={boxStyle(outline)}>
+                    <span className={styles.outlineName}>{outlineName}</span>
+                  </span>
+                )}
               </div>
+              {highlighted && !onScreen && (
+                <span className={styles.offscreen}>
+                  {outlineName} isn't on screen at {formatTime(time)}
+                </span>
+              )}
               {targeting && (
                 <TargetLayer
                   tracks={tracks ?? []}
@@ -412,8 +432,10 @@ export function Player({
 }
 
 function maskStyle({ box }: PreviewMask): CSSProperties {
-  if (!box) return { inset: 0 }
-  const [x1, y1, x2, y2] = box
+  return box ? boxStyle(box) : { inset: 0 }
+}
+
+function boxStyle([x1, y1, x2, y2]: readonly number[]): CSSProperties {
   return {
     left: `${x1 * 100}%`,
     top: `${y1 * 100}%`,

@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import type { ReviewItem, ReviewReply, TimelineState, Track } from '../api/types'
 import { Panel } from './Panel'
 import styles from './ReviewPanel.module.css'
@@ -20,6 +21,7 @@ export function ReviewPanel({
   className,
   onSeek,
   onReview,
+  onHoverTrack,
 }: {
   review: ReviewReply | null
   /** Why the queue couldn't be read, when it couldn't. */
@@ -32,11 +34,29 @@ export function ReviewPanel({
   className?: string
   onSeek: (seconds: number) => void
   onReview: (itemId: string, action: 'confirm' | 'cut') => void
+  /** The item's target, while the pointer or focus is on it (to outline it in the player). */
+  onHoverTrack?: (trackId: string | null) => void
 }) {
+  // Collapsing only hides the list: the count stays in the title bar, so nothing to check is
+  // ever out of sight without saying so.
+  const [collapsed, setCollapsed] = useState(false)
   const names = trackNames(tracks)
-  const nothing = review !== null && review.items.length === 0
+  const count = review?.items.length ?? 0
+  const nothing = review !== null && count === 0
+  const badge =
+    count > 0 ? (
+      <span className={styles.badge}>{count} to check</span>
+    ) : nothing && review.analysed ? (
+      <span className={styles.badgeOk}>All clear</span>
+    ) : null
   return (
-    <Panel title="Review" className={className}>
+    <Panel
+      title="Review"
+      badge={badge}
+      collapsed={collapsed}
+      onToggle={() => setCollapsed((c) => !c)}
+      className={className}
+    >
       {reviewError && <p role="alert">Couldn't load the review queue: {reviewError}</p>}
       {review && !review.analysed && (
         <p className={styles.warning}>
@@ -54,8 +74,14 @@ export function ReviewPanel({
             const seconds = item.end - item.start
             const length = seconds < 0.05 ? '<0.1' : seconds.toFixed(1)
             const goTo = `Go to ${at(item.start)}`
+            const hover = {
+              onMouseEnter: () => onHoverTrack?.(item.track_id),
+              onMouseLeave: () => onHoverTrack?.(null),
+              onFocus: () => onHoverTrack?.(item.track_id),
+              onBlur: () => onHoverTrack?.(null),
+            }
             return (
-              <li key={item.item_id} className={styles.item}>
+              <li key={item.item_id} className={styles.item} {...hover}>
                 <button
                   type="button"
                   className={styles.row}
@@ -82,7 +108,7 @@ export function ReviewPanel({
                 )}
                 <button
                   type="button"
-                  className={styles.button}
+                  className={`${styles.button} ${styles.quiet}`}
                   disabled={busy}
                   title="Cut this stretch out of the video. Undo brings it back."
                   aria-label={`Cut ${length} s: ${what}`}
