@@ -1053,6 +1053,29 @@ def test_export_masks_with_the_cached_tracks_and_reports_what_it_had_to_guess(
     ]
 
 
+def test_export_spots_to_check_read_in_the_exported_file_s_time(
+    client: TestClient, storage: Storage, long_clip: Path
+) -> None:
+    """Bug 3: after a cut, a spot's times are where it is in the export, not in the source."""
+    project_id = upload(client, long_clip)["project_id"]
+    track_id = analysed(storage, project_id)  # one keyframe at 0 s: lost for the rest
+    storage.open_project(project_id).append(
+        AddMask(
+            request_id="r_whole",
+            source="agent",
+            targets=[track_id],
+            effect=Effect(type="blur"),
+        )
+    )
+    ask(client, project_id, "keep 0:01 to 0:03")  # source 0:01 is 0:00 in the export
+
+    made = export(client, project_id)
+
+    assert made["issues"] == [
+        f"{track_id}: lost, so its nearest known box stays masked (0:00–0:01.9)"
+    ]
+
+
 def test_export_with_denoise_is_a_playable_mp4_and_caches_the_noise_profile(
     client: TestClient, storage: Storage, long_clip: Path
 ) -> None:

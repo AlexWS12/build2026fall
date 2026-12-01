@@ -760,10 +760,11 @@ def create_export(project_id: str, storage: StorageDep) -> ExportReply:
         _refuse_while_waiting(project, "before exporting")
         analysed, tracks = _tracks(storage, project)
         name = f"{new_id('export')}.mp4"
+        state = project.state()
         try:
             result = export(
                 storage.video_path(project.info.video),
-                project.state(),
+                state,
                 tracks,
                 project.exports_dir / name,
                 noise_profile=lambda rate, layout: cached_noise_profile(
@@ -781,8 +782,11 @@ def create_export(project_id: str, storage: StorageDep) -> ExportReply:
             name=name,
             url=f"/api/projects/{project.id}/exports/{name}",
             duration=result.duration,
+            # Times in the exported file (on-screen time), where the user will look (bug 3).
             issues=[
-                f"{i.track_id}: {i.message} ({clock(i.first_seen)}–{clock(i.last_seen)})"
+                f"{i.track_id}: {i.message} "
+                f"({clock(state.source_to_output(i.first_seen))}–"
+                f"{clock(state.source_to_output(i.last_seen))})"
                 for i in result.issues
             ],
         )

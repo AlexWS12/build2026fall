@@ -5,7 +5,7 @@ import styles from './Player.module.css'
 import { cutAt, masksAt, mutedAt, outputDuration, type PreviewMask } from './preview'
 import { TargetBar, TargetLayer } from './TargetLayer'
 import type { EffectType } from './targets'
-import { formatTime, trackNames } from './timeline'
+import { formatTime, toScreen, trackNames } from './timeline'
 
 export interface PlayerHandle {
   /** Move the playhead to a source time, in seconds. */
@@ -379,9 +379,16 @@ export function Player({
             />
           )}
           <div className={styles.bar}>
+            {/* In preview the clock reads the edited video's time, as chat requests do (bug 3);
+                the untouched source reads its own. */}
             <span className={styles.clock}>
-              {formatTime(time)}
-              {duration ? <span> / {formatTime(duration)}</span> : null}
+              {previewing && state ? formatTime(toScreen(state, time)) : formatTime(time)}
+              {duration ? (
+                <span>
+                  {' '}
+                  / {formatTime(previewing && output !== null ? output : duration)}
+                </span>
+              ) : null}
             </span>
             {output !== null && duration && output < duration && (
               <span className={styles.note}>

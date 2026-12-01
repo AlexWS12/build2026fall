@@ -12,6 +12,7 @@ import {
   type Snapshot,
   type Sync,
 } from './session'
+import { loadSaved, storeSaved, toSaved } from './saved'
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -161,11 +162,23 @@ export function useSession(api: ApiClient): { session: Session; commands: Sessio
       },
       async open(id) {
         if (!dispatch({ type: 'open_started', label: 'Opening the project…' })) return
+        const saved = loadSaved(id)
         try {
           const loaded = await snapshot(id, () => api.videoUrl(id))
-          dispatch({ type: 'open_succeeded', snapshot: loaded })
+          dispatch({ type: 'open_succeeded', snapshot: { ...loaded, saved } })
         } catch (error) {
           dispatch({ type: 'open_failed', message: `Couldn't open the project: ${errorText(error)}` })
+          return
+        }
+        // The transcript was made in an earlier visit, so the server has it cached: show it
+        // again. If that fails, say nothing; the Transcribe button is still there.
+        if (saved?.transcribed) {
+          if (!dispatch({ type: 'transcript_started' })) return
+          try {
+            dispatch({ type: 'transcript_settled', transcript: await api.transcribe(id) })
+          } catch (error) {
+            dispatch({ type: 'activity_failed', message: errorText(error), quiet: true })
+          }
         }
       },
       send: (text) =>
@@ -273,6 +286,14 @@ export function useSession(api: ApiClient): { session: Session; commands: Sessio
     if (!videoUrl?.startsWith('blob:')) return
     return () => URL.revokeObjectURL(videoUrl)
   }, [videoUrl])
+
+  // What the server doesn't keep (notes, the export link, the transcript being shown) is kept in
+  // this browser, so a reload brings it back. Only for projects a reload can reopen.
+  const saveable = project !== null && openId !== null && !!api.videoUrl(openId)
+  useEffect(() => {
+    if (!saveable || project === null || openId === null) return
+    storeSaved(openId, toSaved(project, loadSaved(openId)))
+  }, [saveable, project, openId])
 
   // A project the server can serve again is kept in the address, so a reload reopens it.
   useEffect(() => {

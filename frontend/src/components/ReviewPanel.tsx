@@ -1,7 +1,7 @@
-import type { ReviewItem, ReviewReply, Track } from '../api/types'
+import type { ReviewItem, ReviewReply, TimelineState, Track } from '../api/types'
 import { Panel } from './Panel'
 import styles from './ReviewPanel.module.css'
-import { formatAt, trackNames } from './timeline'
+import { formatAt, toScreen, trackNames } from './timeline'
 
 const KIND_LABEL: Record<ReviewItem['kind'], string> = {
   lost: 'Target lost',
@@ -15,6 +15,7 @@ export function ReviewPanel({
   review,
   reviewError,
   tracks,
+  state = null,
   busy,
   className,
   onSeek,
@@ -24,6 +25,8 @@ export function ReviewPanel({
   /** Why the queue couldn't be read, when it couldn't. */
   reviewError: string | null
   tracks: Track[]
+  /** The timeline, so times read on screen (after cuts), as chat requests do. */
+  state?: TimelineState | null
   /** True while the project is doing anything else; the server refuses a second request. */
   busy: boolean
   className?: string
@@ -44,12 +47,13 @@ export function ReviewPanel({
       {review && review.items.length > 0 && (
         <ol className={styles.items} aria-label="Review items">
           {review.items.map((item) => {
-            const range = `${formatAt(item.start)}–${formatAt(item.end)}`
+            const at = (t: number) => formatAt(state ? toScreen(state, t) : t)
+            const range = `${at(item.start)}–${at(item.end)}`
             const who = names.get(item.track_id) ?? item.label ?? item.track_id
             const what = `${KIND_LABEL[item.kind]}, ${who}, ${range}`
             const seconds = item.end - item.start
             const length = seconds < 0.05 ? '<0.1' : seconds.toFixed(1)
-            const goTo = `Go to ${formatAt(item.start)}`
+            const goTo = `Go to ${at(item.start)}`
             return (
               <li key={item.item_id} className={styles.item}>
                 <button
