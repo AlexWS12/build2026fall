@@ -75,6 +75,15 @@ def test_request_set_covers_both_outcomes() -> None:
         # A "but" or "not" later in the request isn't about what to keep.
         ("keep 0:10 to 0:20 but not the faces", "Which part should I keep"),
         ("keep the good part, not sure where it starts", "Which part should I keep"),
+        # A sound word after a visual or mute verb isn't a request to reduce the noise.
+        ("mute the typing", "say 'remove the typing'"),
+        ("silence the computer fans", "Muting silences everything"),
+        ("blur the ceiling fan", "Who or what should I hide"),
+        ("mute the sounds from 0:10", "What should I mute"),
+        (
+            "remove the noise for the first half and keep the voices for the first half",
+            "or keep only that part",
+        ),
         ("undo the blur", "say 'undo'"),
         ("undo and blur faces", "say 'undo'"),
         ("redo everything", "say 'redo'"),

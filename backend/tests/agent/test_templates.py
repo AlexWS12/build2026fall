@@ -2,8 +2,10 @@
 
 import pytest
 
+from vibe.agent import Plan, validate_plan
 from vibe.agent.templates import parse
 from vibe.agent.timeparse import TimeParseError
+from vibe.toolbox import TOOLS
 
 
 def calls(text: str) -> list[dict]:
@@ -166,6 +168,27 @@ def test_isolate_voice_with_a_time_filters_only_that_range() -> None:
 )
 def test_isolate_or_keep_for_the_whole_video_still_plans(text: str) -> None:
     assert [c["tool"] for c in calls(text)] == ["isolate_voice"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "reduce the noise for the first half and isolate the voices for the first half",
+        "remove the noise for the first half and remove the tapping for the first half",
+    ],
+)
+def test_filters_over_the_same_time_phrase_merge_into_one(text: str) -> None:
+    result = calls(text)
+
+    assert [c["tool"] for c in result] == ["resolve_time", "isolate_voice"]
+    assert result[1]["args"] == {"time_range": {"$ref": result[0]["step_id"]}}
+
+
+def test_a_time_phrase_said_twice_is_resolved_once() -> None:
+    result = calls("blur faces for the first half and mute the first half")
+
+    assert [c["tool"] for c in result].count("resolve_time") == 1
+    assert validate_plan(Plan.model_validate({"calls": result}), TOOLS) == []
 
 
 def test_a_filter_over_another_range_isnt_merged() -> None:

@@ -129,17 +129,25 @@ _KEEP_ME_VISIBLE = re.compile(
 """The user asking to stay visible themselves: that's identity (F-52), not a description."""
 
 
+_NOT_NOISE_VERBS = frozenset("blur pixelate hide box mask cover mute silence unmute".split())
+"""Verbs that make a sound word mean something else: "blur the ceiling fan" is the object on
+screen, and "mute the typing" gets its own question (muting silences everything)."""
+
+
 def _question_for(text: str) -> str:
     """A question that tells the user what the planner needs to go ahead."""
     words = normalize(text).split()
     verb = words[0] if words else ""
-    noisy = not NOISE_WORDS.isdisjoint(words)
+    names_a_sound = not NOISE_WORDS.isdisjoint(words)
+    noisy = names_a_sound and verb not in _NOT_NOISE_VERBS
     if noisy and verb in ("cut", "delete"):
         return (
             "Should I reduce the noise in that part, or cut that part out? Say 'reduce the noise "
             "from 0:10 to 0:20' or 'cut 0:10 to 0:20'."
         )
-    if not VOICE_WORDS.isdisjoint(words) and verb in ("keep", "only", "just"):
+    # "keep" anywhere: "remove the noise ... and keep the voices for the first half" is unclear
+    # in its "keep" part, not its noise part.
+    if not VOICE_WORDS.isdisjoint(words) and (verb in ("only", "just") or "keep" in words):
         return (
             "Should I keep only the voices in that part, or keep only that part of the video? "
             "Say 'isolate the voices from 0:10 to 0:20' (or 'keep only the voices' for the "
@@ -167,6 +175,12 @@ def _question_for(text: str) -> str:
         return (
             "Which part should I keep? Give one time range like 0:10 to 0:20, and I'll cut "
             "everything around it."
+        )
+    if names_a_sound and verb in ("mute", "silence"):
+        return (
+            "Muting silences everything, voices too. To turn down a sound like typing or a fan "
+            "and keep the voices, say 'remove the typing' or 'remove the fan noise'. To silence "
+            "a part, say 'mute 0:10 to 0:20'."
         )
     if verb in ("mute", "silence"):
         return "What should I mute? Give a time range like 0:10 to 0:20, or say 'mute the audio'."
