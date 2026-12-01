@@ -20,8 +20,20 @@ from test_api_projects import (  # noqa: F401
     upload,
 )
 
+from vibe.agent import Plan, ToolCall
 from vibe.api import projects
+from vibe.contract import Track
+from vibe.modules.vision import save_tracks
 from vibe.storage import Storage
+
+
+def dog_track(track_id: str, times: list[float]) -> Track:
+    keyframes = [
+        {"t": t, "box": (0.1, 0.1, 0.3, 0.3), "conf": 0.9, "state": "detected"} for t in times
+    ]
+    return Track.model_validate(
+        {"track_id": track_id, "label": "dog", "source": "detector", "keyframes": keyframes}
+    )
 
 
 def raw_ask(client: TestClient, project_id: str, text: str):
@@ -593,3 +605,44 @@ def test_reading_the_preview_never_changes_files(
 
 def test_preview_of_an_unknown_project_is_still_404(client: TestClient) -> None:
     assert client.get(preview_route("prj_nope")).status_code == 404
+
+
+def test_cuts_where_a_label_is_on_screen_are_previewed_and_applied_on_accept(
+    client: TestClient, storage: Storage, project_id: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The planner's wording for this is another change; here the plan is handed over directly,
+    # the way the planner would hand it, to test the path from request to preview to accept.
+    sha = storage.open_project(project_id).info.video.sha256
+    times = [1.25, 1.75, 2.25, 2.75]
+    later = [6.25, 6.75, 7.25, 7.75]
+    dogs = [dog_track("trk_1", times), dog_track("trk_2", later)]
+    save_tracks(storage, sha, "k-aaaa1111", dogs)
+    plan = Plan(
+        calls=(
+            ToolCall(step_id="s1", tool="find_on_screen", args={"label": "dog"}),
+            ToolCall(step_id="s2", tool="cut_ranges", args={"time_ranges": {"$ref": "s1"}}),
+        )
+    )
+    monkeypatch.setattr(projects, "plan_request", lambda text, *args, **kwargs: plan)
+    before = log_bytes(storage, project_id)
+
+    proposed = raw_ask(client, project_id, "cut every part where a dog is on screen").json()
+
+    assert proposed["status"] == "preview"
+    assert proposed["reply"].startswith(
+        "Cut 2 parts where a dog is on screen (0:01–0:03, 0:06–0:08)."
+    )
+    assert proposed["preview"]["duration_before"] == pytest.approx(10)
+    assert proposed["preview"]["duration_after"] == pytest.approx(6)
+    assert proposed["steps"][-1]["ok"] is True
+    assert log_bytes(storage, project_id) == before  # nothing applied yet
+    assert empty(get(client, project_id, "state"))
+
+    accepted = client.post(preview_route(project_id, "/accept")).json()
+
+    assert accepted["status"] == "applied"
+    assert accepted["request_id"] == proposed["request_id"]
+    assert [(c["start"], c["end"]) for c in get(client, project_id, "state")["cuts"]] == [
+        (1, 3),
+        (6, 8),
+    ]

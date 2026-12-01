@@ -7,7 +7,7 @@ Inpainting joins when it exists.
 
 from vibe.agent.plan import Plan
 
-HEAVY_TOOLS = frozenset({"cut_range", "keep_range"})
+HEAVY_TOOLS = frozenset({"cut_range", "cut_ranges", "keep_range"})
 
 
 def needs_preview(plan: Plan) -> bool:
