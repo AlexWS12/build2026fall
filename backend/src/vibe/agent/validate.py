@@ -23,6 +23,7 @@ from vibe.toolbox import Returns, ToolSpec, describe_errors
 _PLACEHOLDERS: Mapping[Returns, Any] = {
     "track_ids": ["placeholder_track"],
     "time_range": {"start": 0, "end": 1},
+    "time_ranges": [{"start": 0, "end": 1}],
 }
 """Stand-ins for a ``$ref`` so the rest of the arguments can be validated by the tool's model."""
 

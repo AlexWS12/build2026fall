@@ -10,7 +10,7 @@ No HTTP here: the API calls ``execute_request``, tests call ``execute_plan`` wit
 """
 
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -87,6 +87,8 @@ def _ref_value(returns: Returns, result: Model) -> Any:
         return list(result.track_ids)  # type: ignore[attr-defined]
     if returns == "time_range":
         return result.time_range.model_dump(exclude_none=True)  # type: ignore[attr-defined]
+    if returns == "time_ranges":
+        return [r.model_dump(exclude_none=True) for r in result.time_ranges]  # type: ignore[attr-defined]
     raise PlanError(f"a step that returns {returns!r} can't be the target of a $ref")
 
 
@@ -95,8 +97,8 @@ SCREEN_TIME_TOOLS = frozenset({"resolve_time"})
 seconds" of what the user sees, cuts already taken out). ``find_speech`` isn't one: its words
 come from the transcript, in source time."""
 
-RANGE_ARGS = frozenset({"time_range"})
-"""Arguments that hold a time range."""
+RANGE_ARGS = frozenset({"time_range", "time_ranges"})
+"""Arguments that hold a time range, or a list of them (``cut_ranges``, from ``find_on_screen``)."""
 
 
 @dataclass(frozen=True)
@@ -145,6 +147,18 @@ class ScreenTime:
 
 def _is_range(value: object) -> bool:
     return isinstance(value, Mapping) and "start" in value
+
+
+def _is_range_arg(value: object) -> bool:
+    """A time range, or a non-empty list of them."""
+    return _is_range(value) or (
+        isinstance(value, list) and bool(value) and all(_is_range(r) for r in value)
+    )
+
+
+def _each(value: Any, convert: Callable[[Mapping[str, Any]], dict[str, Any]]) -> Any:
+    """``convert`` applied to a time range, or to each range of a list of them."""
+    return [convert(r) for r in value] if isinstance(value, list) else convert(value)
 
 
 def execute_plan(
@@ -210,9 +224,9 @@ def execute_plan(
         if screen is not None:
             # Ranges the user (or a time phrase) gave go to the tool in source time.
             tool_args = {
-                name: screen.to_source(args[name])
+                name: _each(args[name], screen.to_source)
                 if name in RANGE_ARGS
-                and _is_range(args[name])
+                and _is_range_arg(args[name])
                 and ((target := as_ref(raw)) is None or target in on_screen_steps)
                 else args[name]
                 for name, raw in call.args.items()
@@ -223,9 +237,9 @@ def execute_plan(
             # Reports (and so the chat's reply) speak on-screen time too: a range another step
             # found in source time ("where he says X") is shown as the user sees it.
             args = {
-                name: screen.to_screen(args[name])
+                name: _each(args[name], screen.to_screen)
                 if name in RANGE_ARGS
-                and _is_range(args[name])
+                and _is_range_arg(args[name])
                 and (target := as_ref(raw)) is not None
                 and target not in on_screen_steps
                 else args[name]
@@ -309,6 +323,10 @@ def execute_request(
         # describes someone ("the person in red") fails, and says why.
         describer=project_describer(storage, project),
     )
-    if not done.ok and unusable and TOOLS[done.steps[-1].tool].returns == "track_ids":
+    if (
+        not done.ok
+        and unusable
+        and TOOLS[done.steps[-1].tool].returns in ("track_ids", "time_ranges")
+    ):
         return done.model_copy(update={"error": UNREADABLE_ANALYSIS})
     return done

@@ -128,3 +128,40 @@ def test_literal_mask_targets_are_an_error() -> None:
     )
 
     assert any("'targets' must be a $ref" in e for e in errors)
+
+
+FIND_DOGS = ("s1", "find_on_screen", {"label": "dog"})
+
+
+def test_a_time_ranges_ref_fills_a_cut_ranges_argument() -> None:
+    p = plan(FIND_DOGS, ("s2", "cut_ranges", {"time_ranges": {"$ref": "s1"}}))
+
+    assert validate_plan(p, TOOLS) == []
+
+
+def test_a_time_ranges_ref_cant_fill_a_time_range_argument() -> None:
+    errors = validate_plan(
+        plan(FIND_DOGS, ("s2", "cut_range", {"time_range": {"$ref": "s1"}})), TOOLS
+    )
+
+    assert len(errors) == 1
+    assert "'time_range' needs time_range, but 's1' returns time_ranges" in errors[0]
+
+
+def test_a_time_range_ref_cant_fill_a_cut_ranges_argument() -> None:
+    errors = validate_plan(
+        plan(
+            ("s1", "find_speech", {"text": "budget"}),
+            ("s2", "cut_ranges", {"time_ranges": {"$ref": "s1"}}),
+        ),
+        TOOLS,
+    )
+
+    assert len(errors) == 1
+    assert "'time_ranges' needs time_ranges, but 's1' returns time_range" in errors[0]
+
+
+def test_a_cut_ranges_needs_at_least_one_range() -> None:
+    errors = validate_plan(plan(("s1", "cut_ranges", {"time_ranges": []})), TOOLS)
+
+    assert any("s1 (cut_ranges)" in e for e in errors)
