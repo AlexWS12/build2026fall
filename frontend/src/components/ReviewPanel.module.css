@@ -10,11 +10,31 @@
   color: var(--warn);
 }
 
+.badge,
+.badgeOk {
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.badge {
+  background: rgb(242 184 102 / 0.14);
+  color: var(--warn);
+}
+
+.badgeOk {
+  background: rgb(120 200 140 / 0.12);
+  color: var(--ok);
+}
+
+/* About four rows: the chat above gets the height, and the list scrolls. */
 .items {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  max-height: 180px;
+  gap: 4px;
+  max-height: 140px;
   margin: 0;
   padding: 0;
   overflow-y: auto;
@@ -71,6 +91,25 @@
   color: var(--text);
   font-size: 0.83rem;
   cursor: pointer;
+}
+
+.button:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+/* Cutting footage is the bigger step, so it doesn't compete with Confirm. */
+.quiet {
+  border-color: transparent;
+  color: var(--muted);
+}
+
+.quiet:hover:not(:disabled) {
+  border-color: rgb(240 118 110 / 0.5);
+  color: var(--danger);
+}
+
+.item:hover .row {
+  background: var(--sunken);
 }
 
 .button:disabled {
