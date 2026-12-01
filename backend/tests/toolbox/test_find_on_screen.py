@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from pydantic import TypeAdapter
 
-from vibe.contract import Keyframe, Track
+from vibe.contract import Cut, Keyframe, OpLog, TimeRange, Track
 from vibe.toolbox import ToolContext, ToolError, call_tool
 from vibe.toolbox.__main__ import main
 from vibe.toolbox.tools import ON_SCREEN_LABELS
@@ -208,3 +208,37 @@ def test_cli_reads_a_tracks_file(tmp_path: Path, capsys: pytest.CaptureFixture[s
 
     assert code == 0
     assert json.loads(capsys.readouterr().out)["time_ranges"] == [{"start": 1.75, "end": 3.25}]
+
+
+def find_after_cuts(tracks: list[Track], cuts: list[tuple[float, float]]):
+    """find_on_screen for a dog, with ``cuts`` (source time) already on the timeline."""
+    log = OpLog()
+    for start, end in cuts:
+        log.append(
+            Cut(request_id="req_0", source="agent", time_range=TimeRange(start=start, end=end))
+        )
+    ctx = ToolContext("req_1", "agent", log=log, duration=60.0, tracks=tracks)
+    return call_tool("find_on_screen", {"label": "dog"}, ctx)
+
+
+def test_a_sighting_inside_an_earlier_cut_is_not_listed() -> None:
+    # The dog at 1.5-2.5 is only inside the cut 1-3; the sighting at 6-8 is still on screen.
+    dog = track("trk_1", [1.5, 2.0, 2.5, 6.0, 6.5, 7.0, 7.5, 8.0])
+
+    result = find_after_cuts([dog], [(1.0, 3.0)])
+
+    assert spans(result) == [(5.75, 8.25)]
+    assert result.track_ids == ["trk_1"]
+
+
+def test_a_sighting_across_an_earlier_cut_is_listed_as_the_pieces_either_side() -> None:
+    dog = track("trk_1", [1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0])
+
+    result = find_after_cuts([dog], [(2.0, 2.5)])
+
+    assert spans(result) == [(0.75, 2.0), (2.5, 4.25)]
+
+
+def test_a_dog_seen_only_inside_an_earlier_cut_is_already_cut() -> None:
+    with pytest.raises(ToolError, match="every dog sighting is already cut"):
+        find_after_cuts([track("trk_1", [1.5, 2.0, 2.5])], [(1.0, 3.0)])
