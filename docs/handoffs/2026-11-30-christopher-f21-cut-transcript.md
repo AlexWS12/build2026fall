@@ -42,7 +42,7 @@ The word-level half of F-21 ("cut / mute where he says X", `find_speech`) is Pau
 - **Docs.** The `find_topic` and `per_range` bullets in `ARCHITECTURE.md` ("Toolbox"), the topic judge under "Running models" in `README.md`, and the F-21 roadmap row.
 
 ## How to check it
-- Tests (2026-11-30, on `d6eee1a`, rebased on `c1ef2cd`): backend **BACKEND_RESULT**, frontend **13 files, 218 passed** (run from a `C:\` path, see "Gotchas"). `npm run lint` and `uv run --directory backend python -m vibe.api --check` are clean.
+- Tests (2026-11-30, on `d6eee1a`, rebased on `c1ef2cd`): backend **2488 passed, 5 skipped**, frontend **13 files, 218 passed** (run from a `C:\` path, see "Gotchas"). `npm run lint` and `uv run --directory backend python -m vibe.api --check` are clean.
 - F-21's own tests: `uv run --directory backend pytest tests/toolbox/test_find_topic.py tests/modules/test_topics.py tests/agent/test_topic_templates.py tests/agent/test_execute_topics.py -q`. `tests/test_api_projects.py -k topic` runs the HTTP path: a cached transcript, "cut where she talks about the weather", the cut preview accepted, two cuts in the timeline.
 - In the app (`stub`, the default): the video needs a cached transcript (`data/cache/<sha256>/transcript/`). Then type "cut where she talks about <a word that's said>". Only the word is matched on `stub`.
 - With a model: `ollama pull gemma4:e4b`, set `VIBE_BACKEND=local`, then ask the same. Not run with Gemma yet (see "Next steps").
