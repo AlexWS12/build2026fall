@@ -2,7 +2,7 @@ import { useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
 import type { Rule, TimelineState, Track } from '../api/types'
 import { Panel } from './Panel'
 import { outputDuration } from './preview'
-import { fallbackDuration, formatTime, keptRange, lanesOf } from './timeline'
+import { fallbackDuration, formatAt, formatTime, keptRange, lanesOf } from './timeline'
 import styles from './TimelineView.module.css'
 
 /** The trim handles move in tenths of a second, and never closer than that to each other. */
@@ -177,7 +177,7 @@ export function TimelineView({
             <span className={styles.trimActions}>
               {alreadyTrimmed && !pending && (
                 <span className={styles.trimNote}>
-                  Kept {formatTime(keptStart)}–{formatTime(keptEnd)}. Undo brings the rest back.
+                  Kept {formatAt(keptStart)}–{formatAt(keptEnd)}. Undo brings the rest back.
                 </span>
               )}
               <button
@@ -189,7 +189,7 @@ export function TimelineView({
                   setHandles(null)
                 }}
               >
-                {pending ? `Trim to ${formatTime(trim.start)}–${formatTime(trim.end)}` : 'Drag to trim'}
+                {pending ? `Trim to ${formatAt(trim.start)}–${formatAt(trim.end)}` : 'Drag to trim'}
               </button>
               {pending && (
                 <button type="button" className={styles.trimReset} onClick={() => setHandles(null)}>
@@ -232,8 +232,8 @@ export function TimelineView({
                           key={`${span.start}-${span.label}`}
                           className={`${styles.span} ${styles[lane.kind]}${dimmed ? ` ${styles.dimmed}` : ''}`}
                           style={{ left: percent(span.start), width: percent(end - span.start) }}
-                          title={`${span.label}: ${formatTime(span.start)}–${
-                            span.end === null ? 'end' : formatTime(span.end)
+                          title={`${span.label}: ${formatAt(span.start)}–${
+                            span.end === null ? 'end' : formatAt(span.end)
                           }`}
                           onMouseEnter={() => span.requestId && onFocusRequest?.(span.requestId)}
                           onMouseLeave={() => span.requestId && onFocusRequest?.(null)}
@@ -274,7 +274,7 @@ function describeRule(rule: Rule): string {
     r === null || (r.start === 0 && r.end === null)
       ? 'whole video'
       : r.end === null
-        ? `${formatTime(r.start)} on`
-        : `${formatTime(r.start)}–${formatTime(r.end)}`
+        ? `${formatAt(r.start)} on`
+        : `${formatAt(r.start)}–${formatAt(r.end)}`
   return `${what}${except} (${when})`
 }

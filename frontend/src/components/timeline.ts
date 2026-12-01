@@ -82,8 +82,21 @@ export function fallbackDuration(state: TimelineState): number {
   return Math.max(10, Math.ceil(latest * 1.1))
 }
 
+/** Whole seconds as M:SS, for clocks and lengths: 8.7 -> "0:08". */
 export const formatTime = (seconds: number) =>
   `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`
+
+/**
+ * Where an edit starts or ends, as M:SS with tenths when there are some: 2 -> "0:02",
+ * 1.8 -> "0:01.8". The same as the chat's replies, so a trim, a review item or a span's
+ * tooltip never reads a different time from the chat line about it (bug D).
+ */
+export function formatAt(seconds: number): string {
+  const tenths = Math.round(seconds * 10)
+  const whole = Math.floor(tenths / 10)
+  const text = `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`
+  return tenths % 10 ? `${text}.${tenths % 10}` : text
+}
 
 /**
  * The part of the source that cuts at its two ends leave: what trimming has kept so far. Cuts in

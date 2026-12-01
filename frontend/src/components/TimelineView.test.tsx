@@ -205,3 +205,27 @@ test('standing rules are listed in plain words, with their time', () => {
     ),
   ).toBeInTheDocument()
 })
+
+// Bug D: a trim, a span or a review item reads the same time as the chat line about it.
+test('formatAt keeps tenths and formatTime stays whole for clocks', async () => {
+  const { formatAt, formatTime } = await import('./timeline')
+  expect(formatAt(2)).toBe('0:02')
+  expect(formatAt(1.8)).toBe('0:01.8')
+  expect(formatAt(19.04)).toBe('0:19')
+  expect(formatAt(59.96)).toBe('1:00')
+  expect(formatAt(61.25)).toBe('1:01.3')
+  expect(formatTime(8.7)).toBe('0:08')
+})
+
+test('the trim labels and span titles keep tenths, like the chat says them', () => {
+  const trimmedAtTenths: TimelineState = {
+    ...empty,
+    cuts: [
+      { start: 0, end: 1.8 },
+      { start: 19, end: null },
+    ],
+  }
+  render(<TimelineView state={trimmedAtTenths} duration={20} onTrim={() => {}} />)
+  expect(screen.getByText('Kept 0:01.8–0:19. Undo brings the rest back.')).toBeInTheDocument()
+  expect(screen.getByTitle('cut: 0:00–0:01.8')).toBeInTheDocument()
+})
