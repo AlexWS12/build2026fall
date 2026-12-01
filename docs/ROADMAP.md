@@ -70,7 +70,7 @@ Status: `idea` → `planned` → `in progress` → `done` (or `dropped`, with a 
 | F-51 | Standing rules in the contract and renderer (also usable offline) | Stretch★ | F-02, F-04 | in review | pablo, `pablo/f51-standing-rules`, PR #67: rules render in preview and export, audited and reviewable, add/remove from chat; PR after the demo freeze unless the lead agrees. |
 | F-52 | Identity enrollment + "only I am visible" (everyone else masked, unsure = masked) | Stretch★ | F-10 | idea | Embeddings stored locally |
 | F-53 | Live pipeline: capture → per-frame analysis → render → delay buffer | Stretch★ | F-50, F-51 | in review | paulallain, `paulallain/f53-live-pipeline`: `python -m vibe.live` (file or webcam → detect every N frames → raw-frame delay buffer as lookahead → standing rules via `FrameRenderer` → MP4), fail closed; faster renderer blur (D-028). Not run on the RTX 5070 yet |
-| F-54 | Virtual camera output for OBS / streaming apps | Stretch★ | F-53 | in progress | paulallain, `paulallain/f54-virtual-camera`: `--sink vcam` sends the masked live feed to OBS Virtual Camera (pyvirtualcam, opt-in `vcam` extra); for the live demo segment, the lead's call |
+| F-54 | Virtual camera output for OBS / streaming apps | Stretch★ | F-53 | in review | paulallain, `paulallain/f54-virtual-camera`: `--sink vcam` sends the masked live feed to OBS Virtual Camera (pyvirtualcam, opt-in `vcam` extra, D-029), black when unsure, optional MP4 recording; run on Windows with a webcam. For the live demo segment, the lead's call |
 | F-55 | Set or change rules mid-stream from chat | Stretch★ | F-05, F-53 | idea | The LLM is never on the per-frame path |
 
 ### Other stretches
