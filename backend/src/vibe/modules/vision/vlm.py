@@ -20,6 +20,11 @@ only to a host listed in ``VIBE_REMOTE_HOSTS``. A tunnel to a machine you don't 
 like ``localhost``, so for one use ``VIBE_BACKEND=remote`` and list ``localhost``: that is the
 explicit opt-in, and the person who sets the tunnel up owns that decision.
 
+A ``VIBE_VLM_MODEL`` starting with ``claude-`` or ``gpt-`` uses :class:`AnthropicJudge` or
+:class:`OpenAIJudge` instead: the same question through that company's API. Their crops leave
+this machine, which D-017 does not allow by default, so they only run with
+``VIBE_VLM_ALLOW_CLOUD=1`` (a local-test spike, not a decision).
+
 Not tested here: any real model. Whether a model says a confident wrong ``no`` is what the
 benchmark has to measure (D-020).
 """
@@ -28,6 +33,7 @@ import base64
 import http.client
 import json
 import math
+import os
 import struct
 import urllib.error
 import urllib.request
@@ -199,6 +205,175 @@ class VlmJudge(Judge):
         return text if isinstance(text, str) else ""
 
 
+ANTHROPIC_PREFIX = "claude-"
+CLOUD_OPT_IN = "VIBE_VLM_ALLOW_CLOUD"
+
+
+class AnthropicJudge(Judge):
+    """The same question as :class:`VlmJudge`, asked of a Claude model through Anthropic's API
+    (``VIBE_VLM_MODEL=claude-...``, key in ``ANTHROPIC_API_KEY``).
+
+    The crops are sent to Anthropic, so use it only on footage you may share. Like the planner's
+    Claude provider it sends no ``temperature`` (Claude 5.x models reject it). Fail closed as
+    well: an API error raises ``DescribeError``, and any reply that isn't exactly one of the
+    three words is ``unsure``."""
+
+    name = "vlm"
+    version = 1
+    compound = True
+
+    def __init__(
+        self,
+        model: str,
+        timeout: float = DEFAULT_TIMEOUT,
+        max_side: int = MAX_SIDE,
+        max_tokens: int = 256,
+        effort: str = "low",
+    ) -> None:
+        if not model:
+            raise ValueError("a VLM judge needs a model name")
+        super().__init__(
+            model=model,
+            prompt=PROMPT_VERSION,
+            max_side=max_side,
+            max_tokens=max_tokens,
+            effort=effort,
+        )
+        try:
+            import anthropic
+        except ImportError as e:
+            raise DescribeError(
+                "the Claude description judge needs the anthropic package in the environment"
+            ) from e
+        self._errors = anthropic.APIError
+        self.client = anthropic.Anthropic(timeout=timeout, max_retries=2)
+        self.model, self.max_side = model, max_side
+        self.max_tokens, self.effort = max_tokens, effort
+
+    def judge(self, crops: Sequence[np.ndarray], label: str, description: str) -> Verdict:
+        if len(crops) < MIN_CROPS:
+            return "unsure"  # one look is never enough for a sure answer
+        images = [
+            {
+                "type": "image",
+                "source": {
+                    "type": "base64",
+                    "media_type": "image/png",
+                    "data": base64.b64encode(encode_png(shrink(crop, self.max_side))).decode(),
+                },
+            }
+            for crop in crops
+        ]
+        text = {"type": "text", "text": prompt(label, description, len(crops))}
+        try:
+            message = self.client.messages.create(
+                model=self.model,
+                max_tokens=self.max_tokens,
+                messages=[{"role": "user", "content": [*images, text]}],
+                output_config={"effort": self.effort},
+            )
+        except self._errors as e:
+            raise DescribeError(f"Anthropic answered an error for model {self.model!r}: {e}") from e
+        return parse_verdict("".join(b.text for b in message.content if b.type == "text"))
+
+
+def anthropic_judge(model: str) -> AnthropicJudge:
+    """The Claude judge, only if ``VIBE_VLM_ALLOW_CLOUD=1`` says the crops may leave this
+    machine (D-017 treats them as media that stay local)."""
+    if os.environ.get(CLOUD_OPT_IN, "") != "1":
+        raise DescribeError(
+            f"VIBE_VLM_MODEL={model!r} sends the crops of people to Anthropic's servers, and "
+            f"D-017 keeps media local. If you accept that for this footage, set {CLOUD_OPT_IN}=1."
+        )
+    return AnthropicJudge(model)
+
+
+OPENAI_PREFIXES = ("gpt-",)
+
+
+class OpenAIJudge(Judge):
+    """The same question as :class:`VlmJudge`, asked of an OpenAI model through OpenAI's API
+    (``VIBE_VLM_MODEL=gpt-...``, key in ``OPENAI_API_KEY``).
+
+    The crops are sent to OpenAI, so use it only on footage you may share. It calls the way the
+    planner's OpenAI provider does: ``max_completion_tokens`` and ``reasoning_effort``, no
+    ``temperature``. Fail closed as well: an API error raises ``DescribeError``, and any reply
+    that isn't exactly one of the three words (a refusal is an empty reply) is ``unsure``."""
+
+    name = "vlm"
+    version = 1
+    compound = True
+
+    def __init__(
+        self,
+        model: str,
+        timeout: float = DEFAULT_TIMEOUT,
+        max_side: int = MAX_SIDE,
+        max_tokens: int = 256,
+        reasoning_effort: str = "none",
+    ) -> None:
+        if not model:
+            raise ValueError("a VLM judge needs a model name")
+        super().__init__(
+            model=model,
+            prompt=PROMPT_VERSION,
+            max_side=max_side,
+            max_tokens=max_tokens,
+            reasoning_effort=reasoning_effort,
+        )
+        try:
+            import openai
+        except ImportError as e:
+            raise DescribeError(
+                "the OpenAI description judge needs the openai package in the environment"
+            ) from e
+        key = os.environ.get("OPENAI_API_KEY")
+        if not key:
+            raise DescribeError(
+                "the OpenAI description judge needs OPENAI_API_KEY in the environment"
+            )
+        self._errors = openai.APIError
+        self.client = openai.OpenAI(api_key=key, timeout=timeout, max_retries=2)
+        self.model, self.max_side = model, max_side
+        self.max_tokens, self.reasoning_effort = max_tokens, reasoning_effort
+
+    def judge(self, crops: Sequence[np.ndarray], label: str, description: str) -> Verdict:
+        if len(crops) < MIN_CROPS:
+            return "unsure"  # one look is never enough for a sure answer
+        text = {"type": "text", "text": prompt(label, description, len(crops))}
+        images = [
+            {
+                "type": "image_url",
+                "image_url": {
+                    "url": "data:image/png;base64,"
+                    + base64.b64encode(encode_png(shrink(crop, self.max_side))).decode()
+                },
+            }
+            for crop in crops
+        ]
+        try:
+            response = self.client.chat.completions.create(
+                model=self.model,
+                messages=[{"role": "user", "content": [text, *images]}],
+                max_completion_tokens=self.max_tokens,
+                reasoning_effort=self.reasoning_effort,
+            )
+        except self._errors as e:
+            raise DescribeError(f"OpenAI answered an error for model {self.model!r}: {e}") from e
+        return parse_verdict(response.choices[0].message.content or "")
+
+
+def openai_judge(model: str) -> OpenAIJudge:
+    """The OpenAI judge, only if ``VIBE_VLM_ALLOW_CLOUD=1`` says the crops may leave this
+    machine (D-017 treats them as media that stay local)."""
+    if os.environ.get(CLOUD_OPT_IN, "") != "1":
+        raise DescribeError(
+            f"VIBE_VLM_MODEL={model!r} sends the crops of people to OpenAI's servers, and "
+            f"D-017 keeps media local. If you accept that for this footage, set {CLOUD_OPT_IN}=1."
+        )
+    return OpenAIJudge(model)
+
+
 def _detail(error: urllib.error.HTTPError) -> str:
     try:
         return error.read(300).decode(errors="replace").strip() or str(error.reason)
@@ -206,7 +381,7 @@ def _detail(error: urllib.error.HTTPError) -> str:
         return str(error.reason)
 
 
-def vlm_judge(backend: Backend) -> VlmJudge:
+def vlm_judge(backend: Backend) -> Judge:
     """The judge for the ``local`` or ``remote`` backend, from ``VIBE_VLM_MODEL`` and
     ``VIBE_VLM_URL``. Raises :class:`DescribeError` if it isn't set up or the URL is somewhere
     the crops may not go (see the module docstring)."""
@@ -217,6 +392,10 @@ def vlm_judge(backend: Backend) -> VlmJudge:
             "VIBE_VLM_URL if the server isn't http://localhost:11434). Which VLM is D-020, still "
             "Proposed. Set VIBE_BACKEND=stub for clothing colours only."
         )
+    if model.startswith(ANTHROPIC_PREFIX):
+        return anthropic_judge(model)
+    if model.startswith(OPENAI_PREFIXES):
+        return openai_judge(model)
     url = config.vlm_url()
     parts = urlsplit(url)
     if parts.scheme not in {"http", "https"} or not parts.hostname:
