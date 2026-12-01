@@ -70,7 +70,9 @@ _TOOLS = (
         kind="query",
         description=(
             "Find when a detector label is on screen, from the video's analysis: a COCO object "
-            "such as 'dog' or 'car', or 'face' or 'license_plate'. Returns time ranges, padded "
+            "such as 'dog' or 'car', or 'face' or 'license_plate', optionally only the ones "
+            "matching a description ('person' 'in red'; sure matches only). Returns time ranges, "
+            "padded "
             "and merged, to chain into cut_ranges. Refused if the video wasn't analysed or nothing "
             "with that label was detected; boxes drawn by hand don't count."
         ),
