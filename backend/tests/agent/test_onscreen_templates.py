@@ -60,11 +60,6 @@ def test_every_noun_in_the_map_plans_its_label(noun: str, label: str) -> None:
         ("cats", "cat"),
         ("cars", "car"),
         ("people", "person"),
-        ("someone", "person"),
-        ("anyone", "person"),
-        ("man", "person"),
-        ("woman", "person"),
-        ("guy", "person"),
         ("bike", "bicycle"),
         ("bicycle", "bicycle"),
         ("motorbike", "motorcycle"),
@@ -169,6 +164,8 @@ def test_spoken_phrases_never_plan_find_on_screen(text: str) -> None:
         "cut wherever a dog is",  # no "on screen" / "appears": not the phrasing
         "cut every part where he says hello",  # spoken, not on screen
         "cut every part with the dog from 0:10 to 0:20",
+        "cut every part with the man",  # one individual: a label would cut everyone
+        "cut wherever someone appears",
     ],
 )
 def test_unknown_or_unsupported_nouns_fall_through_to_the_existing_path(text: str) -> None:

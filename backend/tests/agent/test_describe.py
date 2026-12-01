@@ -222,5 +222,5 @@ def test_sightings_left_out_as_unsure_are_mentioned() -> None:
     reply = dog_cuts([sure, unsure])
 
     assert reply == (
-        "Cut the part where a dog is on screen (0:10–0:12). Left out 2 unsure sightings."
+        "Cut the part where a dog is on screen (0:10–0:12). Some unsure sightings were left out."
     )

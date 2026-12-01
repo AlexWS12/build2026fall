@@ -161,14 +161,6 @@ _ON_SCREEN_SYNONYMS: dict[str, str] = {
     "cellphone": "cell phone",
     "cellphones": "cell phone",
     "people": "person",
-    "someone": "person",
-    "anyone": "person",
-    "man": "person",
-    "men": "person",
-    "woman": "person",
-    "women": "person",
-    "guy": "person",
-    "guys": "person",
     "buses": "bus",
     "plate": "license_plate",
     "plates": "license_plate",
@@ -178,7 +170,8 @@ _ON_SCREEN_SYNONYMS: dict[str, str] = {
     "license plates": "license_plate",
 }
 """Words a user says for a detector label that isn't just the label with an "s" (a plural of
-a label is found by ``_ON_SCREEN_NOUNS`` below, so it isn't repeated here)."""
+a label is found by ``_ON_SCREEN_NOUNS`` below, so it isn't repeated here). No words for one
+individual ("the man", "someone"): a label finds everyone with it, so those are asked about."""
 _ON_SCREEN_NOUNS: dict[str, str] = {
     **{label: label for label in ON_SCREEN_LABELS},
     **{f"{label}s": label for label in ON_SCREEN_LABELS},

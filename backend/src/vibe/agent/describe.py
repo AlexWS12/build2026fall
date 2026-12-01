@@ -90,8 +90,8 @@ def _cut_parts(plan: Plan, step: StepReport, steps: dict[str, StepReport]) -> st
     listed = ", ".join(_when(r) for r in ranges)
     unsure = int((found.result or {}).get("left_out_uncertain", 0)) if found is not None else 0
     left_out = ""
-    if unsure:
-        left_out = f" Left out {unsure} unsure {'sighting' if unsure == 1 else 'sightings'}."
+    if unsure:  # a count of keyframes, not sightings, so no number
+        left_out = " Some unsure sightings were left out."
     return f"Cut {part}{where} ({listed}).{left_out}"
 
 
