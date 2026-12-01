@@ -67,7 +67,8 @@ def test_offline_run_covers_the_square_and_writes_every_frame(
     assert code == 0
     summary = capsys.readouterr().out
     assert f"frames in {FRAMES}, out {FRAMES}" in summary
-    assert "masked whole: 0" in summary
+    # Frames 58 and 59 come after the last detection (frame 57): masked whole as a gap.
+    assert "masked whole: 2 (no detection soon after 2)" in summary
 
     with VideoReader(out) as reader:
         assert len(reader) == FRAMES
@@ -208,4 +209,16 @@ def test_a_delay_too_short_for_the_every_and_hold_is_exit_2_and_writes_nothing(
     )
     assert code == 2
     assert "--delay" in capsys.readouterr().err
+    assert not out.exists()
+
+
+def test_every_longer_than_the_hold_at_30_fps_is_exit_2_and_writes_nothing(
+    square_clip: Path, tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    out = tmp_path / "out.mp4"
+    code = main(
+        [str(square_clip), "--detectors", "stub:color=red", "--every", "30", "-o", str(out)]
+    )
+    assert code == 2
+    assert "--every" in capsys.readouterr().err
     assert not out.exists()
