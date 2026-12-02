@@ -523,7 +523,7 @@ def test_planner_failures_get_a_clear_error_and_write_nothing(
 ) -> None:
     project_id = upload(client, clip)["project_id"]
 
-    def fail(text: str) -> None:
+    def fail(text: str, llm: object = None) -> None:
         raise error
 
     monkeypatch.setattr(projects, "plan_request", fail)

@@ -308,6 +308,7 @@ def execute_request(
     from vibe.modules.topics import topic_judge
     from vibe.modules.transcribe import cached_transcript
     from vibe.modules.vision import CacheError, project_describer, project_tracks
+    from vibe.settings import judge_for
     from vibe.video import probe
 
     duration = probe(storage.video_path(project.info.video)).duration
@@ -335,7 +336,8 @@ def execute_request(
         transcript=transcript,
         # Built lazily: on a backend with no description judge yet, only a request that
         # describes someone ("the person in red") fails, and says why.
-        describer=project_describer(storage, project),
+        # The judge Settings chose, under the project's cloud opt-in (D-017).
+        describer=project_describer(storage, project, make=lambda: judge_for(storage, project)),
         # The topic judge for VIBE_BACKEND; building it contacts no server.
         topics=topic_judge(),
     )

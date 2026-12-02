@@ -2,10 +2,18 @@
 
 from vibe.agent.execute import Execution, StepReport, execute_plan, execute_request
 from vibe.agent.plan import Clarify, Plan, PlannerResult, ToolCall
-from vibe.agent.planner import LlmError, LlmPlanner, PlanError, plan_request
+from vibe.agent.planner import (
+    NO_TEMPLATE,
+    LlmError,
+    LlmPlanner,
+    PlanError,
+    plan_request,
+    plan_with_llm,
+)
 from vibe.agent.validate import validate_plan
 
 __all__ = [
+    "NO_TEMPLATE",
     "Clarify",
     "Execution",
     "LlmError",
@@ -18,5 +26,6 @@ __all__ = [
     "execute_plan",
     "execute_request",
     "plan_request",
+    "plan_with_llm",
     "validate_plan",
 ]

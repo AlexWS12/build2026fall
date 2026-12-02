@@ -82,7 +82,9 @@ export interface paths {
          * @description Plan a chat request, run the plan, and reply. 409 if the project is already handling one.
          *
          *     ``applied`` means every op of the plan is in the timeline. A step the toolbox refuses gives
-         *     ``not_applied`` and writes nothing.
+         *     ``not_applied`` and writes nothing. The templates plan first; what they can't read goes to
+         *     the planner LLM chosen in Settings. If that model can't be used here (a cloud model without
+         *     the project's opt-in, no key), the reply says why instead of falling back quietly.
          */
         post: operations["send_request_api_projects__project_id__requests_post"];
         delete?: never;
@@ -510,6 +512,55 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Settings */
+        get: operations["get_settings_api_settings_get"];
+        /**
+         * Put Settings
+         * @description Save the Settings page. The change is checked first by building the planner and the judge
+         *     with it (no network call); a choice that can't work (unknown model, no key, no SDK, a bad
+         *     URL, a value the environment sets) is a 422 with the reason, and nothing is saved.
+         *
+         *     A cloud model is checked as if allowed: whether a project may use it is that project's
+         *     opt-in (``PUT /api/projects/{id}/cloud``), checked on every request.
+         */
+        put: operations["put_settings_api_settings_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{project_id}/cloud": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Cloud */
+        get: operations["get_cloud_api_projects__project_id__cloud_get"];
+        /**
+         * Put Cloud
+         * @description Allow or stop cloud models in this project (D-017: off by default). Allowing means the
+         *     project's requests and transcript text may go to the chosen planner's provider, and crops of
+         *     its people to a cloud description judge. Only for footage whose recorded consent covers it.
+         */
+        put: operations["put_cloud_api_projects__project_id__cloud_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/health": {
         parameters: {
             query?: never;
@@ -625,6 +676,21 @@ export interface components {
              */
             text: string;
         };
+        /** CloudReply */
+        CloudReply: {
+            /**
+             * Allowed
+             * @description Cloud models may be used in this project: requests, transcript text and crops of people may go to the chosen model's provider (D-017).
+             */
+            allowed: boolean;
+            /** Allowed At */
+            allowed_at?: string | null;
+        };
+        /** CloudUpdate */
+        CloudUpdate: {
+            /** Allowed */
+            allowed: boolean;
+        };
         /**
          * Effect
          * @description How to hide a visual target. The renderer owns what each setting looks like.
@@ -721,6 +787,18 @@ export interface components {
             /** Can Redo */
             can_redo: boolean;
         };
+        /** KeyStatus */
+        KeyStatus: {
+            /** Set */
+            set: boolean;
+            /**
+             * Hint
+             * @description The key's last four characters, e.g. '…a1b2'.
+             */
+            hint?: string | null;
+            /** Source */
+            source?: ("settings" | "environment") | null;
+        };
         /** Keyframe */
         Keyframe: {
             /**
@@ -760,6 +838,26 @@ export interface components {
             /** Request Id */
             request_id: string;
             effect: components["schemas"]["Effect"];
+        };
+        /** ModelOption */
+        ModelOption: {
+            /**
+             * Id
+             * @description What to save: a planner model id, or a judge model name.
+             */
+            id: string;
+            /** Label */
+            label: string;
+            /**
+             * Provider
+             * @enum {string}
+             */
+            provider: "anthropic" | "openai" | "gemini" | "local";
+            /**
+             * Cloud
+             * @description Sends data to the provider: needs the project's opt-in.
+             */
+            cloud: boolean;
         };
         /** MuteSpan */
         MuteSpan: {
@@ -981,6 +1079,69 @@ export interface components {
             text: string;
             /** Words */
             words: components["schemas"]["Word"][];
+        };
+        /** Setting */
+        Setting: {
+            /** Value */
+            value: string | null;
+            /**
+             * Source
+             * @description Saved on this page, or set in the environment the server started with (then it can't be changed here). Null when unset.
+             */
+            source: ("settings" | "environment") | null;
+        };
+        /** SettingsReply */
+        SettingsReply: {
+            /** @description Planner model id; null means templates only. */
+            planner: components["schemas"]["Setting"];
+            /** Planner Options */
+            planner_options: components["schemas"]["ModelOption"][];
+            /** @description Description judge model; null means none chosen. */
+            judge: components["schemas"]["Setting"];
+            /** Judge Options */
+            judge_options: components["schemas"]["ModelOption"][];
+            /** @description The Ollama server for local models. */
+            ollama_url: components["schemas"]["Setting"];
+            /**
+             * Local Models Error
+             * @description Why the Ollama server's models couldn't be listed, when they couldn't.
+             */
+            local_models_error?: string | null;
+            /** Keys */
+            keys: {
+                [key: string]: components["schemas"]["KeyStatus"];
+            };
+            /**
+             * Model Backend
+             * @description VIBE_BACKEND: with 'stub' the judge is the colour stub, whatever is chosen.
+             * @enum {string}
+             */
+            model_backend: "stub" | "local" | "remote";
+        };
+        /** SettingsUpdate */
+        SettingsUpdate: {
+            /**
+             * Planner
+             * @description Planner model id; null for templates only.
+             */
+            planner?: string | null;
+            /**
+             * Judge
+             * @description Description judge model; null for none.
+             */
+            judge?: string | null;
+            /**
+             * Ollama Url
+             * @description Null for the default server.
+             */
+            ollama_url?: string | null;
+            /**
+             * Keys
+             * @description Keys to change: a key saves it, an empty string removes it, null or missing keeps it.
+             */
+            keys?: {
+                [key: string]: string | null;
+            };
         };
         /** Span */
         Span: {
@@ -2020,6 +2181,125 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TargetReply"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_settings_api_settings_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsReply"];
+                };
+            };
+        };
+    };
+    put_settings_api_settings_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SettingsUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsReply"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_cloud_api_projects__project_id__cloud_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudReply"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    put_cloud_api_projects__project_id__cloud_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CloudUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudReply"];
                 };
             };
             /** @description Validation Error */
