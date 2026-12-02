@@ -26,7 +26,7 @@ failure shows up as ``LlmError`` instead (the benchmark scores it ``provider_err
 MAX_OUTPUT_TOKENS = 4096
 CLAUDE_MAX_UNIONS = 16
 """Claude's structured output refuses a schema with more than 16 ``anyOf`` unions. The planner's
-reply schema has one per tool plus the nullable arguments (34 for main's 19 tools on
+reply schema has one per tool plus the nullable arguments (36 for main's 19 tools on
 2026-12-02), so past the limit the schema goes in the system prompt instead, as in R-1b's
 Claude reference run (D-023), and the reply is checked by ``validate_plan`` like any other."""
 SCHEMA_IN_PROMPT = (

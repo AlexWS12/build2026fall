@@ -360,6 +360,9 @@ def _portable(node: Any, defs: Mapping[str, Any]) -> Any:
     for key, value in node.items():
         if key in _UNSUPPORTED or key == "$defs":
             continue
+        if key == "const":  # a one-value Literal ("all"): not every provider takes const
+            out["enum"] = [value]
+            continue
         if key == "properties":
             required = set(node.get("required", ()))
             out[key] = {

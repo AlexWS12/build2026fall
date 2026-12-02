@@ -16,6 +16,7 @@ from vibe.agent.llm import (
     _UNSUPPORTED,
     KNOWN_LABELS,
     SchemaPlanner,
+    _portable,
     parse_reply,
     ref_schema,
     reply_schema,
@@ -74,8 +75,9 @@ def test_every_object_is_closed_and_requires_all_its_properties() -> None:
 
 
 def test_a_tool_with_no_arguments_has_no_required_list() -> None:
-    """Groq's strict mode refuses "required" on an object with no properties."""
-    args = call_variant("undo", reply_schema(TOOLS))["properties"]["args"]
+    """Groq's strict mode refuses "required" on an object with no properties. (No tool on main
+    takes no arguments since F-43 gave undo/redo a count, so the schema node is built directly.)"""
+    args = _portable({"type": "object", "properties": {}, "required": []}, {})
 
     assert args["properties"] == {}
     assert "required" not in args
@@ -289,3 +291,9 @@ def test_schema_planner_sends_the_schema_for_the_registry_it_is_given() -> None:
 
 def test_a_fenced_reply_is_read_like_a_bare_one() -> None:
     assert parse_reply('```json\n{"clarify": "which one?"}\n```') == {"clarify": "which one?"}
+
+
+def test_a_one_value_literal_becomes_an_enum() -> None:
+    count = call_variant("undo", reply_schema(TOOLS))["properties"]["args"]["properties"]["count"]
+
+    assert {"type": "string", "enum": ["all"]} in count["anyOf"]
