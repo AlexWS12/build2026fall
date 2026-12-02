@@ -97,7 +97,7 @@ def test_fresh_settings_choose_nothing_and_list_the_models(client: TestClient) -
 
 
 def test_a_saved_key_is_never_sent_back(client: TestClient, storage: Storage) -> None:
-    response = put(client, keys={"anthropic": "sk-ant-secret-a1b2"})
+    response = put(client, keys={"anthropic": "test-key-a1b2"})
 
     assert response.status_code == 200, response.text
     assert "secret" not in response.text
@@ -107,7 +107,7 @@ def test_a_saved_key_is_never_sent_back(client: TestClient, storage: Storage) ->
         "source": "settings",
     }
     assert "secret" not in client.get("/api/settings").text
-    assert settings.load(storage.root).keys == {"anthropic": "sk-ant-secret-a1b2"}
+    assert settings.load(storage.root).keys == {"anthropic": "test-key-a1b2"}
 
 
 def test_a_key_is_kept_unless_changed_and_removed_by_an_empty_string(
@@ -152,7 +152,7 @@ def test_the_environment_cant_be_overridden_from_the_page(
     client: TestClient, storage: Storage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("VIBE_PLANNER_LLM", "qwen3.5-4b")
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-from-env-zz99")
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key-zz99")
 
     reply = client.get("/api/settings").json()
     assert reply["planner"] == {"value": "qwen3.5-4b", "source": "environment"}
