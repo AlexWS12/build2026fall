@@ -229,34 +229,25 @@
 }
 
 .recent {
-  font-size: 0.78rem;
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin: 0;
+  font-size: 0.9rem;
   color: var(--faint);
 }
 
-.recent ul {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin: 10px 0 0;
-  padding: 0;
-  list-style: none;
-  letter-spacing: normal;
-  text-transform: none;
-}
-
 .recent button {
-  max-width: 100%;
-  height: 34px;
-  padding: 0 14px;
+  max-width: 260px;
+  height: 32px;
+  padding: 0 12px;
   overflow: hidden;
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   background: var(--surface);
   color: var(--text);
-  font-size: 0.88rem;
+  font: inherit;
   font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -267,6 +258,15 @@
 .recent button:hover {
   border-color: rgb(139 123 255 / 0.6);
   background: var(--sunken);
+}
+
+.recent a {
+  color: var(--accent-text);
+  text-decoration: none;
+}
+
+.recent a:hover {
+  text-decoration: underline;
 }
 
 /* --- the editor, drawn small ------------------------------------------------------------ */

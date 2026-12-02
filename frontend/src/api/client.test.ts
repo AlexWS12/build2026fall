@@ -32,6 +32,29 @@ test('a 404 from the preview route means the project is gone, not "nothing waiti
   await expect(httpClient.getPreview('p1')).rejects.toThrow('no such project')
 })
 
+test('rename sends the new name with PATCH', async () => {
+  const fetch = vi.fn(async (_url: string, _init?: RequestInit) => new Response('{}', { status: 200 }))
+  vi.stubGlobal('fetch', fetch)
+
+  await httpClient.renameProject('p1', 'Night walk')
+
+  const [url, init] = fetch.mock.calls[0]
+  expect(url).toBe('/api/projects/p1')
+  expect(init?.method).toBe('PATCH')
+  expect(JSON.parse(init?.body as string)).toEqual({ name: 'Night walk' })
+})
+
+test('delete is a DELETE, and its empty 204 reply is fine', async () => {
+  const fetch = vi.fn(async (_url: string, _init?: RequestInit) => new Response(null, { status: 204 }))
+  vi.stubGlobal('fetch', fetch)
+
+  await expect(httpClient.deleteProject('p1')).resolves.toBeUndefined()
+
+  const [url, init] = fetch.mock.calls[0]
+  expect(url).toBe('/api/projects/p1')
+  expect(init?.method).toBe('DELETE')
+})
+
 test('several files go up as one request, one "file" part each, in order (F-62)', async () => {
   const fetch = vi.fn(async (_url: string, _init?: RequestInit) => new Response('{}', { status: 201 }))
   vi.stubGlobal('fetch', fetch)

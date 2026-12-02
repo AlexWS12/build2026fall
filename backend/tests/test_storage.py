@@ -365,6 +365,37 @@ def test_a_pending_file_whose_replace_fails_raises_and_leaves_no_temp_file(
     assert set(project.dir.iterdir()) == before  # the temp file was cleaned up
 
 
+# --- Rename and delete --------------------------------------------------------------------
+
+
+def test_rename_a_project_keeps_everything_else(store: Storage, clip: Path) -> None:
+    project = store.create_project(clip)
+    project.append(blur("req_1"))
+    renamed = store.rename_project(project, "  Holiday cut  ")
+    assert renamed.info.name == "Holiday cut"
+    reopened = store.open_project(project.id)
+    assert reopened.info.name == "Holiday cut"
+    assert reopened.info.video == project.info.video
+    assert len(reopened.log()) == 1
+
+
+def test_rename_to_blank_is_an_error(store: Storage, clip: Path) -> None:
+    project = store.create_project(clip)
+    with pytest.raises(StorageError):
+        store.rename_project(project, "   ")
+
+
+def test_delete_a_project_keeps_the_shared_video(store: Storage, clip: Path) -> None:
+    gone = store.create_project(clip)
+    kept = store.create_project(clip)
+    store.delete_project(gone)
+    assert [i.project_id for i in store.list_projects()] == [kept.id]
+    assert not gone.dir.exists()
+    assert store.video_path(kept.info.video).is_file()
+    with pytest.raises(StorageError):
+        store.open_project(gone.id)
+
+
 # --- Multi-clip projects (F-62) ------------------------------------------------------------
 
 
@@ -431,3 +462,21 @@ def test_a_newer_storage_version_is_refused(store: Storage, clip: Path) -> None:
     path.write_text(path.read_text().replace('"storage_version": 1', '"storage_version": 3'))
     with pytest.raises(StorageError, match="storage_version 3"):
         store.open_project(project.id)
+
+
+def test_renaming_keeps_the_storage_version_and_clips(
+    store: Storage, clip: Path, tmp_path: Path
+) -> None:
+    single = store.create_project(clip)
+    store.rename_project(single, "One clip")
+    text = (single.dir / "project.json").read_text()
+    assert '"storage_version": 1' in text
+    assert "clips" not in text
+
+    clips = two_clips(store, tmp_path)
+    multi = store.create_project(clip, clips=clips)
+    store.rename_project(multi, "Two clips")
+    again = store.open_project(multi.id)
+    assert again.info.name == "Two clips"
+    assert again.info.storage_version == 2
+    assert again.info.clips == clips

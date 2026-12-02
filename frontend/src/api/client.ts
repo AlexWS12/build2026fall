@@ -35,6 +35,10 @@ export interface ApiClient {
   createProject(files: File[]): Promise<ProjectInfo>
   /** Put a multi-clip project's clips in a new order; only before its first edit (F-62). */
   reorderClips(projectId: string, order: string[]): Promise<ProjectInfo>
+  /** Give a project a new name. */
+  renameProject(projectId: string, name: string): Promise<ProjectInfo>
+  /** Delete a project: its timeline, chat and exports. There is no undo. */
+  deleteProject(projectId: string): Promise<void>
   getProject(projectId: string): Promise<ProjectDetail>
   /** Where the project's source video plays from. */
   videoUrl(projectId: string): string
@@ -132,6 +136,7 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
     const fallback = gateway ? SERVER_DOWN : `${init?.method ?? 'GET'} ${path} failed: ${response.status}`
     throw new ApiError(response.status, await errorMessage(response, fallback))
   }
+  if (response.status === 204) return undefined as T
   return (await response.json()) as T
 }
 
@@ -153,6 +158,13 @@ export const httpClient: ApiClient = {
     for (const file of files) body.append('file', file)
     return call('/api/projects', { method: 'POST', body })
   },
+  renameProject: (projectId, name) =>
+    call(project(projectId), {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name }),
+    }),
+  deleteProject: (projectId) => call<void>(project(projectId), { method: 'DELETE' }),
   reorderClips: (projectId, order) =>
     call(project(projectId, '/clips'), {
       method: 'PUT',

@@ -2,6 +2,7 @@ import { useState, type DragEvent, type ReactNode } from 'react'
 import type { ProjectInfo } from '../api/types'
 import styles from './Landing.module.css'
 import { Logo } from './Logo'
+import { ProjectsSection } from './ProjectsSection'
 
 const REQUESTS: { kind: 'mask' | 'cut' | 'mute' | 'when' | 'ask' | 'undo'; label: string; say: string; does: string }[] = [
   {
@@ -60,6 +61,9 @@ export function Landing({
   recent,
   onUpload,
   onOpen,
+  onRename,
+  onDelete,
+  thumbnailUrl,
 }: {
   /** The backend status badge. */
   status: ReactNode
@@ -71,6 +75,10 @@ export function Landing({
   /** One file: a project on it. Several, in order: a multi-clip project (F-62). */
   onUpload: (files: File[]) => void
   onOpen: (projectId: string) => void
+  onRename: (projectId: string, name: string) => Promise<void>
+  onDelete: (projectId: string) => Promise<void>
+  /** Where a project's video plays from, for the project cards' stills. */
+  thumbnailUrl?: (projectId: string) => string
 }) {
   const [over, setOver] = useState(false)
   /** Clips picked to join, in order, until Join is pressed. Empty: a single pick uploads. */
@@ -101,6 +109,7 @@ export function Landing({
       <header className={styles.nav}>
         <Logo size={30} />
         <nav aria-label="On this page">
+          {recent.length > 0 && <a href="#projects">Your projects</a>}
           <a href="#say">What you can say</a>
           <a href="#how">How it works</a>
           <a href="#live">Live mode</a>
@@ -225,22 +234,31 @@ export function Landing({
               </p>
             )}
             {recent.length > 0 && !busy && (
-              <div className={styles.recent}>
-                <span>Or pick up where you left off:</span>
-                <ul>
-                  {recent.slice(0, 5).map((info) => (
-                    <li key={info.project_id}>
-                      <button type="button" onClick={() => onOpen(info.project_id)}>
-                        {info.name}
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              </div>
+              <p className={styles.recent}>
+                Or pick up where you left off:{' '}
+                <button type="button" onClick={() => onOpen(recent[0].project_id)}>
+                  {recent[0].name}
+                </button>
+                <a href="#projects">
+                  {recent.length === 1 ? 'See your project' : `All ${recent.length} projects`} ↓
+                </a>
+              </p>
             )}
           </div>
           <Vignette />
         </section>
+
+        {recent.length > 0 && (
+          <ProjectsSection
+            projects={recent}
+            disabled={!!busy}
+            thumbnailUrl={thumbnailUrl}
+            onOpen={onOpen}
+            onRename={onRename}
+            onDelete={onDelete}
+          />
+        )}
+
 
         <section id="say" className={styles.band}>
           <div className={styles.inner}>

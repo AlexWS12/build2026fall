@@ -3,6 +3,8 @@
     POST /api/projects                      upload a video (or several clips), create a project
     GET  /api/projects                      every project, newest first
     GET  /api/projects/{id}                 the project and its video's facts
+    PATCH /api/projects/{id}                rename the project
+    DELETE /api/projects/{id}               delete the project (its timeline, chat and exports)
     GET  /api/projects/{id}/video           the source video (HTTP Range works, so it seeks)
     PUT  /api/projects/{id}/clips           reorder a multi-clip project's clips (F-62)
     POST /api/projects/{id}/requests        a chat request: plan it, run it, reply
@@ -480,6 +482,41 @@ def get_project(project_id: str, storage: StorageDep) -> ProjectDetail:
         ),
         analysed=analysed,
     )
+
+
+class ProjectRename(Model):
+    name: str = Field(min_length=1, max_length=_NAME_MAX, description="The new display name.")
+
+
+@router.patch("/{project_id}")
+def rename_project(project_id: str, body: ProjectRename, storage: StorageDep) -> ProjectInfo:
+    """Give the project a new name. Nothing else about it changes."""
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="a project name can't be empty")
+    with _one_request_at_a_time(project_id):
+        project = _open(storage, project_id)
+        try:
+            return storage.rename_project(project, name).info
+        except (OSError, StorageError, ValidationError) as e:
+            logger.exception("renaming project %s failed", project.id)
+            raise HTTPException(status_code=500, detail="couldn't rename the project") from e
+
+
+@router.delete("/{project_id}", status_code=204)
+def delete_project(project_id: str, storage: StorageDep) -> Response:
+    """Delete the project: its timeline, chat and exports. There is no undo for this.
+
+    The source video and its analysis stay, since they are shared by content hash. A project
+    busy with a request is 409."""
+    with _one_request_at_a_time(project_id):
+        project = _open(storage, project_id)
+        try:
+            storage.delete_project(project)
+        except (OSError, StorageError) as e:
+            logger.exception("deleting project %s failed", project.id)
+            raise HTTPException(status_code=500, detail="couldn't delete the project") from e
+    return Response(status_code=204)
 
 
 @router.get(

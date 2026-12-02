@@ -106,6 +106,15 @@ function App({ api = defaultClient }: { api?: ApiClient }) {
           recent={recent}
           onUpload={commands.upload}
           onOpen={commands.open}
+          thumbnailUrl={api.videoUrl}
+          onRename={async (id, name) => {
+            const info = await api.renameProject(id, name)
+            setRecent((list) => list.map((p) => (p.project_id === id ? info : p)))
+          }}
+          onDelete={async (id) => {
+            await api.deleteProject(id)
+            setRecent((list) => list.filter((p) => p.project_id !== id))
+          }}
         />
         {settings}
       </>
