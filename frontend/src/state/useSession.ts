@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ApiClient } from '../api'
 import { ApiError } from '../api/client'
-import type { PreviewReply, ProjectInfo, ReviewReply, Selection, TargetRequest } from '../api/types'
+import type {
+  HistoryReply,
+  PreviewReply,
+  ProjectInfo,
+  ReviewReply,
+  Selection,
+  TargetRequest,
+} from '../api/types'
 import {
   initialSession,
   transition,
@@ -24,8 +31,12 @@ const NOTHING_WAITING: PendingData = { pending: null, pendingError: null }
 export interface SessionCommands {
   /** One file: a project on it. Several, in order: a multi-clip project, joined (F-62). */
   upload(files: File[]): Promise<void>
-  /** Put a multi-clip project's clips in this order (clip ids); only before its first edit. */
+  /** Put a multi-clip project's clips in this order (clip ids). Edits move with their clips. */
   reorderClips(order: string[]): Promise<void>
+  /** Add a clip at `index` (default: last) to a multi-clip project. */
+  addClip(file: File, index?: number): Promise<void>
+  /** Take a clip out of a multi-clip project, with its edits. */
+  removeClip(clipId: string): Promise<void>
   open(projectId: string): Promise<void>
   /** Send a chat message, with what the user pointed at for it if anything (F-66). */
   send(text: string): Promise<void>
@@ -128,6 +139,44 @@ export function useSession(api: ApiClient): { session: Session; commands: Sessio
       return url && `${url}?v=${info.video.sha256.slice(0, 12)}`
     }
 
+    /**
+     * Change a multi-clip project's clips (F-62 phase 2), then load it again: the video, the
+     * timeline and the tracks all moved. The player's address follows the clip order (App), so
+     * the new order is never played from the browser's cache. Each clip is analysed on its own,
+     * so only a clip that's new needs analysing; the server answers from its cache for the rest.
+     */
+    const changeClips = async (label: string, failed: string, change: (id: string) => Promise<unknown>) => {
+      const id = projectId()
+      if (id === null) return
+      if (!dispatch({ type: 'open_started', label })) return
+      let loaded: Snapshot
+      try {
+        await change(id)
+        loaded = await snapshot(id, () => api.videoUrl(id))
+      } catch (error) {
+        dispatch({ type: 'open_failed', message: `${failed}: ${errorText(error)}` })
+        // The project is still there as it was: open it again rather than leave nothing open.
+        const again = await snapshot(id, () => api.videoUrl(id)).catch(() => null)
+        if (again && dispatch({ type: 'open_started', label: 'Opening the project…' })) {
+          dispatch({ type: 'open_succeeded', snapshot: again })
+        }
+        return
+      }
+      dispatch({ type: 'open_succeeded', snapshot: loaded })
+      if (!loaded.analysed) await analyse(true)
+    }
+
+    /** Undo or redo: the timeline and history, and the tracks when the clips may have moved. */
+    const afterHistory = async (id: string, history: HistoryReply): Promise<SessionEvent> => {
+      const [timeline, review] = await Promise.all([api.getState(id), reviewOf(id)])
+      const tracks = timeline.clips?.length ? (await api.getTracks(id)).tracks : undefined
+      return {
+        type: 'history_settled',
+        sync: { history, timeline, ...review, ...NOTHING_WAITING },
+        tracks,
+      }
+    }
+
     /** One activity on the open project: started, then settled or failed (with a resync). */
     const run = async (started: SessionEvent, work: (id: string) => Promise<SessionEvent>) => {
       const id = projectId()
@@ -178,22 +227,18 @@ export function useSession(api: ApiClient): { session: Session; commands: Sessio
         // A new video gets analysed right away, so "blur the person in red" has people to look at.
         if (!loaded.analysed) await analyse(true)
       },
-      async reorderClips(order) {
-        const id = projectId()
-        if (id === null) return
-        if (!dispatch({ type: 'open_started', label: 'Joining the clips in the new order…' })) return
-        let loaded: Snapshot
-        try {
-          const moved = await api.reorderClips(id, order)
-          loaded = await snapshot(id, () => joinedUrl(moved))
-        } catch (error) {
-          dispatch({ type: 'open_failed', message: `Couldn't reorder the clips: ${errorText(error)}` })
-          return
-        }
-        dispatch({ type: 'open_succeeded', snapshot: loaded })
-        // The rejoined video is a new video: it needs its own analysis, like a new upload.
-        if (!loaded.analysed) await analyse(true)
-      },
+      reorderClips: (order) =>
+        changeClips('Joining the clips in the new order…', "Couldn't reorder the clips", (id) =>
+          api.reorderClips(id, order),
+        ),
+      addClip: (file, index) =>
+        changeClips(`Adding ${file.name}…`, "Couldn't add the clip", (id) =>
+          api.addClip(id, file, index),
+        ),
+      removeClip: (clipId) =>
+        changeClips('Taking the clip out…', "Couldn't remove the clip", (id) =>
+          api.removeClip(id, clipId),
+        ),
       async open(id) {
         if (!dispatch({ type: 'open_started', label: 'Opening the project…' })) return
         const saved = loadSaved(id)
@@ -233,18 +278,8 @@ export function useSession(api: ApiClient): { session: Session; commands: Sessio
       select(selection) {
         dispatch({ type: 'selection_set', selection })
       },
-      undo: () =>
-        run({ type: 'undo_started' }, async (id) => {
-          const history = await api.undo(id)
-          const [timeline, review] = await Promise.all([api.getState(id), reviewOf(id)])
-          return { type: 'history_settled', sync: { history, timeline, ...review, ...NOTHING_WAITING } }
-        }),
-      redo: () =>
-        run({ type: 'redo_started' }, async (id) => {
-          const history = await api.redo(id)
-          const [timeline, review] = await Promise.all([api.getState(id), reviewOf(id)])
-          return { type: 'history_settled', sync: { history, timeline, ...review, ...NOTHING_WAITING } }
-        }),
+      undo: () => run({ type: 'undo_started' }, async (id) => afterHistory(id, await api.undo(id))),
+      redo: () => run({ type: 'redo_started' }, async (id) => afterHistory(id, await api.redo(id))),
       removeMasks: (trackIds, label) =>
         run({ type: 'remove_started', label }, async (id) => {
           const history = await api.removeMasks(id, trackIds)

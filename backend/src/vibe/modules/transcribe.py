@@ -26,11 +26,12 @@ import numpy as np
 from pydantic import ValidationError
 
 from vibe.config import Backend, model_backend
+from vibe.contract import TimelineState
 from vibe.contract.common import Model
 from vibe.modules.backend import Analysis, register, run_analysis
 from vibe.modules.cache import ModuleError, read_json
-from vibe.storage import Storage, StorageError, VideoRef
-from vibe.video import VideoError, extract_audio
+from vibe.storage import Project, Storage, StorageError, VideoRef
+from vibe.video import VideoError, extract_audio, probe
 from vibe.video.audio import DEFAULT_SAMPLE_RATE
 
 DEFAULT_MODEL = "small"
@@ -167,6 +168,75 @@ def transcribe_video(
     """
     result = run_analysis(storage, video, TranscriptAnalysis(model), backend)
     return _parse(result.data, result.path)
+
+
+def project_transcript(
+    storage: Storage,
+    project: Project,
+    model: str = DEFAULT_MODEL,
+    backend: Backend | None = None,
+    *,
+    compute: bool = False,
+    state: TimelineState | None = None,
+) -> Transcript | None:
+    """The project's transcript in project time: cached only, or made now with ``compute``.
+
+    A project that is one video reads its video's transcript. A multi-clip project (F-62 phase
+    2, D-032) puts each clip's segment's transcript where the clip plays now, so a reorder never
+    transcribes again. A clip with no sound adds nothing. ``None`` (cached only) if a clip in
+    play has no transcript yet.
+    """
+    state = state if state is not None else project.state()
+    if not state.clips:
+        if compute:
+            return transcribe_video(storage, project.info.video, model, backend)
+        return cached_transcript(storage, project.info.video, model)
+    from vibe.video.clips import segment  # imports the renderer's encoder
+
+    segments: list[Segment] = []
+    language = None
+    for span in state.clips:
+        ref = project.info.clip(span.clip_id).segment
+        if ref is None:
+            if not compute:
+                return None
+            project, ref = segment(storage, project, span.clip_id)
+        if probe(storage.video_path(ref)).audio is None:
+            continue
+        part = (
+            transcribe_video(storage, ref, model, backend)
+            if compute
+            else cached_transcript(storage, ref, model)
+        )
+        if part is None:
+            return None
+        language = language or part.language
+        segments.extend(_shifted(part, span.start, span.end))
+    return Transcript(model=model, language=language, segments=segments)
+
+
+def _shifted(transcript: Transcript, start: float, end: float) -> list[Segment]:
+    """``transcript``'s segments moved to start at ``start``; anything past ``end`` is dropped."""
+    out = []
+    for s in transcript.segments:
+        if s.start + start >= end:
+            continue
+        out.append(
+            s.model_copy(
+                update={
+                    "start": s.start + start,
+                    "end": min(s.end + start, end),
+                    "words": [
+                        w.model_copy(
+                            update={"start": w.start + start, "end": min(w.end + start, end)}
+                        )
+                        for w in s.words
+                        if w.start + start < end
+                    ],
+                }
+            )
+        )
+    return out
 
 
 def _parse(data: object, path: Path) -> Transcript:

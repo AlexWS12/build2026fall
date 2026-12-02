@@ -86,6 +86,14 @@ export function createMockClient({ delayMs = 300 }: { delayMs?: number } = {}): 
       await wait(delayMs)
       throw unavailable('Reordering clips')
     },
+    async addClip() {
+      await wait(delayMs)
+      throw unavailable('Adding clips')
+    },
+    async removeClip() {
+      await wait(delayMs)
+      throw unavailable('Removing clips')
+    },
     async getProject(projectId) {
       await wait(delayMs)
       if (!current || current.project_id !== projectId) {

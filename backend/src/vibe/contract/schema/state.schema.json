@@ -59,6 +59,33 @@
       "title": "AudioFilterSpan",
       "type": "object"
     },
+    "ClipSpan": {
+      "additionalProperties": false,
+      "description": "Where one clip of a multi-clip project plays in project time (F-62), end excluded.",
+      "properties": {
+        "clip_id": {
+          "title": "Clip Id",
+          "type": "string"
+        },
+        "start": {
+          "minimum": 0,
+          "title": "Start",
+          "type": "number"
+        },
+        "end": {
+          "exclusiveMinimum": 0,
+          "title": "End",
+          "type": "number"
+        }
+      },
+      "required": [
+        "clip_id",
+        "start",
+        "end"
+      ],
+      "title": "ClipSpan",
+      "type": "object"
+    },
     "Effect": {
       "additionalProperties": false,
       "description": "How to hide a visual target. The renderer owns what each setting looks like.",
@@ -393,6 +420,14 @@
       "description": "Per active rule id: the op and request that added it.",
       "title": "Rule Provenance",
       "type": "object"
+    },
+    "clips": {
+      "description": "A multi-clip project's clips in their current order, in project time (F-62). Empty: the project is one video. Every time in this state is project time.",
+      "items": {
+        "$ref": "#/$defs/ClipSpan"
+      },
+      "title": "Clips",
+      "type": "array"
     }
   },
   "title": "TimelineState",

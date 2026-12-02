@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "masks": {},
+  "reviewed": {},
+  "cuts": [
+    {
+      "start": 0.0,
+      "end": 2.0
+    },
+    {
+      "start": 13.0,
+      "end": 15.0
+    }
+  ],
+  "mutes": [
+    {
+      "start": 7.0,
+      "end": 9.0,
+      "op_id": "op_2",
+      "request_id": "req_2",
+      "speaker": null
+    }
+  ],
+  "audio_filters": [],
+  "rules": [],
+  "rule_provenance": {},
+  "clips": [
+    {
+      "clip_id": "clip_b",
+      "start": 0.0,
+      "end": 5.0
+    },
+    {
+      "clip_id": "clip_a",
+      "start": 5.0,
+      "end": 15.0
+    },
+    {
+      "clip_id": "clip_c",
+      "start": 15.0,
+      "end": 25.0
+    }
+  ]
+}

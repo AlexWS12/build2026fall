@@ -880,44 +880,61 @@ describe('multi-clip projects (F-62)', () => {
     rules: [],
   }
 
-  /** A backend that joins clips and reorders them, with no edits yet. */
+  /** A backend that joins clips and moves, adds and removes them in the timeline (phase 2). */
   function joining(overrides: Partial<ApiClient> = {}) {
-    let info = {
+    const info = {
       storage_version: 2,
       project_id: 'prj_join',
       name: 'beach + 1 more',
       created_at: '2026-12-02T00:00:00Z',
       video: { sha256: 'a'.repeat(64), ext: '.mp4', original_name: 'joined.mp4' },
       clips: [clipOf('clip_a', 'beach.mp4', 0, 4), clipOf('clip_b', 'party.mp4', 4, 6)],
+      added_clips: [] as ReturnType<typeof clipOf>[],
     }
-    const createProject = vi.fn(async (_files: File[]) => info)
-    const reorderClips = vi.fn(async (_id: string, order: string[]) => {
-      const byId = Object.fromEntries(info.clips.map((c) => [c.clip_id, c]))
+    let order = ['clip_a', 'clip_b']
+    const timeline = (): TimelineState => {
+      const every = [...info.clips, ...info.added_clips]
       let at = 0
       const clips = order.map((id) => {
-        const clip = { ...byId[id], start: at }
-        at += clip.duration
-        return clip
+        const duration = every.find((c) => c.clip_id === id)!.duration
+        at += duration
+        return { clip_id: id, start: at - duration, end: at }
       })
-      info = { ...info, clips, video: { ...info.video, sha256: 'c'.repeat(64) } }
-      return info
+      return { ...noEdits, clips }
+    }
+    const detail = async () => ({
+      info,
+      video: { duration: 10, width: 640, height: 360, fps: 30, has_audio: true },
+      analysed: true,
+    })
+    const createProject = vi.fn(async (_files: File[]) => info)
+    const reorderClips = vi.fn(async (_id: string, next: string[]) => {
+      order = next
+      return detail()
+    })
+    const removeClip = vi.fn(async (_id: string, clipId: string) => {
+      order = order.filter((id) => id !== clipId)
+      return detail()
+    })
+    const addClip = vi.fn(async (_id: string, file: File) => {
+      info.added_clips.push(clipOf('clip_c', file.name, 0, 2))
+      order = [...order, 'clip_c']
+      return detail()
     })
     const api: ApiClient = {
       ...mock(),
       createProject,
       reorderClips,
-      getProject: async () => ({
-        info,
-        video: { duration: 10, width: 640, height: 360, fps: 30, has_audio: true },
-        analysed: true,
-      }),
-      getState: async () => noEdits,
+      removeClip,
+      addClip,
+      getProject: detail,
+      getState: async () => timeline(),
       getHistory: async () => ({ requests: [], can_undo: false, can_redo: false }),
       getTracks: async () => ({ analysed: true, tracks: [] }),
       videoUrl: (id) => `/api/projects/${id}/video`,
       ...overrides,
     }
-    return { api, createProject, reorderClips }
+    return { api, createProject, reorderClips, removeClip, addClip }
   }
 
   function pick(...names: string[]) {
@@ -970,8 +987,8 @@ describe('multi-clip projects (F-62)', () => {
     expect(await moved.findByTitle('1. party.mp4: 0:00–0:06')).toBeInTheDocument()
   })
 
-  test('after the first edit the clips stay where they are', async () => {
-    const { api } = joining({
+  test('clips still move after the first edit, and the player loads the new order', async () => {
+    const { api, reorderClips } = joining({
       getHistory: async () => ({
         requests: [
           { request_id: 'r_1', source: 'agent', status: 'applied', kinds: ['mute'], text: null, reply: null },
@@ -980,19 +997,45 @@ describe('multi-clip projects (F-62)', () => {
         can_redo: false,
       }),
     })
+    const { container } = render(<App api={api} />)
+    pick('beach.mp4', 'party.mp4')
+    fireEvent.click(screen.getByRole('button', { name: 'Join 2 clips' }))
+    await screen.findByText('beach + 1 more', { selector: 'strong' })
+    const before = container.querySelector('video')?.getAttribute('src')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Move beach.mp4 later' }))
+
+    await waitFor(() => expect(reorderClips).toHaveBeenCalledWith('prj_join', ['clip_b', 'clip_a']))
+    const lane = within(await screen.findByRole('list', { name: 'Clips' }))
+    expect(await lane.findByTitle('2. beach.mp4: 0:06–0:10')).toBeInTheDocument()
+    const after = container.querySelector('video')?.getAttribute('src')
+    expect(after).toContain('order=')
+    expect(after).not.toEqual(before)
+  })
+
+  test('a clip can be removed and one added', async () => {
+    const { api, removeClip, addClip } = joining()
     render(<App api={api} />)
     pick('beach.mp4', 'party.mp4')
     fireEvent.click(screen.getByRole('button', { name: 'Join 2 clips' }))
     await screen.findByText('beach + 1 more', { selector: 'strong' })
 
-    const lane = within(screen.getByRole('list', { name: 'Clips' }))
-    expect(lane.getByText(/party\.mp4/)).toBeInTheDocument()
-    expect(lane.queryByRole('button')).not.toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Add a clip'), {
+      target: { files: [new File(['x'], 'sunset.mp4', { type: 'video/mp4' })] },
+    })
+    await waitFor(() => expect(addClip).toHaveBeenCalledTimes(1))
+    let lane = within(await screen.findByRole('list', { name: 'Clips' }))
+    expect(await lane.findByTitle('3. sunset.mp4: 0:10–0:12')).toBeInTheDocument()
+
+    fireEvent.click(lane.getByRole('button', { name: 'Remove beach.mp4' }))
+    await waitFor(() => expect(removeClip).toHaveBeenCalledWith('prj_join', 'clip_a'))
+    lane = within(await screen.findByRole('list', { name: 'Clips' }))
+    expect(await lane.findByTitle('1. party.mp4: 0:00–0:06')).toBeInTheDocument()
   })
 
   test("a refused reorder says why and keeps the project open", async () => {
     const { api } = joining({
-      reorderClips: () => Promise.reject(new ApiError(400, 'clips can only be reordered before the first edit')),
+      reorderClips: () => Promise.reject(new ApiError(400, 'this project has boxes drawn by hand')),
     })
     render(<App api={api} />)
     pick('beach.mp4', 'party.mp4')
@@ -1002,7 +1045,7 @@ describe('multi-clip projects (F-62)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Move beach.mp4 later' }))
 
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      "Couldn't reorder the clips: clips can only be reordered before the first edit",
+      "Couldn't reorder the clips: this project has boxes drawn by hand",
     )
     expect(screen.getByLabelText('Request')).toBeInTheDocument()
   })

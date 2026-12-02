@@ -6,7 +6,9 @@
     PATCH /api/projects/{id}                rename the project
     DELETE /api/projects/{id}               delete the project (its timeline, chat and exports)
     GET  /api/projects/{id}/video           the source video (HTTP Range works, so it seeks)
-    PUT  /api/projects/{id}/clips           reorder a multi-clip project's clips (F-62)
+    PUT  /api/projects/{id}/clips           put a multi-clip project's clips in a new order (F-62)
+    POST /api/projects/{id}/clips           add a clip to a multi-clip project (F-62 phase 2)
+    DELETE /api/projects/{id}/clips/{clip}  take a clip out of a multi-clip project (F-62 phase 2)
     POST /api/projects/{id}/requests        a chat request: plan it, run it, reply
     GET  /api/projects/{id}/messages        the chat so far
     GET  /api/projects/{id}/state           the timeline state
@@ -44,7 +46,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
 from pydantic import Field, ValidationError, field_validator, model_validator
 
@@ -72,15 +74,28 @@ from vibe.api.previews import (
     comparable,
     summarise,
 )
-from vibe.contract import Redo, TimelineState, Track, Undo, fold, new_id
+from vibe.contract import (
+    AddClip,
+    ContractError,
+    MoveClip,
+    Op,
+    Redo,
+    RemoveClip,
+    TimelineState,
+    Track,
+    Undo,
+    fold,
+    new_id,
+)
 from vibe.contract.common import Model, Source
 from vibe.modules import ModuleError, NoAnalysis, run_analysis
 from vibe.modules.denoise import cached_noise_profile
-from vibe.modules.transcribe import Transcript, cached_transcript, transcribe_video
+from vibe.modules.transcribe import Transcript, project_transcript
 from vibe.modules.vision import (
     AmbiguousAnalysis,
     CacheError,
     VisionAnalysis,
+    detector_tracks,
     load_tracks,
     set_default_tracks,
 )
@@ -106,10 +121,12 @@ from vibe.storage import (
     ProjectInfo,
     Storage,
     StorageError,
+    VideoRef,
 )
 from vibe.toolbox import UI_TOOLS
 from vibe.video import FrameIndex, NoAudioStream, VideoError, VideoInfo, probe
-from vibe.video.join import MAX_CLIPS, JoinError, join_clips
+from vibe.video.clips import canvas, project_video, segment
+from vibe.video.join import MAX_CLIPS, JoinError, join_clips, render_clip
 from vibe.video.photo import ImageError, identify, photo_to_video
 
 logger = logging.getLogger(__name__)
@@ -518,7 +535,7 @@ def get_project(project_id: str, storage: StorageDep) -> ProjectDetail:
     project = _open(storage, project_id)
     info = _probe(storage, project)
     try:
-        analysed = load_tracks(storage, project.info.video.sha256) is not None
+        analysed = detector_tracks(storage, project) is not None
     except (CacheError, ValidationError) as e:
         logger.warning("analysis cache for project %s can't be used: %s", project.id, e)
         analysed = False
@@ -576,64 +593,149 @@ def delete_project(project_id: str, storage: StorageDep) -> Response:
     responses={200: {"description": "The video file.", "content": {"video/*": {}}}},
 )
 def get_video(project_id: str, storage: StorageDep) -> FileResponse:
-    """The source video as uploaded. Supports HTTP Range, so a ``<video>`` element can seek."""
+    """The source video as uploaded. Supports HTTP Range, so a ``<video>`` element can seek.
+
+    A multi-clip project's is its clips joined in their current order (F-62 phase 2)."""
     project = _open(storage, project_id)
-    path = storage.video_path(project.info.video)
+    video = _video(storage, project)
+    path = storage.video_path(video)
     if not path.is_file():
         logger.error("project %s: its video %s is missing", project.id, path)
         raise HTTPException(status_code=404, detail="this project's video is missing")
-    media_type = _VIDEO_TYPES.get(project.info.video.ext, "application/octet-stream")
+    media_type = _VIDEO_TYPES.get(video.ext, "application/octet-stream")
     return FileResponse(path, media_type=media_type)
 
 
 class ClipOrder(Model):
-    order: list[str] = Field(description="Every clip id of the project, once, in the new order.")
+    order: list[str] = Field(description="Every clip id in play, once, in the new order.")
 
 
 @router.put("/{project_id}/clips")
-def reorder_clips(project_id: str, body: ClipOrder, storage: StorageDep) -> ProjectInfo:
-    """Put a multi-clip project's clips in a new order (F-62): the clips are joined again.
+def reorder_clips(project_id: str, body: ClipOrder, storage: StorageDep) -> ProjectDetail:
+    """Put a multi-clip project's clips in a new order (F-62), before or after edits.
 
-    Only before the first edit, since every edit refers to times in the joined video: once the
-    timeline has any op, even an undone one, this is 400. The new video needs its own analysis,
-    like a new upload.
+    Written as ``move_clip`` ops in one request, so undo puts the old order back, and every edit
+    moves with its clip (D-032). The clips are joined in the new order now, which takes a while.
     """
     with _one_request_at_a_time(project_id):
         project = _open(storage, project_id)
-        clips = {c.clip_id: c for c in project.info.clips}
-        if not clips:
-            raise HTTPException(status_code=400, detail="this project has one clip")
-        if sorted(body.order) != sorted(clips):
+        current = _clips_in_play(project)
+        if sorted(body.order) != sorted(current):
             raise HTTPException(status_code=400, detail="the order must list every clip once")
-        if len(project.log()):
+        ops: list[Op] = []
+        request_id, order = new_id("r"), list(current)
+        for index, clip_id in enumerate(body.order):
+            if order[index] != clip_id:
+                ops.append(
+                    MoveClip(request_id=request_id, source="user", clip_id=clip_id, index=index)
+                )
+                order.remove(clip_id)
+                order.insert(index, clip_id)
+        return _apply_clip_ops(storage, project, ops)
+
+
+@router.post("/{project_id}/clips", status_code=201)
+def add_clip(
+    project_id: str,
+    file: UploadFile,
+    storage: StorageDep,
+    index: Annotated[int | None, Form(ge=0)] = None,
+) -> ProjectDetail:
+    """Add a clip (a video or a photo) to a multi-clip project at ``index`` (default: last).
+
+    It's fitted to the project's frame size and rate like the others, and comes in unedited.
+    An ``add_clip`` op, so undo takes it out again. A project made of one video can't take more
+    clips yet (that needs its video kept as a clip too): 400.
+    """
+    with _one_request_at_a_time(project_id):
+        project = _open(storage, project_id)
+        current = _clips_in_play(project)
+        if len(current) >= MAX_CLIPS:
+            raise HTTPException(
+                status_code=400, detail=f"a project takes at most {MAX_CLIPS} clips"
+            )
+        if index is not None and index > len(current):
+            raise HTTPException(status_code=400, detail=f"index {index} is past the last clip")
+        _refuse_while_waiting(project, "before adding a clip")
+        with tempfile.TemporaryDirectory(prefix="vibe-clip-") as tmp:
+            path, _ = _prepare_upload(file, Path(tmp) / "clip")
+            seg = Path(tmp) / "segment.mp4"
+            try:
+                span = render_clip(path, seg, canvas(storage, project))
+                clip = ClipRef(
+                    video=storage.add_video(path).model_copy(
+                        update={"original_name": _clip_name(file.filename)}
+                    ),
+                    start=0,
+                    duration=span.duration,
+                    photo=span.photo,
+                    segment=storage.add_video(seg),
+                )
+            except (JoinError, VideoError) as e:
+                logger.exception("fitting a clip to project %s failed", project.id)
+                raise HTTPException(status_code=500, detail="couldn't prepare the clip") from e
+        op = AddClip(
+            request_id=new_id("r"),
+            source="user",
+            clip_id=clip.clip_id,
+            duration=clip.duration,
+            index=index,
+        )
+        try:
+            project = storage.add_clip(project, clip)
+        except (OSError, StorageError, ValidationError) as e:
+            logger.exception("recording a clip of project %s failed", project.id)
+            raise HTTPException(status_code=500, detail="couldn't store the clip") from e
+        return _apply_clip_ops(storage, project, [op])
+
+
+@router.delete("/{project_id}/clips/{clip_id}")
+def remove_clip(project_id: str, clip_id: str, storage: StorageDep) -> ProjectDetail:
+    """Take a clip out of a multi-clip project, with every edit on it. A ``remove_clip`` op:
+    undo brings the clip and its edits back. A project keeps one clip at least (400)."""
+    with _one_request_at_a_time(project_id):
+        project = _open(storage, project_id)
+        if clip_id not in _clips_in_play(project):
+            raise HTTPException(status_code=404, detail="no such clip in this project")
+        op = RemoveClip(request_id=new_id("r"), source="user", clip_id=clip_id)
+        return _apply_clip_ops(storage, project, [op])
+
+
+def _clips_in_play(project: Project) -> list[str]:
+    """The clip ids in play, in order; 400 for a project that is one video."""
+    clips = [c.clip_id for c in project.state().clips]
+    if not clips:
+        raise HTTPException(status_code=400, detail="this project is one video, not clips")
+    return clips
+
+
+def _apply_clip_ops(storage: Storage, project: Project, ops: list[Op]) -> ProjectDetail:
+    """Join the clips in the order ``ops`` make, then write ``ops`` as one request.
+
+    Joined first, so a join that fails leaves the timeline as it was. Refused (400) while the
+    project has boxes drawn by hand: those are in project time and don't move with clips yet,
+    so a mask on one would land on the wrong footage (fail closed).
+    """
+    if ops:
+        _refuse_while_waiting(project, "before changing the clips")
+        if project.user_tracks():
             raise HTTPException(
                 status_code=400,
-                detail="clips can only be reordered before the first edit: start a new project "
-                "with the clips in the order you want",
+                detail="this project has boxes drawn by hand, which don't move with clips yet; "
+                "remove them first",
             )
-        if body.order == [c.clip_id for c in project.info.clips]:
-            return project.info
-        ordered = [clips[i] for i in body.order]
-        with tempfile.TemporaryDirectory(prefix="vibe-reorder-") as tmp:
-            joined = Path(tmp) / "joined.mp4"
-            try:
-                spans = join_clips([storage.video_path(c.video) for c in ordered], joined)
-            except (JoinError, VideoError, FileNotFoundError) as e:
-                logger.exception("rejoining the clips of project %s failed", project.id)
-                raise HTTPException(status_code=500, detail="couldn't join the clips") from e
-            refs = [
-                c.model_copy(
-                    update={"start": span.start, "duration": span.duration, "photo": span.photo}
-                )
-                for c, span in zip(ordered, spans, strict=True)
-            ]
-            try:
-                project = storage.set_clips(project, joined, refs)
-            except (OSError, StorageError, ValidationError) as e:
-                logger.exception("storing the rejoined clips of project %s failed", project.id)
-                raise HTTPException(status_code=500, detail="couldn't store the clips") from e
-        project.clear_pending()
-        return project.info
+        log = project.log()
+        try:
+            log.append_many(ops)
+        except ContractError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        _video(storage, project, log.state())
+        try:
+            project.append_many(ops)
+        except (OSError, ValueError) as e:
+            logger.exception("writing clip ops of project %s failed", project.id)
+            raise HTTPException(status_code=500, detail="couldn't change the clips") from e
+    return get_project(project.id, storage)
 
 
 @router.post("/{project_id}/requests")
@@ -800,7 +902,7 @@ def get_captions(
     """
     project = _open(storage, project_id)
     try:
-        transcript = cached_transcript(storage, project.info.video)
+        transcript = project_transcript(storage, project)
     except ModuleError as e:  # a corrupt cache: the log names the file to delete
         logger.warning("the cached transcript of %s can't be used: %s", project.id, e)
         raise HTTPException(
@@ -833,9 +935,7 @@ def transcribe_project(project_id: str, storage: StorageDep) -> Transcript:
     with _one_request_at_a_time(project.id):
         _refuse_while_waiting(project, "before transcribing")
         try:
-            return transcribe_video(
-                storage, project.info.video, backend=config.transcribe_backend()
-            )
+            return _transcript(storage, project)
         # F-08's errors: also the model server failing, or a corrupt cached transcript (the
         # log names the file to delete). TranscribeError is one of them.
         except ModuleError as e:
@@ -987,22 +1087,37 @@ def analyse(project_id: str, storage: StorageDep) -> AnalysisReply:
     project = _open(storage, project_id)
     with _one_request_at_a_time(project.id):
         _refuse_while_waiting(project, "before analysing")
-        sha = project.info.video.sha256
-        try:
-            needs_run = load_tracks(storage, sha) is None
-        except AmbiguousAnalysis:
-            needs_run = default_tracks_key(storage, sha) is None
-        except (CacheError, ValidationError):
-            needs_run = False  # unreadable, or a default pointing at nothing: _tracks says so
-        if needs_run:
-            _run_vision(storage, project)
+        clips = project.state().clips
+        if clips:
+            # Each clip's segment, so its tracks stay the same in any order (F-62 phase 2).
+            for span in clips:
+                try:
+                    project, video = segment(storage, project, span.clip_id)
+                except (JoinError, VideoError, OSError) as e:
+                    logger.exception("fitting a clip of %s for analysis failed", project.id)
+                    raise HTTPException(
+                        status_code=500, detail="couldn't read this project's clips"
+                    ) from e
+                if _needs_vision(storage, video.sha256):
+                    _run_vision(storage, project, video)
+        elif _needs_vision(storage, project.info.video.sha256):
+            _run_vision(storage, project, project.info.video)
         analysed, tracks = _tracks(storage, project)
         return AnalysisReply(analysed=analysed, tracks=len(tracks))
 
 
-def _run_vision(storage: Storage, project: Project) -> None:
-    """Detect and track the project's video, cache it and make it the video's default."""
-    video = project.info.video
+def _needs_vision(storage: Storage, sha: str) -> bool:
+    try:
+        return load_tracks(storage, sha) is None
+    except AmbiguousAnalysis:
+        return default_tracks_key(storage, sha) is None
+    except (CacheError, ValidationError):
+        return False  # unreadable, or a default pointing at nothing: _tracks says so
+
+
+def _run_vision(storage: Storage, project: Project, video: VideoRef) -> None:
+    """Detect and track ``video`` (the project's, or a clip's segment), cache it and make it
+    the video's default."""
     try:
         analysis = VisionAnalysis.default()
         result = run_analysis(storage, video, analysis)
@@ -1033,14 +1148,15 @@ def create_export(project_id: str, storage: StorageDep) -> ExportReply:
         analysed, tracks = _tracks(storage, project)
         name = f"{new_id('export')}.mp4"
         state = project.state()
+        video = _video(storage, project, state)
         try:
             result = export(
-                storage.video_path(project.info.video),
+                storage.video_path(video),
                 state,
                 tracks,
                 project.exports_dir / name,
                 noise_profile=lambda rate, layout: cached_noise_profile(
-                    storage, project.info.video, rate, layout
+                    storage, video, rate, layout
                 ),
                 analysed=analysed,
             )
@@ -1199,9 +1315,27 @@ def reject_preview(project_id: str, storage: StorageDep) -> ChatReply:
 # --- Helpers --------------------------------------------------------------------------------
 
 
+def _video(storage: Storage, project: Project, state: TimelineState | None = None) -> VideoRef:
+    """The video to play and render: a multi-clip project's clips joined in their current order
+    (F-62 phase 2). Joining an order for the first time takes a while."""
+    try:
+        return project_video(storage, project, state)
+    except (JoinError, VideoError, OSError, StorageError) as e:
+        logger.exception("joining the clips of project %s failed", project.id)
+        raise HTTPException(status_code=500, detail="couldn't join this project's clips") from e
+
+
+def _transcript(storage: Storage, project: Project) -> Transcript:
+    transcript = project_transcript(
+        storage, project, backend=config.transcribe_backend(), compute=True
+    )
+    assert transcript is not None  # compute makes one or raises
+    return transcript
+
+
 def _probe(storage: Storage, project: Project) -> VideoInfo:
     try:
-        return probe(storage.video_path(project.info.video))
+        return probe(storage.video_path(_video(storage, project)))
     except (VideoError, OSError) as e:
         logger.exception("probing the video of project %s failed", project.id)
         raise HTTPException(status_code=500, detail="couldn't read this project's video") from e
@@ -1215,7 +1349,7 @@ def _tracks(storage: Storage, project: Project) -> tuple[bool, list[Track]]:
     that can't be trusted is 503, not "none", so nothing renders without tracks it should have.
     """
     try:
-        cached = load_tracks(storage, project.info.video.sha256)
+        cached = detector_tracks(storage, project)
         drawn = project.user_tracks()
     except (CacheError, ValidationError) as e:
         logger.warning("tracks for project %s can't be used: %s", project.id, e)
@@ -1232,7 +1366,7 @@ def _cached_frame_index(path: str) -> FrameIndex:
 
 def _frame_index(storage: Storage, project: Project) -> FrameIndex:
     try:
-        return _cached_frame_index(str(storage.video_path(project.info.video)))
+        return _cached_frame_index(str(storage.video_path(_video(storage, project))))
     except (VideoError, OSError, ValueError) as e:
         logger.exception("reading the frames of project %s failed", project.id)
         raise HTTPException(status_code=500, detail="couldn't read this project's video") from e

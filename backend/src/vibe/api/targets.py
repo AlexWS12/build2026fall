@@ -42,6 +42,7 @@ from vibe.api.projects import (
     _open,
     _refuse_while_waiting,
     _tracks,
+    _video,
 )
 from vibe.contract import Track, new_id
 from vibe.contract.common import EffectType, Model, TimeRange
@@ -228,7 +229,7 @@ def _follow(
     assert where.box is not None
     try:
         followed = follow_box(
-            storage.video_path(project.info.video),
+            storage.video_path(_video(storage, project)),
             where.t,
             where.box,
             track_id=new_id("usr"),

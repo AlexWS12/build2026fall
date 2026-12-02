@@ -146,7 +146,8 @@ export type SessionEvent =
   | { type: 'selection_set'; selection: Selection | null }
   | { type: 'undo_started' }
   | { type: 'redo_started' }
-  | { type: 'history_settled'; sync: Sync }
+  /** `tracks`: read again when the clips moved (F-62 phase 2), since their times moved too. */
+  | { type: 'history_settled'; sync: Sync; tracks?: Track[] }
   | { type: 'remove_started'; label: string }
   | { type: 'remove_settled'; sync: Sync }
   | { type: 'analysis_started' }
@@ -272,6 +273,7 @@ function projectTransition(project: OpenProject, event: ProjectEvent): OpenProje
           ...project,
           activity: IDLE,
           chat: [...project.chat, { kind: 'note', id: nextId(project), text }],
+          ...(event.tracks && { tracks: event.tracks }),
         },
         event.sync,
       )

@@ -174,7 +174,7 @@ export function Landing({
                 <p>
                   {staged.length === 1
                     ? 'Add at least one more clip to join, or upload this one on its own.'
-                    : `${staged.length} clips, joined in this order. You can reorder them later, until the first edit.`}
+                    : `${staged.length} clips, joined in this order. You can move, add or remove clips later, even after editing.`}
                 </p>
                 <ol>
                   {staged.map((file, i) => (

@@ -83,6 +83,83 @@
       "title": "AddAudioFilter",
       "type": "object"
     },
+    "AddClip": {
+      "additionalProperties": false,
+      "description": "Put a clip into the project at ``index`` (the end if null).\n\nProject time is the clips played in order, so every clip after ``index`` moves later by\n``duration``; fold shifts earlier edits with their clips (docs/ARCHITECTURE.md, D-032).",
+      "properties": {
+        "op_id": {
+          "description": "Unique in the log.",
+          "title": "Op Id",
+          "type": "string"
+        },
+        "request_id": {
+          "description": "The chat message or UI action that caused this op. Undo works per request.",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "source": {
+          "enum": [
+            "agent",
+            "user"
+          ],
+          "title": "Source",
+          "type": "string"
+        },
+        "created_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Created At"
+        },
+        "kind": {
+          "const": "add_clip",
+          "default": "add_clip",
+          "title": "Kind",
+          "type": "string"
+        },
+        "clip_id": {
+          "description": "Unique among the project's clips.",
+          "minLength": 1,
+          "title": "Clip Id",
+          "type": "string"
+        },
+        "duration": {
+          "description": "Seconds it lasts in project time.",
+          "exclusiveMinimum": 0,
+          "title": "Duration",
+          "type": "number"
+        },
+        "index": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Position from 0. Null: last.",
+          "title": "Index"
+        }
+      },
+      "required": [
+        "request_id",
+        "source",
+        "clip_id",
+        "duration"
+      ],
+      "title": "AddClip",
+      "type": "object"
+    },
     "AddMask": {
       "additionalProperties": false,
       "description": "Hide targets with an effect over a time range (the whole clip if ``time_range`` is null).\n\nWhere targets overlap an earlier mask, this op wins over its own range.",
@@ -368,6 +445,67 @@
       "title": "Effect",
       "type": "object"
     },
+    "MoveClip": {
+      "additionalProperties": false,
+      "description": "Move a clip to ``index`` in the order. Edits on it move with it.",
+      "properties": {
+        "op_id": {
+          "description": "Unique in the log.",
+          "title": "Op Id",
+          "type": "string"
+        },
+        "request_id": {
+          "description": "The chat message or UI action that caused this op. Undo works per request.",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "source": {
+          "enum": [
+            "agent",
+            "user"
+          ],
+          "title": "Source",
+          "type": "string"
+        },
+        "created_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Created At"
+        },
+        "kind": {
+          "const": "move_clip",
+          "default": "move_clip",
+          "title": "Kind",
+          "type": "string"
+        },
+        "clip_id": {
+          "title": "Clip Id",
+          "type": "string"
+        },
+        "index": {
+          "description": "Its position from 0 once moved.",
+          "minimum": 0,
+          "title": "Index",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "request_id",
+        "source",
+        "clip_id",
+        "index"
+      ],
+      "title": "MoveClip",
+      "type": "object"
+    },
     "Mute": {
       "additionalProperties": false,
       "description": "Silence a time range: all audio if ``speaker`` is null, else one speaker's voice.",
@@ -561,6 +699,60 @@
         "filter"
       ],
       "title": "RemoveAudioFilter",
+      "type": "object"
+    },
+    "RemoveClip": {
+      "additionalProperties": false,
+      "description": "Take a clip out of the project, with every edit on it. A project keeps one clip at\nleast. Undo brings it back with its edits.",
+      "properties": {
+        "op_id": {
+          "description": "Unique in the log.",
+          "title": "Op Id",
+          "type": "string"
+        },
+        "request_id": {
+          "description": "The chat message or UI action that caused this op. Undo works per request.",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "source": {
+          "enum": [
+            "agent",
+            "user"
+          ],
+          "title": "Source",
+          "type": "string"
+        },
+        "created_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Created At"
+        },
+        "kind": {
+          "const": "remove_clip",
+          "default": "remove_clip",
+          "title": "Kind",
+          "type": "string"
+        },
+        "clip_id": {
+          "title": "Clip Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "request_id",
+        "source",
+        "clip_id"
+      ],
+      "title": "RemoveClip",
       "type": "object"
     },
     "RemoveMask": {
@@ -1014,13 +1206,16 @@
   "discriminator": {
     "mapping": {
       "add_audio_filter": "#/$defs/AddAudioFilter",
+      "add_clip": "#/$defs/AddClip",
       "add_mask": "#/$defs/AddMask",
       "add_rule": "#/$defs/AddRule",
       "confirm_mask": "#/$defs/ConfirmMask",
       "cut": "#/$defs/Cut",
+      "move_clip": "#/$defs/MoveClip",
       "mute": "#/$defs/Mute",
       "redo": "#/$defs/Redo",
       "remove_audio_filter": "#/$defs/RemoveAudioFilter",
+      "remove_clip": "#/$defs/RemoveClip",
       "remove_mask": "#/$defs/RemoveMask",
       "remove_rule": "#/$defs/RemoveRule",
       "set_effect": "#/$defs/SetEffect",
@@ -1066,6 +1261,15 @@
     },
     {
       "$ref": "#/$defs/RemoveRule"
+    },
+    {
+      "$ref": "#/$defs/AddClip"
+    },
+    {
+      "$ref": "#/$defs/MoveClip"
+    },
+    {
+      "$ref": "#/$defs/RemoveClip"
     },
     {
       "$ref": "#/$defs/Undo"

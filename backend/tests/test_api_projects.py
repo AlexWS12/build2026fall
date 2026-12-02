@@ -1418,7 +1418,7 @@ def test_unreadable_audio_is_a_logged_500(
     def no_frames(*_: object, **__: object) -> None:
         raise ValueError("need at least one array to concatenate")
 
-    monkeypatch.setattr(projects, "transcribe_video", no_frames)
+    monkeypatch.setattr(projects, "project_transcript", no_frames)
     project_id = upload(client, clip)["project_id"]
 
     response = client.post(f"/api/projects/{project_id}/transcript")

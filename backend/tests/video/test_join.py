@@ -9,7 +9,7 @@ import pytest
 
 from vibe.video import VideoReader, extract_audio, probe
 from vibe.video.errors import VideoError
-from vibe.video.join import MAX_CLIPS, PHOTO_SECONDS, JoinError, join_clips
+from vibe.video.join import MAX_CLIPS, PHOTO_SECONDS, Canvas, JoinError, join_clips, render_clip
 
 RATE = 48000
 
@@ -169,3 +169,37 @@ def test_an_unreadable_clip_leaves_nothing_behind(tmp_path: Path) -> None:
         join_clips([clip, broken], out)
 
     assert list(tmp_path.glob("*joined*")) == []
+
+
+# --- A project's canvas: the same size, rate and lengths in any order (F-62 phase 2) ---------
+
+
+def test_a_fixed_canvas_keeps_the_first_joins_size_and_rate(tmp_path: Path) -> None:
+    a = make_clip(tmp_path / "a.mp4", size=(64, 32), fps=10, frames=10)
+    b = make_clip(tmp_path / "b.mp4", size=(32, 32), fps=25, frames=25)
+    first = tmp_path / "first.mp4"
+    spans = join_clips([a, b], first)
+    canvas = Canvas.of(first)
+
+    again = tmp_path / "again.mp4"
+    swapped = join_clips([b, a], again, canvas)
+
+    info = probe(again)
+    assert (info.width, info.height) == (64, 32)
+    assert Fraction(info.fps).limit_denominator(1001) == canvas.rate == 10
+    assert [s.duration for s in swapped] == [spans[1].duration, spans[0].duration]
+
+
+def test_a_clip_alone_lasts_what_it_does_in_a_join(tmp_path: Path) -> None:
+    a = make_clip(tmp_path / "a.mp4", size=(64, 32), frames=10)
+    b = make_clip(tmp_path / "b.mp4", size=(32, 32), fps=25, frames=37, level=60)
+    joined = tmp_path / "joined.mp4"
+    spans = join_clips([a, b], joined)
+
+    alone = render_clip(b, tmp_path / "segment.mp4", Canvas.of(joined))
+
+    assert alone.duration == spans[1].duration
+    info = probe(tmp_path / "segment.mp4")
+    assert (info.width, info.height) == (64, 32)  # letterboxed as in the join
+    assert frame_at(tmp_path / "segment.mp4", 0.5)[:, 32].mean() == pytest.approx(60, abs=8)
+    assert frame_at(tmp_path / "segment.mp4", 0.5)[:, 2].mean() < 10  # the black bar
