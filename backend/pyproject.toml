@@ -26,7 +26,7 @@ vision = ["opencv-python-headless>=4.9"]
 # F-54: the live virtual camera (`python -m vibe.live --sink vcam`). Opt-in and imported only when
 # used. pyvirtualcam is GPL-2.0 (D-029); on Windows it needs OBS Studio's virtual camera driver.
 vcam = ["pyvirtualcam>=0.15"]
-# The planner LLM and cloud description judges chosen in Settings (D-023): the Claude and OpenAI
+# The planner LLM and cloud description judges chosen in Settings (D-031): the Claude and OpenAI
 # SDKs (Gemini goes through OpenAI's), and httpx for local models on Ollama. Imported only when
 # used: `uv sync --inexact --extra llm`.
 llm = ["anthropic>=2.8", "httpx>=0.28", "openai>=3.49"]

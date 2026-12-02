@@ -100,13 +100,13 @@ def test_a_saved_key_is_never_sent_back(client: TestClient, storage: Storage) ->
     response = put(client, keys={"anthropic": "test-key-a1b2"})
 
     assert response.status_code == 200, response.text
-    assert "secret" not in response.text
+    assert "test-key-a1b2" not in response.text
     assert response.json()["keys"]["anthropic"] == {
         "set": True,
         "hint": "…a1b2",
         "source": "settings",
     }
-    assert "secret" not in client.get("/api/settings").text
+    assert "test-key-a1b2" not in client.get("/api/settings").text
     assert settings.load(storage.root).keys == {"anthropic": "test-key-a1b2"}
 
 
