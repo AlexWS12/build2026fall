@@ -56,7 +56,14 @@ Offline, "from now on" means the whole clip: a request doesn't carry the playhea
 ``_MASK``, which would take "blur everyone" and fail on the rest. Nobody is excepted: "everyone
 except me" doesn't match, and the planner says it needs enrollment (F-52)."""
 _POINTED = (
-    r"(?:this|that)(?:\s+(?:one|person|guy|man|woman|thing|object|car|sign|logo|screen))?"
+    # What's inside the box: "the person in there", "whoever's in the box", "what's in my box".
+    # First, so "that guy in the box" isn't read as "that guy" followed by a time. No
+    # "everyone in the box": a selection is one track, so the others in it would stay visible;
+    # that wording is asked about instead.
+    r"(?:(?:the|that)\s+(?:person|guy|man|woman|thing|object|car|one)"
+    r"|whoever(?:['’]s|\s+is)?|what(?:ever)?(?:['’]s|\s+is))"
+    r"\s+in\s+(?:there|here|it|(?:the|my|that|this)\s+(?:box|selection))"
+    r"|(?:this|that)(?:\s+(?:one|person|guy|man|woman|thing|object|car|sign|logo|screen))?"
     r"|it|him|her|them"
     r"|the\s+selected(?:\s+(?:one|thing|target|person|area))?"
     r"|what\s+i\s+(?:selected|pointed\s+at|boxed|drew\s+(?:a\s+box\s+)?around)"

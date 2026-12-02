@@ -240,8 +240,10 @@ _POINTING_RULE = """\
 9. With this request the user pointed at something on screen (clicked it or drew a box \
 around it). "This", "that", "it", "him", "her" and "them" mean what they pointed at, so \
 "blur him" needs no question here: selected_targets gives those targets, passed on with \
-{"$ref": ...}, and add_mask gets "while_tracked": true. If the request isn't about what they \
-pointed at, ask what to do with it instead."""
+{"$ref": ...}, and add_mask gets "while_tracked": true. "The person in there" and "whoever's in \
+the box" mean it too. It is one target: for words meaning several ("everyone in the box", "the \
+people in there"), ask instead. If the request isn't about what they pointed at, ask what to do \
+with it instead."""
 """Only in the prompt when ``selected_targets`` is offered (F-66), so a request with nothing
 pointed at keeps rule 7's "blur him" question and the usual prompt bytes."""
 

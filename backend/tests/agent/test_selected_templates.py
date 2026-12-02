@@ -45,6 +45,12 @@ class FakeLlm:
         ("black box them", "box"),
         ("hide the selected one", "blur"),
         ("Please blur what I pointed at.", "blur"),
+        ("blur the person in there", "blur"),
+        ("blur whoever's in the box", "blur"),
+        ("pixelate whoever is in it", "pixelate"),
+        ("hide what's in my box", "blur"),
+        ("box out the car in there", "box"),
+        ("blur that guy in the selection", "blur"),
     ],
 )
 def test_masking_what_was_pointed_at_plans_selected_targets(text: str, effect: str) -> None:
@@ -161,3 +167,32 @@ def test_the_schema_accepts_a_selected_targets_call() -> None:
     )
     assert validate_plan(plan, with_selection(TOOLS)) == []
     assert validate_plan(plan, TOOLS) != []
+
+
+def test_what_is_in_the_box_keeps_its_time() -> None:
+    [_, (_, args)] = calls(plan_request("blur the person in the box until 0:30", selection=True))
+    assert args["time_range"] == {"start": 0, "end": 30}
+
+
+@pytest.mark.parametrize(
+    "text", ["blur everyone in the box", "blur the people in there", "blur everything in it"]
+)
+def test_several_things_in_the_box_are_not_planned_as_the_one_selected(text: str) -> None:
+    """A selection is one track: masking only it would leave the others in the box visible."""
+    assert parse(text, selected=True) is None
+    assert not isinstance(plan_request(text, selection=True), Plan)
+
+
+def test_the_box_wording_without_a_selection_asks_to_point_first() -> None:
+    result = plan_request("blur the person in there")
+    assert isinstance(result, Clarify) and result.reason == NEEDS_SELECTION
+
+
+def test_a_described_person_is_not_taken_for_the_selection() -> None:
+    assert not points_at_something("blur the person in red")
+    planned = calls(plan_request("blur the person in red"))
+    assert planned[0][0] == "find_by_description"
+
+
+def test_the_prompt_says_a_selection_is_one_target() -> None:
+    assert "everyone in the box" in system_prompt(with_selection(TOOLS))
