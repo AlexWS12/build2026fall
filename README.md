@@ -160,6 +160,7 @@ The backend and frontend live side by side, each with its own toolchain. The cod
 backend/               Python backend (uv): pyproject.toml, uv.lock, src/vibe/, tests/
 frontend/              React + Vite + TS UI (npm), created by F-07
 package.json           root scripts: npm run dev / test / lint
+scripts/dev-backend.mjs  starts the backend for npm run dev, with .env when present
 .github/workflows/     CI, one workflow per side
 README.md              this file
 CLAUDE.md              rules and reading map for Claude (loaded automatically)
@@ -187,6 +188,8 @@ npm run dev            # the UI at http://localhost:5173 and the backend at http
 npm test               # backend tests, then frontend tests
 npm run lint           # Ruff lint and format check, then oxlint and the TypeScript check
 ```
+
+`npm run dev` starts the backend with the repo's `.env` when there is one (`scripts/dev-backend.mjs`), so a line such as `VIBE_BACKEND=local` there applies on the next start; `--reload` doesn't re-read it. A variable set in your shell wins over `.env`.
 
 The UI runs against a mock API by default, so it works before the backend's routes exist. Set `VITE_API_MODE=http` to use the real backend through the `/api` proxy. Each side also has its own scripts: `test:backend`, `test:frontend`, `lint:backend`, `lint:frontend`.
 
