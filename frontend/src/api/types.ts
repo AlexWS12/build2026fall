@@ -30,6 +30,14 @@ export type ReviewAction = Schemas['ReviewAction']
 export type ExportReply = Required<Schemas['ExportReply']>
 /** The video's transcript with word timestamps (`POST /api/projects/{id}/transcript`, F-31). */
 export type Transcript = Schemas['Transcript']
+/** The Settings page: planner, description judge, Ollama server and keys (`GET /api/settings`). */
+export type SettingsReply = Schemas['SettingsReply']
+export type SettingsUpdate = Schemas['SettingsUpdate']
+export type ModelOption = Schemas['ModelOption']
+export type KeyStatus = Schemas['KeyStatus']
+export type Setting = Schemas['Setting']
+/** A project's opt-in to cloud models (D-017, D-031): `GET/PUT /api/projects/{id}/cloud`. */
+export type CloudReply = Schemas['CloudReply']
 /** Body of `POST /api/projects/{id}/targets` (F-14): a click (`point`) or a drawn `box`. The
  * generated type marks `effect` and `label` required, but the server has defaults for both. */
 export type TargetRequest = Omit<Schemas['TargetRequest'], 'effect' | 'label'> &

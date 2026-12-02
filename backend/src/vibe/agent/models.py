@@ -100,3 +100,7 @@ _MODELS = (
 )
 
 MODELS: Mapping[str, PlannerModel] = {m.id: m for m in _MODELS}
+
+ALIASES: Mapping[str, str] = {"claude": "opus-5-5"}
+"""Older names still accepted in ``VIBE_PLANNER_LLM``: ``claude`` was the earlier Claude planner's
+setting (#44, removed in 63264ae), whose default model was Claude Opus 5.5."""

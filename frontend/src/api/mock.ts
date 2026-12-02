@@ -1,6 +1,6 @@
 import editSession from '../../../backend/src/vibe/contract/examples/edit_session.state.json'
 import { ApiError, type ApiClient } from './client'
-import type { HistoryReply, ProjectInfo, TimelineState } from './types'
+import type { HistoryReply, ProjectInfo, SettingsReply, TimelineState } from './types'
 
 // The contract's own example, so the timeline view always draws a state the backend can fold.
 const exampleState = editSession as TimelineState
@@ -178,5 +178,45 @@ export function createMockClient({ delayMs = 300 }: { delayMs?: number } = {}): 
         ],
       }
     },
+    async getSettings() {
+      await wait(delayMs)
+      return mockSettings()
+    },
+    async saveSettings() {
+      await wait(delayMs)
+      throw unavailable('Saving settings')
+    },
+    async getCloud() {
+      await wait(delayMs)
+      return { allowed: false, allowed_at: null }
+    },
+    async setCloud() {
+      await wait(delayMs)
+      throw unavailable('Allowing cloud models')
+    },
+  }
+}
+
+/** What the Settings page shows with no backend: templates only, no keys, nothing to save. */
+function mockSettings(): SettingsReply {
+  const unset = { value: null, source: null }
+  const noKey = { set: false, hint: null, source: null }
+  return {
+    planner: unset,
+    planner_options: [
+      { id: 'gemma4-e4b', label: 'Gemma 4 E4B (local)', provider: 'local', cloud: false },
+      { id: 'opus-5-5', label: 'Claude Opus 5.5', provider: 'anthropic', cloud: true },
+      { id: 'gpt-5.6-terra', label: 'GPT-5.6 Terra', provider: 'openai', cloud: true },
+      { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite', provider: 'gemini', cloud: true },
+    ],
+    judge: unset,
+    judge_options: [
+      { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5', provider: 'anthropic', cloud: true },
+      { id: 'gpt-5.6-terra', label: 'GPT-5.6 Terra', provider: 'openai', cloud: true },
+    ],
+    ollama_url: { value: 'http://localhost:11434', source: null },
+    local_models_error: 'demo data: no Ollama server',
+    keys: { anthropic: noKey, openai: noKey, gemini: noKey },
+    model_backend: 'stub',
   }
 }

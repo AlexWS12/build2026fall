@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Literal
 
 from pydantic import Field, ValidationError
 
-from vibe.agent.models import DEFAULT_OLLAMA_URL, KEY_ENV, MODELS, CloudProvider
+from vibe.agent.models import ALIASES, DEFAULT_OLLAMA_URL, KEY_ENV, MODELS, CloudProvider
 from vibe.contract.common import Model
 from vibe.storage.store import _atomic_write
 
@@ -109,8 +109,11 @@ def effective(root: Path, saved: SavedSettings | None = None) -> Effective:
     saved = saved if saved is not None else load(root)
     ollama = _pick("OLLAMA_HOST", saved.ollama_url)
     judge_url = os.environ.get("VIBE_VLM_URL", "").strip() or ollama.value or DEFAULT_OLLAMA_URL
+    planner = _pick("VIBE_PLANNER_LLM", saved.planner)
+    if planner.value in ALIASES:
+        planner = Choice(ALIASES[planner.value], planner.source)
     return Effective(
-        planner=_pick("VIBE_PLANNER_LLM", saved.planner),
+        planner=planner,
         judge=_pick("VIBE_VLM_MODEL", saved.judge),
         ollama_url=ollama,
         judge_url=judge_url,

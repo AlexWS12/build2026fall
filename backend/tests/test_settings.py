@@ -279,3 +279,13 @@ def test_an_unreadable_opt_in_counts_as_none(project: Project) -> None:
     project.cloud_path.write_text(json.dumps({"allowed_at": "yesterday"}))
 
     assert project.cloud_allowed() is False
+
+
+def test_the_old_claude_setting_still_names_a_model(
+    storage: Storage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("VIBE_PLANNER_LLM", "claude")  # the earlier Claude planner's value
+
+    current = settings.effective(storage.root)
+
+    assert (current.planner.value, current.planner.source) == ("opus-5-5", "environment")

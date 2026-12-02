@@ -106,6 +106,41 @@ button.pill:disabled {
   opacity: 0.5;
 }
 
+.headerTools {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* The Settings gear: the same 34 px icon button as the toolbar's. */
+.iconButton {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--muted);
+  box-shadow: var(--highlight);
+  cursor: pointer;
+}
+
+.iconButton:hover {
+  border-color: var(--border-strong);
+  background: var(--sunken);
+  color: var(--text);
+}
+
+.iconButton svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
 .error {
   font-size: 0.87rem;
   color: var(--danger);
