@@ -2,13 +2,15 @@ import { useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
 import type { Rule, TimelineState, Track } from '../api/types'
 import { Panel } from './Panel'
 import { outputDuration } from './preview'
-import { fallbackDuration, formatAt, formatTime, fromScreen, keptRange, lanesOf, toScreen } from './timeline'
+import { fallbackDuration, formatAt, formatTime, fromScreen, keptRange, lanesOf, toScreen, type Lane } from './timeline'
 import styles from './TimelineView.module.css'
 
 /** The trim handles move in tenths of a second, and never closer than that to each other. */
 const TRIM_STEP = 0.1
 /** Arrow keys move the playhead by this much; Page Up / Down by five times as much. */
 const SEEK_STEP = 1
+/** More mask targets than this fold into one "All targets" lane until the viewer opens them. */
+const FOLD_AT = 4
 
 export function TimelineView({
   state,
@@ -43,6 +45,8 @@ export function TimelineView({
   trimDisabled?: boolean
 }) {
   const [handles, setHandles] = useState<{ key: string; start: number; end: number } | null>(null)
+  /** Whether the mask lanes are shown one per target; null until the viewer picks. */
+  const [fold, setFold] = useState<boolean | null>(null)
   /** The track area (lanes without their names): where a time is drawn, so where to read one. */
   const rail = useRef<HTMLSpanElement>(null)
   const scrubbing = useRef(false)
@@ -68,6 +72,51 @@ export function TimelineView({
   )
   const range = (start: number, end: number | null) =>
     `${formatAt(screen(start))}–${end === null ? 'end' : formatAt(screen(end))}`
+
+  const lanes = lanesOf(state, tracks)
+  const maskLanes = lanes.filter((lane) => lane.kind === 'mask')
+  const otherLanes = lanes.filter((lane) => lane.kind !== 'mask')
+  // Many targets fold into one lane; a few show one lane each. The viewer's choice wins.
+  const masksOpen = fold ?? maskLanes.length <= FOLD_AT
+
+  function renderLane(lane: Lane) {
+    const grouped = lane.kind === 'mask'
+    return (
+      <li
+        key={lane.id}
+        className={`${styles.lane}${grouped ? ` ${styles.inGroup}` : ''}`}
+        onMouseEnter={() => onHoverTrack?.(grouped && lane.id !== 'All targets' ? lane.id : null)}
+        onMouseLeave={() => onHoverTrack?.(null)}
+      >
+        <span className={styles.laneName} title={lane.id}>
+          {grouped ? lane.name : <span className={`${styles.tag} ${styles[lane.kind]}`}>{lane.name}</span>}
+        </span>
+        <span className={styles.track}>
+          {lane.spans.map((span) => {
+            const end = span.end ?? total
+            const dimmed =
+              !!focusedRequest && span.requestId !== null && span.requestId !== focusedRequest
+            return (
+              <span
+                key={`${span.start}-${span.label}`}
+                className={`${styles.span} ${styles[lane.kind]}${dimmed ? ` ${styles.dimmed}` : ''}`}
+                style={{ left: percent(span.start), width: percent(end - span.start) }}
+                title={
+                  lane.kind === 'cut'
+                    ? `cut at ${formatAt(screen(span.start))} (source ${formatAt(span.start)}–${
+                        span.end === null ? 'end' : formatAt(span.end)
+                      })`
+                    : `${span.label}: ${range(span.start, span.end)}`
+                }
+                onMouseEnter={() => span.requestId && onFocusRequest?.(span.requestId)}
+                onMouseLeave={() => span.requestId && onFocusRequest?.(null)}
+              />
+            )
+          })}
+        </span>
+      </li>
+    )
+  }
 
   // What earlier trims (cuts at either end) left: the handles start there and can't leave it,
   // since only undo brings cut footage back. Handles moved for another video or before another
@@ -230,41 +279,43 @@ export function TimelineView({
             })}
           >
             <ul className={styles.lanes} aria-label="Timeline lanes">
-              {lanesOf(state, tracks).map((lane) => (
-                <li
-                  key={lane.id}
-                  className={styles.lane}
-                  onMouseEnter={() => onHoverTrack?.(lane.kind === 'mask' ? lane.id : null)}
-                  onMouseLeave={() => onHoverTrack?.(null)}
-                >
-                  <span className={styles.laneName} title={lane.id}>
-                    {lane.name}
-                  </span>
-                  <span className={styles.track}>
-                    {lane.spans.map((span) => {
-                      const end = span.end ?? total
-                      const dimmed =
-                        !!focusedRequest && span.requestId !== null && span.requestId !== focusedRequest
-                      return (
-                        <span
-                          key={`${span.start}-${span.label}`}
-                          className={`${styles.span} ${styles[lane.kind]}${dimmed ? ` ${styles.dimmed}` : ''}`}
-                          style={{ left: percent(span.start), width: percent(end - span.start) }}
-                          title={
-                            lane.kind === 'cut'
-                              ? `cut at ${formatAt(screen(span.start))} (source ${formatAt(span.start)}–${
-                                  span.end === null ? 'end' : formatAt(span.end)
-                                })`
-                              : `${span.label}: ${range(span.start, span.end)}`
-                          }
-                          onMouseEnter={() => span.requestId && onFocusRequest?.(span.requestId)}
-                          onMouseLeave={() => span.requestId && onFocusRequest?.(null)}
-                        />
-                      )
-                    })}
-                  </span>
+              {lanes.length === 0 && (
+                <li className={styles.emptyLane}>
+                  Edits land here as lanes: <span className={`${styles.tag} ${styles.mask}`}>Mask</span>
+                  <span className={`${styles.tag} ${styles.cut}`}>Cut</span>
+                  <span className={`${styles.tag} ${styles.mute}`}>Mute</span>
+                  <span className={`${styles.tag} ${styles.filter}`}>Filter</span>
                 </li>
-              ))}
+              )}
+              {maskLanes.length > 0 && (
+                <li className={styles.group}>
+                  <span className={`${styles.tag} ${styles.mask}`}>Mask</span>
+                  <span className={styles.count}>
+                    {maskLanes.length} {maskLanes.length === 1 ? 'target' : 'targets'}
+                  </span>
+                  {maskLanes.length > FOLD_AT && (
+                    <button
+                      type="button"
+                      className={styles.fold}
+                      aria-expanded={masksOpen}
+                      onPointerDown={(event) => event.stopPropagation()}
+                      onClick={() => setFold(!masksOpen)}
+                    >
+                      {masksOpen ? 'Fold' : 'Show each'}
+                    </button>
+                  )}
+                </li>
+              )}
+              {masksOpen
+                ? maskLanes.map(renderLane)
+                : maskLanes.length > 0 &&
+                  renderLane({
+                    id: 'All targets',
+                    name: 'All targets',
+                    kind: 'mask',
+                    spans: maskLanes.flatMap((lane) => lane.spans),
+                  })}
+              {otherLanes.map(renderLane)}
             </ul>
             <span className={styles.playheadRail} ref={rail} aria-hidden="true">
               {/* What's cut isn't on screen: grey it across every lane. */}

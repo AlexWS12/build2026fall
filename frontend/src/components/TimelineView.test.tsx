@@ -54,6 +54,44 @@ test('shows a placeholder before there is a state', () => {
   expect(screen.getByText('No edits yet.')).toBeInTheDocument()
 })
 
+// --- Lanes appear with edits ---------------------------------------------------------------
+
+test('with no edits there are no lanes, only a row naming the lanes to come', () => {
+  render(<TimelineView state={empty} duration={10} />)
+  const lanes = screen.getByRole('list', { name: 'Timeline lanes' })
+  expect(lanes.children).toHaveLength(1)
+  expect(lanes).toHaveTextContent('Edits land here as lanes')
+})
+
+test('only kinds with edits get a lane, in the order mask, cut, mute, filter', () => {
+  const state: TimelineState = {
+    ...blurFirstHalf,
+    mutes: [{ start: 2, end: 4, op_id: 'op_2', request_id: 'r_2', speaker: null }],
+  }
+  render(<TimelineView state={state} duration={30} />)
+  const lanes = screen.getByRole('list', { name: 'Timeline lanes' })
+  expect(lanes).toHaveTextContent(/Mask.*1 target.*trk_1.*Mute/)
+  expect(screen.queryByText('Cut')).not.toBeInTheDocument()
+  expect(screen.queryByText('Filter')).not.toBeInTheDocument()
+})
+
+test('more than four targets fold into one lane until the viewer opens them', async () => {
+  const { fireEvent } = await import('@testing-library/react')
+  const span = blurFirstHalf.masks.trk_1[0]
+  const masks = Object.fromEntries(
+    [1, 2, 3, 4, 5].map((n) => [`trk_${n}`, [{ ...span, op_id: `op_${n}` }]]),
+  )
+  render(<TimelineView state={{ ...empty, masks }} duration={30} />)
+  expect(screen.getByText('5 targets')).toBeInTheDocument()
+  expect(screen.getByText('All targets')).toBeInTheDocument()
+  expect(screen.queryByText('trk_3')).not.toBeInTheDocument()
+
+  fireEvent.click(screen.getByRole('button', { name: 'Show each' }))
+  expect(screen.getByText('trk_3')).toBeInTheDocument()
+  expect(screen.queryByText('All targets')).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Fold' })).toHaveAttribute('aria-expanded', 'true')
+})
+
 // --- Trim handles --------------------------------------------------------------------------
 
 test('there are no trim handles without onTrim', () => {

@@ -26,7 +26,11 @@ export function trackNames(tracks: Track[]): Map<string, string> {
   return names
 }
 
-/** One lane per masked track, then cuts, mutes and audio filters. */
+/**
+ * One lane per masked track, then cuts, mutes and audio filters, in that fixed order. Only lanes
+ * with at least one edit are returned: the timeline starts empty and a lane appears with the
+ * first edit of its kind (and goes away when undo removes the last one).
+ */
 export function lanesOf(state: TimelineState, tracks: Track[] = []): Lane[] {
   const names = trackNames(tracks)
   const masks: Lane[] = Object.entries(state.masks).map(([trackId, spans]) => ({
@@ -39,17 +43,16 @@ export function lanesOf(state: TimelineState, tracks: Track[] = []): Lane[] {
       requestId: s.request_id,
     })),
   }))
-  return [
-    ...masks,
+  const fixed: Lane[] = [
     {
       id: 'Cuts',
-      name: 'Cuts',
+      name: 'Cut',
       kind: 'cut',
       spans: state.cuts.map((c) => ({ ...c, label: 'cut', requestId: null })),
     },
     {
       id: 'Mutes',
-      name: 'Mutes',
+      name: 'Mute',
       kind: 'mute',
       spans: state.mutes.map((s) => ({
         ...s,
@@ -59,7 +62,7 @@ export function lanesOf(state: TimelineState, tracks: Track[] = []): Lane[] {
     },
     {
       id: 'Audio filters',
-      name: 'Audio filters',
+      name: 'Filter',
       kind: 'filter',
       spans: state.audio_filters.map((s) => ({
         ...s,
@@ -68,6 +71,7 @@ export function lanesOf(state: TimelineState, tracks: Track[] = []): Lane[] {
       })),
     },
   ]
+  return [...masks.filter((lane) => lane.spans.length > 0), ...fixed.filter((lane) => lane.spans.length > 0)]
 }
 
 /** Without the video's duration, fit the latest time the state mentions, plus some room. */

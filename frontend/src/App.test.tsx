@@ -76,7 +76,7 @@ describe('App shell', () => {
     expect(await screen.findByText('street')).toBeInTheDocument()
     expect(screen.getByLabelText('Request')).toBeEnabled()
     const lanes = within(screen.getByRole('list', { name: 'Timeline lanes' }))
-    for (const lane of ['trk_1', 'trk_2', 'Cuts', 'Mutes', 'Audio filters']) {
+    for (const lane of ['trk_1', 'trk_2', 'Cut', 'Mute', 'Filter']) {
       expect(lanes.getByText(lane)).toBeInTheDocument()
     }
   })

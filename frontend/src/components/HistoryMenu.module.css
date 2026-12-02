@@ -6,6 +6,7 @@
 /* The button's shape comes from the parent (`buttonClassName`); this only marks it open. */
 .button[aria-expanded='true'] {
   border-color: var(--accent);
+  background: var(--accent-soft);
   color: var(--accent-text);
 }
 
@@ -20,10 +21,20 @@
   width: min(340px, 86vw);
   max-height: min(70vh, 560px);
   border: 1px solid var(--border-strong);
-  border-radius: 12px;
-  background: var(--sunken);
-  box-shadow: 0 12px 32px rgb(0 0 0 / 0.45);
+  border-radius: var(--radius-lg);
+  background: rgb(28 28 37 / 0.92);
+  backdrop-filter: blur(16px);
+  box-shadow: var(--shadow-3);
   overflow: hidden;
+  transform-origin: top right;
+  animation: menu-in var(--dur-base) var(--ease-out);
+}
+
+@keyframes menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
 }
 
 .title {
@@ -32,7 +43,7 @@
   align-items: baseline;
   gap: 8px;
   margin: 0;
-  padding: 10px 14px;
+  padding: 12px 14px;
   border-bottom: 1px solid var(--border);
   font-size: 0.9rem;
   font-weight: 600;
@@ -58,8 +69,14 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding: 7px 14px;
+  margin: 0 4px;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
   font-size: 0.87rem;
+}
+
+.list li:hover {
+  background: rgb(255 255 255 / 0.04);
 }
 
 .line {
@@ -110,7 +127,7 @@
 .next {
   padding: 1px 8px;
   border-radius: 999px;
-  background: rgb(143 129 247 / 0.18);
+  background: rgb(139 123 255 / 0.18);
   color: var(--accent-text);
 }
 

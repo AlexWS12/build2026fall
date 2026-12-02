@@ -2,24 +2,38 @@
   display: flex;
   flex-direction: column;
   min-height: 100vh;
+  /* A faint violet light from above the player: depth without a visible gradient band. */
+  background:
+    radial-gradient(1000px 420px at 35% -180px, rgb(124 107 255 / 0.1), transparent 70%),
+    var(--bg);
 }
 
 .header {
+  position: relative;
+  z-index: 3;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px 14px;
-  padding: 9px 16px;
-  border-bottom: 1px solid var(--sunken);
+  min-height: 58px;
+  box-sizing: border-box;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border);
+  background: linear-gradient(180deg, rgb(18 18 25 / 0.92), rgb(11 11 15 / 0.92));
+  backdrop-filter: blur(12px);
 }
 
 .home {
   display: inline-flex;
-  padding: 2px;
+  padding: 3px 4px;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   background: none;
   cursor: pointer;
+}
+
+.home:hover:not(:disabled) {
+  background: var(--sunken);
 }
 
 .home:disabled {
@@ -28,18 +42,25 @@
 
 .rule {
   width: 1px;
-  height: 20px;
-  background: var(--border);
+  height: 22px;
+  background: var(--border-strong);
 }
 
 .name {
   font-weight: 600;
+  letter-spacing: -0.01em;
+  max-width: 34ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .meta {
   font-family: var(--font-mono);
   font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
   color: var(--faint);
+  white-space: nowrap;
 }
 
 .headerRight {
@@ -54,19 +75,30 @@
 .pill {
   display: inline-flex;
   align-items: center;
-  padding: 5px 11px;
+  gap: 7px;
+  height: 30px;
+  box-sizing: border-box;
+  padding: 0 12px;
   border: 1px solid var(--border);
   border-radius: 999px;
-  background: none;
+  background: var(--surface);
   font-size: 0.83rem;
   color: var(--muted);
   white-space: nowrap;
 }
 
+/* "Analyse video": the one call to action in the header before analysis, so it glows. */
 button.pill {
-  border-color: rgb(242 184 102 / 0.45);
-  color: var(--warn);
+  border-color: rgb(139 123 255 / 0.45);
+  background: var(--accent-soft);
+  color: #d9d3ff;
+  box-shadow: 0 0 18px -6px rgb(139 123 255 / 0.6);
   cursor: pointer;
+}
+
+button.pill:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: rgb(139 123 255 / 0.2);
 }
 
 button.pill:disabled {
@@ -83,13 +115,13 @@ button.pill:disabled {
 .grid {
   flex: 1;
   display: grid;
-  grid-template-columns: minmax(0, 2fr) minmax(320px, 1fr);
+  grid-template-columns: minmax(0, 1fr) clamp(340px, 28vw, 420px);
   grid-template-rows: minmax(0, 1fr) auto;
   grid-template-areas:
     'player side'
     'timeline side';
   gap: 12px;
-  padding: 12px 16px 16px;
+  padding: 12px;
 }
 
 .player {
@@ -125,6 +157,9 @@ button.pill:disabled {
      to fit them and squeezes the player, which then clips the picture. Past the cap the lanes
      scroll inside the panel. */
   max-height: min(40vh, 440px);
+  /* Lanes appear as edits are made. Room for the first few is kept from the start, so a new
+     lane fills space instead of pushing the player up mid-edit. */
+  min-height: clamp(200px, 27vh, 260px);
 }
 
 /* On a wide screen the editor fills the window and the chat scrolls inside its panel. */
@@ -163,5 +198,9 @@ button.pill:disabled {
     overflow: hidden;
     clip: rect(0 0 0 0);
     white-space: nowrap;
+  }
+
+  .name {
+    max-width: 22ch;
   }
 }
