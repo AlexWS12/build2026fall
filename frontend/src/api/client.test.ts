@@ -31,3 +31,26 @@ test('a 404 from the preview route means the project is gone, not "nothing waiti
   vi.stubGlobal('fetch', vi.fn(async () => new Response(body, { status: 404 })))
   await expect(httpClient.getPreview('p1')).rejects.toThrow('no such project')
 })
+
+test('several files go up as one request, one "file" part each, in order (F-62)', async () => {
+  const fetch = vi.fn(async (_url: string, _init?: RequestInit) => new Response('{}', { status: 201 }))
+  vi.stubGlobal('fetch', fetch)
+  const files = ['b.mp4', 'a.mp4'].map((name) => new File(['x'], name))
+
+  await httpClient.createProject(files)
+
+  const body = fetch.mock.calls[0][1]?.body as FormData
+  expect(body.getAll('file').map((f) => (f as File).name)).toEqual(['b.mp4', 'a.mp4'])
+})
+
+test('reordering sends the clip ids in the new order', async () => {
+  const fetch = vi.fn(async (_url: string, _init?: RequestInit) => new Response('{}', { status: 200 }))
+  vi.stubGlobal('fetch', fetch)
+
+  await httpClient.reorderClips('p1', ['clip_b', 'clip_a'])
+
+  const [url, init] = fetch.mock.calls[0]
+  expect(url).toBe('/api/projects/p1/clips')
+  expect(init?.method).toBe('PUT')
+  expect(JSON.parse(init?.body as string)).toEqual({ order: ['clip_b', 'clip_a'] })
+})

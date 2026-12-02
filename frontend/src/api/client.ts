@@ -28,8 +28,13 @@ export interface ApiClient {
   health(): Promise<Health>
   /** Projects on this server, newest first. */
   listProjects(): Promise<ProjectInfo[]>
-  /** Upload a video and create a project on it. */
-  createProject(file: File): Promise<ProjectInfo>
+  /**
+   * Upload a video and create a project on it. Several files, in order, make a multi-clip
+   * project (F-62): the server joins them into one video and lists them in `info.clips`.
+   */
+  createProject(files: File[]): Promise<ProjectInfo>
+  /** Put a multi-clip project's clips in a new order; only before its first edit (F-62). */
+  reorderClips(projectId: string, order: string[]): Promise<ProjectInfo>
   getProject(projectId: string): Promise<ProjectDetail>
   /** Where the project's source video plays from. */
   videoUrl(projectId: string): string
@@ -143,11 +148,17 @@ const put = <T>(path: string, body: unknown) =>
 export const httpClient: ApiClient = {
   health: () => call('/api/health'),
   listProjects: () => call('/api/projects'),
-  createProject: (file) => {
+  createProject: (files) => {
     const body = new FormData()
-    body.append('file', file)
+    for (const file of files) body.append('file', file)
     return call('/api/projects', { method: 'POST', body })
   },
+  reorderClips: (projectId, order) =>
+    call(project(projectId, '/clips'), {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ order }),
+    }),
   getProject: (projectId) => call(project(projectId)),
   videoUrl: (projectId) => project(projectId, '/video'),
   captionsUrl: (projectId, format, timing = 'output') =>

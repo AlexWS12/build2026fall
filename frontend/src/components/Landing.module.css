@@ -715,3 +715,87 @@
     width: calc(100% - 40px);
   }
 }
+
+/* Clips picked to join (F-62), in order, before they're uploaded. */
+.staged {
+  margin-top: 14px;
+  padding: 16px 18px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-1);
+}
+
+.staged p {
+  margin: 0 0 10px;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.staged ol {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.staged li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+}
+
+.staged li button,
+.stagedActions button {
+  min-width: 30px;
+  padding: 4px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--raised);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.staged li button:disabled,
+.stagedActions button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.clipIndex {
+  flex: none;
+  width: 22px;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.clipName {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stagedActions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+  color: var(--danger);
+  font-size: 0.88rem;
+}
+
+.stagedActions button.join {
+  padding: 8px 16px;
+  border: 0;
+  background: var(--accent-gradient);
+  color: var(--on-accent);
+  font-weight: 600;
+}

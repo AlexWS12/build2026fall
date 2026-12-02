@@ -1,5 +1,5 @@
 import { useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
-import type { Rule, TimelineState, Track } from '../api/types'
+import type { ClipRef, Rule, TimelineState, Track } from '../api/types'
 import { Panel } from './Panel'
 import { outputDuration } from './preview'
 import { fallbackDuration, formatAt, formatTime, fromScreen, keptRange, lanesOf, toScreen, type Lane } from './timeline'
@@ -24,6 +24,8 @@ export function TimelineView({
   onHoverTrack,
   onTrim,
   trimDisabled = false,
+  clips,
+  onReorderClips,
 }: {
   state: TimelineState | null
   /** Seconds of source video. Null until it's known. */
@@ -43,6 +45,11 @@ export function TimelineView({
   onTrim?: (start: number, end: number) => void
   /** True while the project is busy: the handles stay put and Trim waits. */
   trimDisabled?: boolean
+  /** A multi-clip project's clips, in order (F-62): drawn as a Clips lane. */
+  clips?: ClipRef[]
+  /** Put the clips in this order (clip ids). No move buttons without it, e.g. after the first
+   * edit, when the clips can't move any more. */
+  onReorderClips?: (order: string[]) => void
 }) {
   const [handles, setHandles] = useState<{ key: string; start: number; end: number } | null>(null)
   /** Whether the mask lanes are shown one per target; null until the viewer picks. */
@@ -259,6 +266,54 @@ export function TimelineView({
                 </button>
               )}
             </span>
+          </div>
+        )}
+        {clips && clips.length > 1 && (
+          <div className={`${styles.lane} ${styles.clipLane}`}>
+            <span className={styles.laneName}>Clips</span>
+            <ol className={styles.clipTrack} aria-label="Clips">
+              {clips.map((clip, i) => {
+                const name = clip.video.original_name
+                const swap = (j: number) => {
+                  // The server always sends ids; the generated type marks defaulted fields optional.
+                  const order = clips.map((c) => c.clip_id ?? '')
+                  ;[order[i], order[j]] = [order[j], order[i]]
+                  onReorderClips?.(order)
+                }
+                return (
+                  <li
+                    key={clip.clip_id ?? i}
+                    className={styles.clip}
+                    style={{ left: percent(clip.start), width: percent(clip.duration) }}
+                    title={`${i + 1}. ${name}: ${range(clip.start, clip.start + clip.duration)}`}
+                  >
+                    <span className={styles.clipLabel}>
+                      {i + 1}. {name}
+                    </span>
+                    {onReorderClips && (
+                      <span className={styles.clipMoves}>
+                        <button
+                          type="button"
+                          aria-label={`Move ${name} earlier`}
+                          disabled={trimDisabled || i === 0}
+                          onClick={() => swap(i - 1)}
+                        >
+                          ‹
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Move ${name} later`}
+                          disabled={trimDisabled || i === clips.length - 1}
+                          onClick={() => swap(i + 1)}
+                        >
+                          ›
+                        </button>
+                      </span>
+                    )}
+                  </li>
+                )
+              })}
+            </ol>
           </div>
         )}
         {/* Lanes scroll in a capped box, so many mask lanes (one per tracked face) never push

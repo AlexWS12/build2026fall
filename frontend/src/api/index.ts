@@ -17,7 +17,8 @@ export function createAutoClient(
   return {
     health: () => pick().then((c) => c.health()),
     listProjects: () => pick().then((c) => c.listProjects()),
-    createProject: (file) => pick().then((c) => c.createProject(file)),
+    createProject: (files) => pick().then((c) => c.createProject(files)),
+    reorderClips: (id, order) => pick().then((c) => c.reorderClips(id, order)),
     getProject: (id) => pick().then((c) => c.getProject(id)),
     // Only used to reopen a stored project, which demo data never has.
     videoUrl: (id) => real.videoUrl(id),

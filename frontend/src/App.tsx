@@ -263,6 +263,13 @@ function App({ api = defaultClient }: { api?: ApiClient }) {
           onHoverTrack={setHoveredTrack}
           onTrim={(start, end) => void commands.trim(start, end)}
           trimDisabled={!canSend(session)}
+          clips={project.detail.info.clips}
+          // Clips move only before the first edit: every edit's times refer to the joined video.
+          onReorderClips={
+            project.history.requests.length === 0 && !project.history.can_redo
+              ? (order) => void commands.reorderClips(order)
+              : undefined
+          }
         />
       </main>
     </div>

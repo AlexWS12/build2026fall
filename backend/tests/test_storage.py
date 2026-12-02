@@ -8,7 +8,7 @@ import pytest
 
 from vibe import config
 from vibe.contract import AddMask, ContractError, Effect, Keyframe, Track, Undo
-from vibe.storage import ChatRecord, PendingPreview, Storage, StorageError
+from vibe.storage import ChatRecord, ClipRef, PendingPreview, Storage, StorageError
 
 
 @pytest.fixture
@@ -363,3 +363,71 @@ def test_a_pending_file_whose_replace_fails_raises_and_leaves_no_temp_file(
 
     assert project.pending() == waiting("r_1")
     assert set(project.dir.iterdir()) == before  # the temp file was cleaned up
+
+
+# --- Multi-clip projects (F-62) ------------------------------------------------------------
+
+
+def two_clips(store: Storage, tmp_path: Path) -> list[ClipRef]:
+    refs = []
+    for i, name in enumerate(["first.mp4", "second.mp4"]):
+        path = tmp_path / name
+        path.write_bytes(f"clip {i}".encode())
+        refs.append(ClipRef(video=store.add_video(path), start=2.0 * i, duration=2.0))
+    return refs
+
+
+def test_a_single_clip_project_is_still_written_as_version_1(store: Storage, clip: Path) -> None:
+    project = store.create_project(clip)
+    text = (project.dir / "project.json").read_text()
+    assert '"storage_version": 1' in text
+    assert "clips" not in text  # older code, which rejects unknown fields, can still open it
+    assert project.info.clips == []
+
+
+def test_a_multi_clip_project_lists_its_clips(store: Storage, clip: Path, tmp_path: Path) -> None:
+    clips = two_clips(store, tmp_path)
+    project = store.create_project(clip, name="Trip", clips=clips)
+
+    again = store.open_project(project.id)
+    assert again.info.storage_version == 2
+    assert again.info.clips == clips
+    assert again.info == project.info
+    assert [c.end for c in again.info.clips] == [2.0, 4.0]
+    assert [p.project_id for p in store.list_projects()] == [project.id]
+
+
+def test_set_clips_points_the_project_at_the_new_join(
+    store: Storage, clip: Path, tmp_path: Path
+) -> None:
+    clips = two_clips(store, tmp_path)
+    project = store.create_project(clip, clips=clips)
+    rejoined = tmp_path / "rejoined.mp4"
+    rejoined.write_bytes(b"the clips the other way round")
+    swapped = [
+        clips[1].model_copy(update={"start": 0.0}),
+        clips[0].model_copy(update={"start": 2.0}),
+    ]
+
+    updated = store.set_clips(project, rejoined, swapped)
+
+    again = store.open_project(project.id)
+    assert again.info == updated.info
+    assert again.info.clips == swapped
+    assert store.video_path(again.info.video).read_bytes() == b"the clips the other way round"
+
+
+def test_set_clips_refuses_a_single_clip_project(
+    store: Storage, clip: Path, tmp_path: Path
+) -> None:
+    project = store.create_project(clip)
+    with pytest.raises(StorageError, match="one clip"):
+        store.set_clips(project, clip, two_clips(store, tmp_path))
+
+
+def test_a_newer_storage_version_is_refused(store: Storage, clip: Path) -> None:
+    project = store.create_project(clip)
+    path = project.dir / "project.json"
+    path.write_text(path.read_text().replace('"storage_version": 1', '"storage_version": 3'))
+    with pytest.raises(StorageError, match="storage_version 3"):
+        store.open_project(project.id)

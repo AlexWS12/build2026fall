@@ -140,6 +140,15 @@ class ScreenTime:
         out_end = None if end is None else self.state.source_to_output(end)
         return {"start": self.state.source_to_output(start), "end": out_end}
 
+    def clips_on_screen(
+        self, clips: Sequence[tuple[float, float]] | None
+    ) -> list[tuple[float, float]] | None:
+        """The clips (F-62) as the user sees them: a clip cut away entirely is empty."""
+        if not clips:
+            return None
+        to = self.state.source_to_output
+        return [(to(start), to(end)) for start, end in clips]
+
     def _past_end(self, t: float) -> float | None:
         """How far ``t`` is past the end of the output, or None if it's before the end."""
         out = self.output_end
@@ -178,6 +187,7 @@ def execute_plan(
     request_id: str,
     source: Source = "agent",
     duration: float | None = None,
+    clips: Sequence[tuple[float, float]] | None = None,
     tracks: Sequence[Track] | None = None,
     transcript: "Transcript | None" = None,
     describer: Describer | None = None,
@@ -215,6 +225,7 @@ def execute_plan(
         source=source,
         log=scratch,
         duration=duration,
+        clips=clips,
         tracks=tracks,
         transcript=transcript,
         describer=describer,
@@ -245,7 +256,9 @@ def execute_plan(
                 for name, raw in call.args.items()
             }
             if call.tool in SCREEN_TIME_TOOLS:
-                tool_ctx = replace(ctx, duration=screen.output_end)
+                tool_ctx = replace(
+                    ctx, duration=screen.output_end, clips=screen.clips_on_screen(clips)
+                )
                 on_screen_steps.add(call.step_id)
             # Reports (and so the chat's reply) speak on-screen time too: a range another step
             # found in source time ("where he says X") is shown as the user sees it.
@@ -332,6 +345,7 @@ def execute_request(
         source=source,
         commit=commit,
         duration=duration,
+        clips=[(c.start, c.end) for c in project.info.clips] or None,
         tracks=tracks,
         transcript=transcript,
         # Built lazily: on a backend with no description judge yet, only a request that

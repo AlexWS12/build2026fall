@@ -10,6 +10,8 @@ type Schemas = components['schemas']
 
 export type Health = Schemas['Health']
 export type VideoRef = Schemas['VideoRef']
+/** One clip of a multi-clip project (F-62), and where it sits in the joined video. */
+export type ClipRef = Schemas['ClipRef']
 export type ProjectInfo = Schemas['ProjectInfo']
 export type ProjectDetail = Schemas['ProjectDetail']
 export type VideoSummary = Schemas['VideoSummary']

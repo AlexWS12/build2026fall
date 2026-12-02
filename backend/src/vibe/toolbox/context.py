@@ -78,6 +78,9 @@ class ToolContext:
     """The timeline edit tools write to. Query tools don't need one."""
     duration: float | None = None
     """Video length in seconds, for ``resolve_time`` and ``keep_range``."""
+    clips: Sequence[tuple[float, float]] | None = None
+    """A multi-clip project's clips (F-62), ``(start, end)`` in the same time as ``duration``,
+    for ``resolve_time``'s "the second clip". ``None``: the video is one clip."""
     tracks: Sequence[Track] | None = None
     """Tracks from the analysis cache (stub: given by the caller; real: F-08 / F-10). ``None``
     means the video hasn't been analysed; ``[]`` means it was and nothing was found."""

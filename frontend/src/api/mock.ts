@@ -53,8 +53,10 @@ export function createMockClient({ delayMs = 300 }: { delayMs?: number } = {}): 
       await wait(delayMs)
       return []
     },
-    async createProject(file) {
+    async createProject(files) {
       await wait(delayMs)
+      if (files.length !== 1) throw unavailable('Joining several clips')
+      const [file] = files
       const dot = file.name.lastIndexOf('.')
       current = {
         storage_version: 1,
@@ -68,6 +70,10 @@ export function createMockClient({ delayMs = 300 }: { delayMs?: number } = {}): 
         },
       }
       return current
+    },
+    async reorderClips() {
+      await wait(delayMs)
+      throw unavailable('Reordering clips')
     },
     async getProject(projectId) {
       await wait(delayMs)

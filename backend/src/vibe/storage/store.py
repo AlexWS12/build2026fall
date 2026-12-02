@@ -7,7 +7,7 @@ Layout (docs/ARCHITECTURE.md, "Storage"; decision D-014)::
       videos/<sha256>.<ext>                   each uploaded video, stored once
       cache/<sha256>/<kind>/<key>.json        AI analysis per video (tracks, transcript...); F-08
       projects/<project_id>/
-        project.json                          ProjectInfo
+        project.json                          ProjectInfo (a multi-clip one lists its clips)
         timeline.jsonl                        the op log (contract file format)
         chat.jsonl                            the chat: one ChatRecord per line (made on first use)
         tracks.user.json                      tracks drawn or corrected by hand
@@ -37,8 +37,14 @@ from vibe.contract.common import Model
 
 log = logging.getLogger(__name__)
 
-STORAGE_VERSION = 1
-"""Version of the folder layout and ``project.json``. Bump it on a breaking change."""
+STORAGE_VERSION = 2
+"""Version of the folder layout and ``project.json``. Bump it on a breaking change.
+
+2 (F-62): ``project.json`` may list ``clips``. Only a multi-clip project is written as version 2;
+a single-clip one is still written as version 1, exactly as before, so older code can open it.
+"""
+
+READABLE_STORAGE_VERSIONS = frozenset({1, 2})
 
 _SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@-]{0,127}$")
 _TRACKS = TypeAdapter(list[Track])
@@ -58,12 +64,46 @@ class VideoRef(Model):
         return f"{self.sha256}{self.ext}"
 
 
+class ClipRef(Model):
+    """One clip of a multi-clip project (F-62), and where it sits in the project's video."""
+
+    clip_id: str = Field(default_factory=lambda: new_id("clip"))
+    video: VideoRef = Field(
+        description="The clip as uploaded (a photo: its one-frame video), stored by hash."
+    )
+    start: float = Field(ge=0, description="Seconds into the project's (joined) video.")
+    duration: float = Field(gt=0, description="Seconds it lasts in the project's video.")
+    photo: bool = Field(default=False, description="A photo, shown for a few seconds.")
+
+    @property
+    def end(self) -> float:
+        return self.start + self.duration
+
+
 class ProjectInfo(Model):
-    storage_version: int = STORAGE_VERSION
+    storage_version: int = 1
     project_id: str
     name: str
     created_at: datetime
-    video: VideoRef
+    video: VideoRef = Field(
+        description="The video every edit refers to. In a multi-clip project, the clips joined."
+    )
+    clips: list[ClipRef] = Field(
+        default_factory=list,
+        description="A multi-clip project's clips, in order (F-62). Empty: one clip, `video`.",
+    )
+
+    def to_json(self) -> str:
+        """``project.json``: a single-clip project is written as storage version 1, as before."""
+        if self.clips:
+            return (
+                self.model_copy(update={"storage_version": STORAGE_VERSION}).model_dump_json(
+                    indent=2
+                )
+                + "\n"
+            )
+        info = self.model_copy(update={"storage_version": 1})
+        return info.model_dump_json(indent=2, exclude={"clips"}) + "\n"
 
 
 class ChatRecord(Model):
@@ -340,20 +380,38 @@ class Storage:
 
     # --- Projects -------------------------------------------------------------------------
 
-    def create_project(self, video: Path, name: str | None = None) -> Project:
+    def create_project(
+        self, video: Path, name: str | None = None, clips: Sequence[ClipRef] = ()
+    ) -> Project:
+        """A new project on ``video``. ``clips``: the clips ``video`` was joined from (F-62),
+        already stored with ``add_video``."""
         ref = self.add_video(video)
         info = ProjectInfo(
             project_id=new_id("prj"),
             name=name or Path(video).stem,
             created_at=datetime.now(UTC),
             video=ref,
+            clips=list(clips),
         )
+        info = ProjectInfo.model_validate_json(info.to_json())  # as it reads back
         root = self.projects_dir / info.project_id
         root.mkdir(parents=True)
         (root / "exports").mkdir()
         _atomic_write(root / "timeline.jsonl", OpLog().to_jsonl())
-        _atomic_write(root / "project.json", info.model_dump_json(indent=2) + "\n")
+        _atomic_write(root / "project.json", info.to_json())
         return Project(root, info)
+
+    def set_clips(self, project: Project, video: Path, clips: Sequence[ClipRef]) -> Project:
+        """Point a multi-clip project at a newly joined ``video`` with its ``clips`` (a reorder).
+
+        The caller makes sure no edit refers to the old video's times."""
+        if not project.info.clips:
+            raise StorageError(f"project {project.id!r} has one clip: nothing to reorder")
+        ref = self.add_video(video)
+        info = project.info.model_copy(update={"video": ref, "clips": list(clips)})
+        info = ProjectInfo.model_validate_json(info.to_json())
+        _atomic_write(project.dir / "project.json", info.to_json())
+        return Project(project.dir, info)
 
     def open_project(self, project_id: str) -> Project:
         root = self.projects_dir / _safe(project_id, "project id")
@@ -361,10 +419,10 @@ class Storage:
         if not info_path.exists():
             raise StorageError(f"no project {project_id!r} in {self.projects_dir}")
         info = ProjectInfo.model_validate_json(info_path.read_bytes())
-        if info.storage_version != STORAGE_VERSION:
+        if info.storage_version not in READABLE_STORAGE_VERSIONS:
             raise StorageError(
                 f"project {project_id!r} has storage_version {info.storage_version}; "
-                f"this code reads {STORAGE_VERSION}"
+                f"this code reads {sorted(READABLE_STORAGE_VERSIONS)}"
             )
         return Project(root, info)
 

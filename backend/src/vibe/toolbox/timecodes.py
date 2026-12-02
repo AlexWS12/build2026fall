@@ -31,6 +31,29 @@ BETWEEN = re.compile(rf"between\s+({TS})\s*and\s*({TS})")
 AFTER = re.compile(rf"(?:after|from|starting at|since)\s+({TS})(?:\s+on(?:wards?)?)?")
 BEFORE = re.compile(rf"(?:before|until|till|up to)\s+({TS})")
 
+ORDINALS = {
+    "first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5,
+    "sixth": 6, "seventh": 7, "eighth": 8, "ninth": 9, "tenth": 10,
+}  # fmt: skip
+CLIP = re.compile(
+    rf"(?:the\s+)?(?:({'|'.join(ORDINALS)}|last|\d+(?:st|nd|rd|th))\s+(?:clip|video)"
+    r"|clip\s+(?:#|number\s+)?(\d+))"
+)
+"""One clip of a multi-clip project (F-62): "the second clip", "the 3rd clip", "clip 2", "the
+last clip". Group 1 is the ordinal word ("last", "second", "3rd"), group 2 the number after
+"clip". Resolved against the project's clips, like "first half" against its length."""
+
+
+def clip_number(match: re.Match[str]) -> int | None:
+    """Which clip a ``CLIP`` match names, counting from 1; ``None`` for "the last clip"."""
+    word, number = match.group(1), match.group(2)
+    if number is not None:
+        return int(number)
+    if word == "last":
+        return None
+    return ORDINALS.get(word) or int(word[:-2])
+
+
 _MINUTE_UNITS = ("m", "min", "mins", "minute", "minutes")
 
 

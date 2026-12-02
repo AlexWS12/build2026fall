@@ -1,9 +1,10 @@
 """Project routes (F-64): upload a video, chat with the agent, and everything the editor reads.
 
-    POST /api/projects                      upload a video, create a project
+    POST /api/projects                      upload a video (or several clips), create a project
     GET  /api/projects                      every project, newest first
     GET  /api/projects/{id}                 the project and its video's facts
     GET  /api/projects/{id}/video           the source video (HTTP Range works, so it seeks)
+    PUT  /api/projects/{id}/clips           reorder a multi-clip project's clips (F-62)
     POST /api/projects/{id}/requests        a chat request: plan it, run it, reply
     GET  /api/projects/{id}/messages        the chat so far
     GET  /api/projects/{id}/state           the timeline state
@@ -41,7 +42,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
 from pydantic import Field, ValidationError
 
@@ -95,9 +96,18 @@ from vibe.render import (
     to_vtt,
 )
 from vibe.settings import PlannerUnavailable, SettingsError, planner_for
-from vibe.storage import ChatRecord, PendingPreview, Project, ProjectInfo, Storage, StorageError
+from vibe.storage import (
+    ChatRecord,
+    ClipRef,
+    PendingPreview,
+    Project,
+    ProjectInfo,
+    Storage,
+    StorageError,
+)
 from vibe.toolbox import UI_TOOLS
 from vibe.video import FrameIndex, NoAudioStream, VideoError, VideoInfo, probe
+from vibe.video.join import MAX_CLIPS, JoinError, join_clips
 from vibe.video.photo import ImageError, identify, photo_to_video
 
 logger = logging.getLogger(__name__)
@@ -359,36 +369,87 @@ def _save_upload(file: UploadFile, path: Path) -> None:
 
 
 @router.post("", status_code=201)
-def create_project(file: UploadFile, storage: StorageDep) -> ProjectInfo:
-    """Upload a video and create a project on it. Files that aren't a readable video get 400."""
-    name, ext = _split_name(file.filename)
+def create_project(file: Annotated[list[UploadFile], File()], storage: StorageDep) -> ProjectInfo:
+    """Upload a video and create a project on it. Files that aren't a readable video get 400.
+
+    Several ``file`` parts, in order, make a multi-clip project (F-62): the clips (videos or
+    photos) are joined into one video, which every edit then refers to, and ``clips`` says where
+    each one is. A photo among them stays on screen for a few seconds.
+    """
+    if len(file) > MAX_CLIPS:
+        raise HTTPException(status_code=400, detail=f"a project takes at most {MAX_CLIPS} clips")
     with tempfile.TemporaryDirectory(prefix="vibe-upload-") as tmp:
-        path = Path(tmp) / f"upload{ext}"
+        clips = [_prepare_upload(f, Path(tmp) / f"clip{i}") for i, f in enumerate(file)]
+        if len(clips) == 1:
+            path, name = clips[0]
+            return _store(lambda: storage.create_project(path, name=name), file[0].filename)
+        joined = Path(tmp) / "joined.mp4"
+        paths = [path for path, _ in clips]
         try:
-            _save_upload(file, path)
-        except OSError as e:
-            logger.exception("saving an upload failed")
-            raise HTTPException(status_code=500, detail="couldn't save the upload") from e
-        # A photo (JPEG, PNG, WebP) becomes a one-frame video first (F-60); other pictures
-        # (HEIC, RAW, GIF...) get 400 saying why.
-        if identify(path) is not None:
-            photo = path.with_name("photo.mp4")
-            try:
-                photo_to_video(path, photo)
-            except ImageError as e:
-                logger.info("upload %r isn't a usable photo: %s", file.filename, e)
-                raise HTTPException(status_code=400, detail=str(e)) from e
-            path = photo
+            spans = join_clips(paths, joined)
+        except (JoinError, VideoError) as e:
+            logger.exception("joining %d clips failed", len(paths))
+            raise HTTPException(status_code=500, detail="couldn't join the clips") from e
+
+        def create() -> Project:
+            refs = [
+                ClipRef(
+                    video=storage.add_video(path).model_copy(
+                        update={"original_name": _clip_name(f.filename)}
+                    ),
+                    start=span.start,
+                    duration=span.duration,
+                    photo=span.photo,
+                )
+                for path, f, span in zip(paths, file, spans, strict=True)
+            ]
+            name = f"{clips[0][1]} + {len(clips) - 1} more"
+            return storage.create_project(joined, name=name, clips=refs)
+
+        return _store(create, "joined clips")
+
+
+def _prepare_upload(file: UploadFile, folder: Path) -> tuple[Path, str]:
+    """Save one uploaded file as a readable video in ``folder``: ``(its path, project name)``.
+
+    A photo (JPEG, PNG, WebP) becomes a one-frame video first (F-60); other pictures (HEIC,
+    RAW, GIF...) get 400 saying why, and so does anything that isn't a readable video."""
+    name, ext = _split_name(file.filename)
+    folder.mkdir()
+    path = folder / f"upload{ext}"
+    try:
+        _save_upload(file, path)
+    except OSError as e:
+        logger.exception("saving an upload failed")
+        raise HTTPException(status_code=500, detail="couldn't save the upload") from e
+    if identify(path) is not None:
+        photo = path.with_name("photo.mp4")
         try:
-            probe(path)
-        except VideoError as e:
-            logger.info("upload %r isn't a readable video: %s", file.filename, e)
-            raise HTTPException(status_code=400, detail="not a readable video") from e
-        try:
-            project = storage.create_project(path, name=name)
-        except (OSError, StorageError, ValidationError) as e:
-            logger.exception("storing upload %r failed", file.filename)
-            raise HTTPException(status_code=500, detail="couldn't store the upload") from e
+            photo_to_video(path, photo)
+        except ImageError as e:
+            logger.info("upload %r isn't a usable photo: %s", file.filename, e)
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        path = photo
+    try:
+        probe(path)
+    except VideoError as e:
+        logger.info("upload %r isn't a readable video: %s", file.filename, e)
+        raise HTTPException(status_code=400, detail="not a readable video") from e
+    return path, name
+
+
+def _clip_name(filename: str | None) -> str:
+    """The clip's name as the client gave it, cleaned the same way as a project name."""
+    name, ext = _split_name(filename)
+    return f"{name}{ext}"
+
+
+def _store(create: Callable[[], Project], what: str | None) -> ProjectInfo:
+    try:
+        project = create()
+    except (OSError, StorageError, ValidationError) as e:
+        logger.exception("storing upload %r failed", what)
+        raise HTTPException(status_code=500, detail="couldn't store the upload") from e
     return project.info
 
 
@@ -435,6 +496,56 @@ def get_video(project_id: str, storage: StorageDep) -> FileResponse:
         raise HTTPException(status_code=404, detail="this project's video is missing")
     media_type = _VIDEO_TYPES.get(project.info.video.ext, "application/octet-stream")
     return FileResponse(path, media_type=media_type)
+
+
+class ClipOrder(Model):
+    order: list[str] = Field(description="Every clip id of the project, once, in the new order.")
+
+
+@router.put("/{project_id}/clips")
+def reorder_clips(project_id: str, body: ClipOrder, storage: StorageDep) -> ProjectInfo:
+    """Put a multi-clip project's clips in a new order (F-62): the clips are joined again.
+
+    Only before the first edit, since every edit refers to times in the joined video: once the
+    timeline has any op, even an undone one, this is 400. The new video needs its own analysis,
+    like a new upload.
+    """
+    with _one_request_at_a_time(project_id):
+        project = _open(storage, project_id)
+        clips = {c.clip_id: c for c in project.info.clips}
+        if not clips:
+            raise HTTPException(status_code=400, detail="this project has one clip")
+        if sorted(body.order) != sorted(clips):
+            raise HTTPException(status_code=400, detail="the order must list every clip once")
+        if len(project.log()):
+            raise HTTPException(
+                status_code=400,
+                detail="clips can only be reordered before the first edit: start a new project "
+                "with the clips in the order you want",
+            )
+        if body.order == [c.clip_id for c in project.info.clips]:
+            return project.info
+        ordered = [clips[i] for i in body.order]
+        with tempfile.TemporaryDirectory(prefix="vibe-reorder-") as tmp:
+            joined = Path(tmp) / "joined.mp4"
+            try:
+                spans = join_clips([storage.video_path(c.video) for c in ordered], joined)
+            except (JoinError, VideoError, FileNotFoundError) as e:
+                logger.exception("rejoining the clips of project %s failed", project.id)
+                raise HTTPException(status_code=500, detail="couldn't join the clips") from e
+            refs = [
+                c.model_copy(
+                    update={"start": span.start, "duration": span.duration, "photo": span.photo}
+                )
+                for c, span in zip(ordered, spans, strict=True)
+            ]
+            try:
+                project = storage.set_clips(project, joined, refs)
+            except (OSError, StorageError, ValidationError) as e:
+                logger.exception("storing the rejoined clips of project %s failed", project.id)
+                raise HTTPException(status_code=500, detail="couldn't store the clips") from e
+        project.clear_pending()
+        return project.info
 
 
 @router.post("/{project_id}/requests")
