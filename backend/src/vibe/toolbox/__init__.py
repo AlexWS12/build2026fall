@@ -13,11 +13,19 @@ from vibe.toolbox.context import (
     TopicJudgeError,
     Verdict,
 )
-from vibe.toolbox.registry import HAND_TOOLS, TOOLS, UI_TOOLS, call_tool
+from vibe.toolbox.registry import (
+    HAND_TOOLS,
+    SELECTION_TOOLS,
+    TOOLS,
+    UI_TOOLS,
+    call_tool,
+    with_selection,
+)
 from vibe.toolbox.spec import Returns, ToolError, ToolKind, ToolSpec, describe_errors
 
 __all__ = [
     "HAND_TOOLS",
+    "SELECTION_TOOLS",
     "TOOLS",
     "UI_TOOLS",
     "Describer",
@@ -33,4 +41,5 @@ __all__ = [
     "Verdict",
     "call_tool",
     "describe_errors",
+    "with_selection",
 ]

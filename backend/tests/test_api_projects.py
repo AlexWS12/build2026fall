@@ -523,7 +523,7 @@ def test_planner_failures_get_a_clear_error_and_write_nothing(
 ) -> None:
     project_id = upload(client, clip)["project_id"]
 
-    def fail(text: str, llm: object = None) -> None:
+    def fail(text: str, llm: object = None, **kwargs: object) -> None:
         raise error
 
     monkeypatch.setattr(projects, "plan_request", fail)
@@ -553,7 +553,7 @@ def test_a_failure_while_running_the_plan_is_a_500_with_a_fixed_message(
 ) -> None:
     project_id = upload(client, long_clip)["project_id"]
 
-    def fail(*args: object) -> None:
+    def fail(*args: object, **kwargs: object) -> None:
         raise error
 
     monkeypatch.setattr(projects, "execute_request", fail)

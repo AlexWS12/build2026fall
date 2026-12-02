@@ -27,12 +27,13 @@ def test_it_masks_literal_track_ids_like_add_mask() -> None:
     assert [op.source for op in log] == ["user"]
 
 
-def test_while_tracked_follows_the_track() -> None:
+def test_while_tracked_still_masks_a_drawn_track_over_the_whole_clip() -> None:
+    """A hand-drawn track is never masked only while followed (privacy fails closed, F-66)."""
     log = OpLog()
     args = {"targets": ["usr_1"], "effect": {"type": "blur"}, "while_tracked": True}
     call_tool("mask_targets", args, ctx(log, [track("usr_1", 10, 20)]), UI_TOOLS)
     [span] = log.state().masks["usr_1"]
-    assert 9 <= span.start < 10 and 20 < span.end <= 21
+    assert (span.start, span.end) == (0, None)
 
 
 def test_while_tracked_needs_the_track() -> None:

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ApiClient } from '../api'
 import { ApiError } from '../api/client'
-import type { PreviewReply, ProjectInfo, ReviewReply, TargetRequest } from '../api/types'
+import type { PreviewReply, ProjectInfo, ReviewReply, Selection, TargetRequest } from '../api/types'
 import {
   initialSession,
   transition,
@@ -27,7 +27,10 @@ export interface SessionCommands {
   /** Put a multi-clip project's clips in this order (clip ids); only before its first edit. */
   reorderClips(order: string[]): Promise<void>
   open(projectId: string): Promise<void>
+  /** Send a chat message, with what the user pointed at for it if anything (F-66). */
   send(text: string): Promise<void>
+  /** Point at something for the next chat message (F-66), or take it back with `null`. */
+  select(selection: Selection | null): void
   undo(): Promise<void>
   redo(): Promise<void>
   analyse(): Promise<void>
@@ -212,11 +215,24 @@ export function useSession(api: ApiClient): { session: Session; commands: Sessio
           }
         }
       },
-      send: (text) =>
-        run({ type: 'request_started', text }, async (id) => {
-          const reply = await api.sendRequest(id, text)
-          return { type: 'request_settled', reply, sync: await sync(id) }
-        }),
+      send: (text) => {
+        const now = current.current
+        const selection = now.status === 'open' ? now.project.selection : null
+        return run({ type: 'request_started', text }, async (id) => {
+          if (!selection) {
+            const reply = await api.sendRequest(id, text)
+            return { type: 'request_settled', reply, sync: await sync(id) }
+          }
+          const reply = await api.sendRequest(id, text, selection)
+          // A box followed for this request is a new hand-drawn track: the player needs it to
+          // draw the mask.
+          const [synced, read] = await Promise.all([sync(id), api.getTracks(id)])
+          return { type: 'request_settled', reply, sync: synced, tracks: read.tracks }
+        })
+      },
+      select(selection) {
+        dispatch({ type: 'selection_set', selection })
+      },
       undo: () =>
         run({ type: 'undo_started' }, async (id) => {
           const history = await api.undo(id)

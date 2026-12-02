@@ -236,13 +236,25 @@ _EXAMPLES = (
 )
 """Few-shot examples. None of them is in the benchmark's request set, so scores aren't inflated."""
 
+_POINTING_RULE = """\
+9. With this request the user pointed at something on screen (clicked it or drew a box \
+around it). "This", "that", "it", "him", "her" and "them" mean what they pointed at, so \
+"blur him" needs no question here: selected_targets gives those targets, passed on with \
+{"$ref": ...}, and add_mask gets "while_tracked": true. "The person in there" and "whoever's in \
+the box" mean it too. It is one target: for words meaning several ("everyone in the box", "the \
+people in there"), ask instead. If the request isn't about what they pointed at, ask what to do \
+with it instead."""
+"""Only in the prompt when ``selected_targets`` is offered (F-66), so a request with nothing
+pointed at keeps rule 7's "blur him" question and the usual prompt bytes."""
 
-def _prompt(tool_lines: str, labels: str, ref_key: str) -> str:
+
+def _prompt(tool_lines: str, labels: str, ref_key: str, pointing: bool = False) -> str:
     examples = "\n\n".join(
         f"Request: {request}\nReply: {json.dumps(reply).replace(REF_KEY, ref_key)}"
         for request, reply in _EXAMPLES
     )
-    rules = _RULES.replace("{labels}", labels).replace('{"$ref"', '{"' + ref_key + '"')
+    rules = _RULES + ("\n" + _POINTING_RULE if pointing else "")
+    rules = rules.replace("{labels}", labels).replace('{"$ref"', '{"' + ref_key + '"')
     return f"{rules}\n\nTools:\n{tool_lines}\n\nExamples:\n\n{examples}"
 
 
@@ -254,7 +266,7 @@ def system_prompt(
     """The fixed system prompt for ``registry``. Same bytes every call, so providers cache it."""
     labels = tuple(labels)
     lines = "\n".join(_tool_line(spec, ref_key, labels) for spec in registry.values())
-    return _prompt(lines, ", ".join(labels), ref_key)
+    return _prompt(lines, ", ".join(labels), ref_key, pointing="selected_targets" in registry)
 
 
 def user_message(request: str, error: str | None, previous: str | None) -> str:

@@ -240,7 +240,7 @@ def test_schema_planner_plans_what_the_templates_cant() -> None:
 def test_schema_planner_passes_a_question_to_the_user() -> None:
     planner = SchemaPlanner(FakeProvider(json.dumps({"clarify": "Who?", "calls": []})))
 
-    result = plan_request("blur her", llm=planner)
+    result = plan_request("make it nicer", llm=planner)
 
     assert result == Clarify(question="Who?", reason="LLM asked")
 

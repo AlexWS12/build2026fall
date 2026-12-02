@@ -64,6 +64,34 @@ def find_objects(args: FindObjectsArgs, ctx: ToolContext) -> FindObjectsResult:
     return FindObjectsResult(track_ids=ids, count=len(ids))
 
 
+# --- selected_targets ---------------------------------------------------------------------
+
+
+class SelectedTargetsArgs(Model):
+    pass
+
+
+class SelectedTargetsResult(Model):
+    track_ids: list[str]
+    count: int
+
+
+def selected_targets(args: SelectedTargetsArgs, ctx: ToolContext) -> SelectedTargetsResult:
+    """What the user pointed at with this request (F-66): a click or a drawn box, already turned
+    into track ids by the API before planning. The planner only gets this tool when a request
+    carries a selection, and never writes the ids itself.
+
+    No selection is an error: "blur this" must not succeed with nothing masked.
+    """
+    if not ctx.selection:
+        raise ToolError(
+            "selected_targets: nothing is pointed at. Turn on Target mode, choose 'Point out', "
+            "click or drag a box around it, then send the request"
+        )
+    ids = list(dict.fromkeys(t.track_id for t in ctx.selection))
+    return SelectedTargetsResult(track_ids=ids, count=len(ids))
+
+
 # --- find_by_description ------------------------------------------------------------------
 
 
@@ -815,11 +843,11 @@ def _tracked_ranges(
     args: AddMaskArgs, targets: Sequence[str], ctx: ToolContext
 ) -> dict[tuple[float, float], list[str]]:
     """Each target's own time on screen, cut to the requested range: ``{(start, end): ids}``."""
-    if ctx.tracks is None:
+    by_id = _known(ctx)
+    if ctx.tracks is None and any(t not in by_id for t in targets):
         raise ToolError(
             "add_mask: no analysis for this video, so I can't tell when a target is seen"
         )
-    by_id = {t.track_id: t for t in ctx.tracks}
     low = args.time_range.start if args.time_range is not None else 0.0
     high = args.time_range.end if args.time_range is not None else None
     if ctx.duration is not None:
@@ -841,6 +869,12 @@ def _tracked_ranges(
     return ranges
 
 
+def _known(ctx: ToolContext) -> dict[str, Track]:
+    """Every track the tools can look up: the analysis and hand-drawn ones, and what the user
+    pointed at (F-66), which may be a box followed on a video that was never analysed."""
+    return {t.track_id: t for t in (*(ctx.tracks or ()), *(ctx.selection or ()))}
+
+
 def add_mask(args: AddMaskArgs, ctx: ToolContext) -> EditResult:
     targets = list(dict.fromkeys(args.targets))  # drop repeats, keep order
     if args.time_range is not None and ctx.duration is not None:
@@ -850,10 +884,17 @@ def add_mask(args: AddMaskArgs, ctx: ToolContext) -> EditResult:
             check_range(args.time_range, ctx.duration)
         except TimeRangeError as exc:
             raise TimeRangeError(f"add_mask: {exc}") from None
-    if not args.while_tracked:
+    # A hand-drawn track (source "user") is masked over the whole range even when asked to
+    # follow it: where the follower lost it, the last box is held and the review queue lists
+    # that stretch, so a weak follower never quietly unmasks it (privacy fails closed).
+    drawn = {t.track_id for t in _known(ctx).values() if t.source == "user"}
+    followed = [t for t in targets if t not in drawn]
+    if not args.while_tracked or not followed:
         ranges: dict[tuple[float, float] | None, list[str]] = {None: targets}
     else:
-        ranges = dict(sorted(_tracked_ranges(args, targets, ctx).items()))
+        ranges = dict(sorted(_tracked_ranges(args, followed, ctx).items()))
+        if held := [t for t in targets if t in drawn]:
+            ranges = {None: held, **ranges}
     ops = [
         AddMask(
             request_id=ctx.request_id,

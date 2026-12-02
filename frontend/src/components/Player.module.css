@@ -302,3 +302,23 @@
   font-size: 0.87rem;
   color: var(--text);
 }
+
+/* What the user pointed at for the next chat message (F-66), on its frame. */
+.pointed {
+  position: absolute;
+  border: 2px dashed #ffc861;
+  border-radius: 4px;
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.5);
+  pointer-events: none;
+}
+
+.pointedDot {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  margin: -7px 0 0 -7px;
+  border: 2px solid #ffc861;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.5);
+  pointer-events: none;
+}
