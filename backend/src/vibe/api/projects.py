@@ -155,6 +155,12 @@ StorageDep = Annotated[Storage, Depends(get_storage)]
 PlannerFactory = Callable[[Storage, Project], LlmPlanner | None]
 
 
+NO_PLANNER_HINT = (
+    "No planner model is chosen, so I only understand commands like these. To ask in your own "
+    "words, pick a planner model in Settings (the gear)."
+)
+
+
 def get_planners() -> PlannerFactory:
     """Builds the planner LLM for one request in a project, from Settings and the project's
     cloud opt-in (``vibe.settings.planner_for``). Tests override this dependency with a fake."""
@@ -458,6 +464,11 @@ def send_request(
                 result = Clarify(
                     question=f"I can't plan that without the planner model: {unavailable}.",
                     reason="planner LLM unavailable",
+                )
+            elif llm is None and isinstance(result, Clarify) and result.reason == NO_TEMPLATE:
+                # No planner chosen: say so, or the user can't tell why it isn't asked.
+                result = Clarify(
+                    question=f"{result.question} {NO_PLANNER_HINT}", reason=NO_TEMPLATE
                 )
         except LlmError as e:
             logger.warning("planner LLM failed for %s: %s", request_id, e)

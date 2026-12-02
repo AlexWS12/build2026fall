@@ -193,6 +193,21 @@ def test_cloud_models_are_off_until_the_project_opts_in(
 # --- the chat route ---------------------------------------------------------------------------
 
 
+def test_without_a_planner_the_reply_says_to_choose_one(
+    client: TestClient,
+    long_clip: Path,
+) -> None:
+    put(client, keys={"anthropic": "test-key-k"})  # a key alone doesn't choose a model
+    project_id = upload(client, long_clip)["project_id"]
+
+    reply = client.post(
+        f"/api/projects/{project_id}/requests", json={"text": "make it silent please"}
+    ).json()
+
+    assert reply["status"] == "clarify"
+    assert "No planner model is chosen" in reply["reply"]
+
+
 def test_a_cloud_planner_isnt_asked_without_the_opt_in_and_says_why(
     client: TestClient,
     long_clip: Path,
