@@ -86,7 +86,8 @@ def test_request_set_covers_both_outcomes() -> None:
         ),
         ("undo the blur", "say 'undo'"),
         ("undo and blur faces", "say 'undo'"),
-        ("redo everything", "say 'redo'"),
+        ("redo the blur", "say 'redo'"),
+        ("undo the last few edits", "'undo the last 3 edits'"),
     ],
 )
 def test_clarify_question_tells_the_user_what_to_say(text: str, hint: str) -> None:

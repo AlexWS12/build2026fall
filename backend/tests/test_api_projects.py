@@ -750,6 +750,25 @@ def test_undo_all_the_way_back_then_a_new_edit_clears_redo(
     assert client.post(f"{base}/redo").status_code == 400
 
 
+def test_undo_and_redo_a_count_from_chat(client: TestClient, long_clip: Path) -> None:
+    project_id = upload(client, long_clip)["project_id"]
+    ask(client, project_id, "mute 0:01 to 0:02")
+    ask(client, project_id, "cut 0:03 to 0:04")
+    ask(client, project_id, "mute 0:05 to 0:06")
+    edited = get(client, project_id, "state")
+
+    reply = ask(client, project_id, "undo the last 2 edits")
+
+    assert reply["status"] == "applied" and "Undid the last 2 edits." in reply["reply"]
+    history = get(client, project_id, "history")
+    assert [r["status"] for r in history["requests"]] == ["applied", "undone", "undone"]
+
+    reply = ask(client, project_id, "redo everything")
+
+    assert "Brought back all 2 undone edits." in reply["reply"]
+    assert get(client, project_id, "state") == edited
+
+
 @pytest.mark.parametrize("action", ["undo", "redo"])
 def test_nothing_to_undo_or_redo_is_400_and_writes_nothing(
     client: TestClient, storage: Storage, long_clip: Path, action: str

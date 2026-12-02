@@ -191,8 +191,8 @@ def _question_for(text: str) -> str:
         )
     if verb in ("undo", "redo"):
         return (
-            "I can only undo the latest edit, as a request of its own: say 'undo'. To bring it "
-            "back, say 'redo'."
+            "Undo goes back in order from the latest edit, as a request of its own: say 'undo', "
+            "'undo the last 3 edits' or 'undo everything'. To bring them back, say 'redo'."
         )
     if _KEEP_ME_VISIBLE.search(" ".join(words)):
         return (
