@@ -6,6 +6,7 @@ Shared file (HANDOFF.md). Layout and rules: docs/ARCHITECTURE.md, "Storage".
 from vibe.storage.store import (
     STORAGE_VERSION,
     ChatRecord,
+    ClipRef,
     CloudOptIn,
     PendingPreview,
     Project,
@@ -18,6 +19,7 @@ from vibe.storage.store import (
 __all__ = [
     "STORAGE_VERSION",
     "ChatRecord",
+    "ClipRef",
     "CloudOptIn",
     "PendingPreview",
     "Project",

@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { describe, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import App from './App'
 import type { ApiClient } from './api'
 import { ApiError } from './api/client'
@@ -855,5 +855,155 @@ describe('targets by hand (F-14)', () => {
     // The timeline that could be read is shown: the new mask is on it.
     const lanes = within(screen.getByRole('list', { name: 'Timeline lanes' }))
     expect(lanes.getByText('usr_1')).toBeInTheDocument()
+  })
+})
+
+describe('multi-clip projects (F-62)', () => {
+  // This backend can serve the video again, so the open project lands in the address: start
+  // each test from the start screen.
+  beforeEach(() => window.history.replaceState(null, '', ' '))
+  afterEach(() => window.history.replaceState(null, '', ' '))
+  const clipOf = (id: string, name: string, start: number, duration: number) => ({
+    clip_id: id,
+    video: { sha256: id.slice(-1).repeat(64), ext: '.mp4', original_name: name },
+    start,
+    duration,
+    photo: false,
+  })
+  const noEdits: TimelineState = {
+    schema_version: 1,
+    masks: {},
+    reviewed: {},
+    cuts: [],
+    mutes: [],
+    audio_filters: [],
+    rules: [],
+  }
+
+  /** A backend that joins clips and reorders them, with no edits yet. */
+  function joining(overrides: Partial<ApiClient> = {}) {
+    let info = {
+      storage_version: 2,
+      project_id: 'prj_join',
+      name: 'beach + 1 more',
+      created_at: '2026-12-02T00:00:00Z',
+      video: { sha256: 'a'.repeat(64), ext: '.mp4', original_name: 'joined.mp4' },
+      clips: [clipOf('clip_a', 'beach.mp4', 0, 4), clipOf('clip_b', 'party.mp4', 4, 6)],
+    }
+    const createProject = vi.fn(async (_files: File[]) => info)
+    const reorderClips = vi.fn(async (_id: string, order: string[]) => {
+      const byId = Object.fromEntries(info.clips.map((c) => [c.clip_id, c]))
+      let at = 0
+      const clips = order.map((id) => {
+        const clip = { ...byId[id], start: at }
+        at += clip.duration
+        return clip
+      })
+      info = { ...info, clips, video: { ...info.video, sha256: 'c'.repeat(64) } }
+      return info
+    })
+    const api: ApiClient = {
+      ...mock(),
+      createProject,
+      reorderClips,
+      getProject: async () => ({
+        info,
+        video: { duration: 10, width: 640, height: 360, fps: 30, has_audio: true },
+        analysed: true,
+      }),
+      getState: async () => noEdits,
+      getHistory: async () => ({ requests: [], can_undo: false, can_redo: false }),
+      getTracks: async () => ({ analysed: true, tracks: [] }),
+      videoUrl: (id) => `/api/projects/${id}/video`,
+      ...overrides,
+    }
+    return { api, createProject, reorderClips }
+  }
+
+  function pick(...names: string[]) {
+    const files = names.map((name) => new File(['fake'], name, { type: 'video/mp4' }))
+    fireEvent.change(screen.getByLabelText('Video file'), { target: { files } })
+  }
+
+  test('several files are listed in order, can be reordered, and are joined in that order', async () => {
+    const { api, createProject } = joining()
+    render(<App api={api} />)
+
+    pick('beach.mp4', 'party.mp4')
+    pick('sunset.mp4') // added to the list, not uploaded on its own
+    const staged = within(screen.getByRole('region', { name: 'Clips to join' }))
+    expect(staged.getAllByRole('listitem').map((li) => li.textContent)).toEqual([
+      expect.stringContaining('beach.mp4'),
+      expect.stringContaining('party.mp4'),
+      expect.stringContaining('sunset.mp4'),
+    ])
+    fireEvent.click(staged.getByRole('button', { name: 'Move sunset.mp4 earlier' }))
+    fireEvent.click(staged.getByRole('button', { name: 'Remove beach.mp4' }))
+    fireEvent.click(staged.getByRole('button', { name: 'Join 2 clips' }))
+
+    await screen.findByText('beach + 1 more', { selector: 'strong' })
+    expect(createProject).toHaveBeenCalledTimes(1)
+    expect(createProject.mock.calls[0][0].map((f) => f.name)).toEqual(['sunset.mp4', 'party.mp4'])
+  })
+
+  test('one file still uploads straight away', async () => {
+    const { api, createProject } = joining()
+    render(<App api={api} />)
+    pick('beach.mp4')
+    await waitFor(() => expect(createProject).toHaveBeenCalledTimes(1))
+    expect(screen.queryByRole('region', { name: 'Clips to join' })).not.toBeInTheDocument()
+  })
+
+  test('the timeline shows the clips, and moving one joins them again', async () => {
+    const { api, reorderClips } = joining()
+    render(<App api={api} />)
+    pick('beach.mp4', 'party.mp4')
+    fireEvent.click(screen.getByRole('button', { name: 'Join 2 clips' }))
+    await screen.findByText('beach + 1 more', { selector: 'strong' })
+
+    const lane = within(screen.getByRole('list', { name: 'Clips' }))
+    expect(lane.getByTitle('1. beach.mp4: 0:00–0:04')).toBeInTheDocument()
+    fireEvent.click(lane.getByRole('button', { name: 'Move party.mp4 earlier' }))
+
+    await waitFor(() => expect(reorderClips).toHaveBeenCalledWith('prj_join', ['clip_b', 'clip_a']))
+    const moved = within(await screen.findByRole('list', { name: 'Clips' }))
+    expect(await moved.findByTitle('1. party.mp4: 0:00–0:06')).toBeInTheDocument()
+  })
+
+  test('after the first edit the clips stay where they are', async () => {
+    const { api } = joining({
+      getHistory: async () => ({
+        requests: [
+          { request_id: 'r_1', source: 'agent', status: 'applied', kinds: ['mute'], text: null, reply: null },
+        ],
+        can_undo: true,
+        can_redo: false,
+      }),
+    })
+    render(<App api={api} />)
+    pick('beach.mp4', 'party.mp4')
+    fireEvent.click(screen.getByRole('button', { name: 'Join 2 clips' }))
+    await screen.findByText('beach + 1 more', { selector: 'strong' })
+
+    const lane = within(screen.getByRole('list', { name: 'Clips' }))
+    expect(lane.getByText(/party\.mp4/)).toBeInTheDocument()
+    expect(lane.queryByRole('button')).not.toBeInTheDocument()
+  })
+
+  test("a refused reorder says why and keeps the project open", async () => {
+    const { api } = joining({
+      reorderClips: () => Promise.reject(new ApiError(400, 'clips can only be reordered before the first edit')),
+    })
+    render(<App api={api} />)
+    pick('beach.mp4', 'party.mp4')
+    fireEvent.click(screen.getByRole('button', { name: 'Join 2 clips' }))
+    await screen.findByText('beach + 1 more', { selector: 'strong' })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Move beach.mp4 later' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      "Couldn't reorder the clips: clips can only be reordered before the first edit",
+    )
+    expect(screen.getByLabelText('Request')).toBeInTheDocument()
   })
 })

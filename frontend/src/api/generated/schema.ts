@@ -20,6 +20,10 @@ export interface paths {
         /**
          * Create Project
          * @description Upload a video and create a project on it. Files that aren't a readable video get 400.
+         *
+         *     Several ``file`` parts, in order, make a multi-clip project (F-62): the clips (videos or
+         *     photos) are joined into one video, which every edit then refers to, and ``clips`` says where
+         *     each one is. A photo among them stays on screen for a few seconds.
          */
         post: operations["create_project_api_projects_post"];
         delete?: never;
@@ -72,6 +76,30 @@ export interface paths {
          */
         get: operations["get_video_api_projects__project_id__video_get"];
         put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{project_id}/clips": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Reorder Clips
+         * @description Put a multi-clip project's clips in a new order (F-62): the clips are joined again.
+         *
+         *     Only before the first edit, since every edit refers to times in the joined video: once the
+         *     timeline has any op, even an undone one, this is 400. The new video needs its own analysis,
+         *     like a new upload.
+         */
+        put: operations["reorder_clips_api_projects__project_id__clips_put"];
         post?: never;
         delete?: never;
         options?: never;
@@ -627,7 +655,7 @@ export interface components {
         /** Body_create_project_api_projects_post */
         Body_create_project_api_projects_post: {
             /** File */
-            file: string;
+            file: string[];
         };
         /**
          * ChatMessage
@@ -686,6 +714,40 @@ export interface components {
              * @description The user's chat message.
              */
             text: string;
+        };
+        /** ClipOrder */
+        ClipOrder: {
+            /**
+             * Order
+             * @description Every clip id of the project, once, in the new order.
+             */
+            order: string[];
+        };
+        /**
+         * ClipRef
+         * @description One clip of a multi-clip project (F-62), and where it sits in the project's video.
+         */
+        ClipRef: {
+            /** Clip Id */
+            clip_id?: string;
+            /** @description The clip as uploaded (a photo: its one-frame video), stored by hash. */
+            video: components["schemas"]["VideoRef"];
+            /**
+             * Start
+             * @description Seconds into the project's (joined) video.
+             */
+            start: number;
+            /**
+             * Duration
+             * @description Seconds it lasts in the project's video.
+             */
+            duration: number;
+            /**
+             * Photo
+             * @description A photo, shown for a few seconds.
+             * @default false
+             */
+            photo: boolean;
         };
         /** CloudReply */
         CloudReply: {
@@ -964,7 +1026,13 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+            /** @description The video every edit refers to. In a multi-clip project, the clips joined. */
             video: components["schemas"]["VideoRef"];
+            /**
+             * Clips
+             * @description A multi-clip project's clips, in order (F-62). Empty: one clip, `video`.
+             */
+            clips?: components["schemas"]["ClipRef"][];
         };
         /** ProjectRename */
         ProjectRename: {
@@ -1618,6 +1686,41 @@ export interface operations {
                 };
                 content: {
                     "video/*": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reorder_clips_api_projects__project_id__clips_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClipOrder"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectInfo"];
                 };
             };
             /** @description Validation Error */

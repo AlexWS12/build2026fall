@@ -150,7 +150,8 @@ class ResolveTimeArgs(Model):
         min_length=1,
         description='A time phrase that needs the video\'s length: "first half", '
         '"second half", "the last third", "first 5 seconds", "last 0:10", "after 0:30", '
-        '"before 1:00", "between 0:10 and 0:40".',
+        '"before 1:00", "between 0:10 and 0:40"; in a project of several clips, "the second '
+        'clip", "clip 3", "the last clip".',
     )
 
 
@@ -167,7 +168,7 @@ def resolve_time(args: ResolveTimeArgs, ctx: ToolContext) -> ResolveTimeResult:
     if ctx.duration is None:
         raise ToolError(f"resolve_time: needs the video duration to resolve {args.phrase!r}")
     try:
-        return ResolveTimeResult(time_range=resolve_range(args.phrase, ctx.duration))
+        return ResolveTimeResult(time_range=resolve_range(args.phrase, ctx.duration, ctx.clips))
     except TimeRangeError as exc:
         raise TimeRangeError(f"resolve_time: {exc}") from None
 

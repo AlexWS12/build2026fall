@@ -370,3 +370,49 @@ def test_cut_the_second_half_of_a_real_90s_clip_renders_45s(
 
     assert result.duration == pytest.approx(45.0, abs=frame)
     assert probe(result.path).duration == pytest.approx(45.0, abs=frame)
+
+
+# --- Clips of a multi-clip project (F-62) ---------------------------------------------------
+
+CLIPS = [(0.0, 2.0), (2.0, 5.0), (5.0, 6.0)]
+
+
+@pytest.mark.parametrize(
+    ("phrase", "expected"),
+    [
+        ("the first clip", (0.0, 2.0)),
+        ("the second clip", (2.0, 5.0)),
+        ("for the 2nd clip", (2.0, 5.0)),
+        ("clip 2", (2.0, 5.0)),
+        ("Clip #2", (2.0, 5.0)),
+        ("clip number 3", (5.0, None)),
+        ("the third video", (5.0, None)),
+        ("the last clip", (5.0, None)),
+    ],
+)
+def test_clip_phrases(phrase: str, expected: tuple[float, float | None]) -> None:
+    r = resolve_range(phrase, 6.0, CLIPS)
+    assert (r.start, r.end) == expected
+
+
+def test_clip_phrases_go_to_resolve_time() -> None:
+    for phrase in ["the second clip", "clip 3", "the last clip", "the 3rd clip"]:
+        assert parse_time_phrase(phrase) == phrase
+    assert parse_time_phrase("the whole clip") == TimeRange(start=0)  # not a clip number
+
+
+@pytest.mark.parametrize(
+    ("phrase", "clips", "message"),
+    [
+        ("clip 4", CLIPS, "has 3 clips"),
+        ("clip 0", CLIPS, "has 3 clips"),
+        ("the second clip", None, "one clip"),
+        ("the second clip", [], "one clip"),
+        ("the second clip", [(0.0, 2.0), (2.0, 2.0), (2.0, 3.0)], "cut out"),
+    ],
+)
+def test_clip_phrases_that_cant_resolve(
+    phrase: str, clips: list[tuple[float, float]] | None, message: str
+) -> None:
+    with pytest.raises(TimeRangeError, match=message):
+        resolve_range(phrase, 6.0, clips)

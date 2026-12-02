@@ -60,15 +60,17 @@ _RULE_STOP = re.compile(
     rf"|(?:remove|delete|drop|cancel|turn off)\s+(?:the\s+)?(?:standing\s+)?rules?\s+"
     rf"(?:for|on|about)\s+{_TARGETS})"
 )
-_MUTE = re.compile(r"(?:mute|silence)(?:\s+(?:the\s+)?(?:audio|sound|video|clip))?\b(.*)")
+_MUTE = re.compile(
+    r"(?:mute|silence)(?:\s+(?:the\s+)?(?:audio|sound|video|clip)(?!\s+(?:#|number\s+)?\d))?\b(.*)"
+)
 """No "it": "mute it" may mean a person or a sound the user is pointing at, not the whole clip,
 so it goes to the LLM or gets asked about, like other pronouns ("mute him")."""
 _UNMUTE = re.compile(
-    r"(?:unmute(?:\s+(?:the\s+)?(?:audio|sound|video|clip))?"
+    r"(?:unmute(?:\s+(?:the\s+)?(?:audio|sound|video|clip)(?!\s+(?:#|number\s+)?\d))?"
     r"|restore\s+(?:the\s+)?(?:audio|sound))\b(.*)"
 )
 _DENOISE = re.compile(
-    r"(?:denoise(?:\s+(?:the\s+)?(?:audio|sound|video|clip|it))?"
+    r"(?:denoise(?:\s+(?:the\s+)?(?:audio|sound|video|clip(?!\s+(?:#|number\s+)?\d)|it))?"
     r"|(remove|reduce|cut|delete)\s+(?:the\s+)?(?:background\s+)?(?:noises?|hiss(?:es)?|hums?)"
     r"(?:\s+(?:in|from)\s+(?:the\s+)?(?:audio|sound|video|clip))?)\b(.*)"
 )

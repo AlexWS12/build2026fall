@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ApiClient } from '../api'
 import { ApiError } from '../api/client'
-import type { PreviewReply, ReviewReply, TargetRequest } from '../api/types'
+import type { PreviewReply, ProjectInfo, ReviewReply, TargetRequest } from '../api/types'
 import {
   initialSession,
   transition,
@@ -22,7 +22,10 @@ const HASH_PREFIX = '#/p/'
 const NOTHING_WAITING: PendingData = { pending: null, pendingError: null }
 
 export interface SessionCommands {
-  upload(file: File): Promise<void>
+  /** One file: a project on it. Several, in order: a multi-clip project, joined (F-62). */
+  upload(files: File[]): Promise<void>
+  /** Put a multi-clip project's clips in this order (clip ids); only before its first edit. */
+  reorderClips(order: string[]): Promise<void>
   open(projectId: string): Promise<void>
   send(text: string): Promise<void>
   undo(): Promise<void>
@@ -115,6 +118,13 @@ export function useSession(api: ApiClient): { session: Session; commands: Sessio
       }
     }
 
+    /** A joined video's address, named by its content, so a reorder never plays the old one
+     * from the browser's cache. */
+    const joinedUrl = (info: ProjectInfo) => {
+      const url = api.videoUrl(info.project_id)
+      return url && `${url}?v=${info.video.sha256.slice(0, 12)}`
+    }
+
     /** One activity on the open project: started, then settled or failed (with a resync). */
     const run = async (started: SessionEvent, work: (id: string) => Promise<SessionEvent>) => {
       const id = projectId()
@@ -145,19 +155,40 @@ export function useSession(api: ApiClient): { session: Session; commands: Sessio
       })
 
     return {
-      async upload(file) {
-        if (!dispatch({ type: 'open_started', label: `Uploading ${file.name}…` })) return
+      async upload(files) {
+        if (files.length === 0) return
+        const label = files.length === 1 ? files[0].name : `${files.length} clips`
+        if (!dispatch({ type: 'open_started', label: `Uploading ${label}…` })) return
         let loaded: Snapshot
         try {
-          const created = await api.createProject(file)
-          // The player plays the local file: no need to download what was just uploaded.
-          loaded = await snapshot(created.project_id, () => URL.createObjectURL(file))
+          const created = await api.createProject(files)
+          // One file: the player plays it locally, no need to download what was just uploaded.
+          // Several were joined on the server, so the player plays the joined video from there.
+          loaded = await snapshot(created.project_id, () =>
+            files.length === 1 ? URL.createObjectURL(files[0]) : joinedUrl(created),
+          )
         } catch (error) {
           dispatch({ type: 'open_failed', message: `Upload failed: ${errorText(error)}` })
           return
         }
         dispatch({ type: 'open_succeeded', snapshot: loaded })
         // A new video gets analysed right away, so "blur the person in red" has people to look at.
+        if (!loaded.analysed) await analyse(true)
+      },
+      async reorderClips(order) {
+        const id = projectId()
+        if (id === null) return
+        if (!dispatch({ type: 'open_started', label: 'Joining the clips in the new order…' })) return
+        let loaded: Snapshot
+        try {
+          const moved = await api.reorderClips(id, order)
+          loaded = await snapshot(id, () => joinedUrl(moved))
+        } catch (error) {
+          dispatch({ type: 'open_failed', message: `Couldn't reorder the clips: ${errorText(error)}` })
+          return
+        }
+        dispatch({ type: 'open_succeeded', snapshot: loaded })
+        // The rejoined video is a new video: it needs its own analysis, like a new upload.
         if (!loaded.analysed) await analyse(true)
       },
       async open(id) {

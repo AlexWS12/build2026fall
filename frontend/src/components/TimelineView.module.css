@@ -552,3 +552,73 @@
     animation: none;
   }
 }
+
+/* Clips of a multi-clip project (F-62): where each one sits in the joined video. */
+.clipLane {
+  margin-bottom: 10px;
+}
+
+.clipTrack {
+  position: relative;
+  flex: 1;
+  height: 28px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-radius: 7px;
+  background: var(--surface-2);
+  box-shadow: inset 0 0 0 1px var(--hairline);
+}
+
+.clip {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 0 6px;
+  box-sizing: border-box;
+  border-left: 2px solid var(--accent);
+  border-radius: 5px;
+  background: var(--raised);
+  box-shadow: var(--highlight);
+}
+
+.clip + .clip {
+  border-left-color: var(--accent-text);
+}
+
+.clipLabel {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 0.78rem;
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.clipMoves {
+  display: flex;
+  flex: none;
+  gap: 2px;
+}
+
+.clipMoves button {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  line-height: 1;
+  cursor: pointer;
+}
+
+.clipMoves button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}

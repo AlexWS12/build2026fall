@@ -17,7 +17,8 @@ export function createAutoClient(
   return {
     health: () => pick().then((c) => c.health()),
     listProjects: () => pick().then((c) => c.listProjects()),
-    createProject: (file) => pick().then((c) => c.createProject(file)),
+    createProject: (files) => pick().then((c) => c.createProject(files)),
+    reorderClips: (id, order) => pick().then((c) => c.reorderClips(id, order)),
     renameProject: (id, name) => pick().then((c) => c.renameProject(id, name)),
     deleteProject: (id) => pick().then((c) => c.deleteProject(id)),
     getProject: (id) => pick().then((c) => c.getProject(id)),

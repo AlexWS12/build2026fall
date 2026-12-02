@@ -35,7 +35,7 @@
           "projects"
         ],
         "summary": "Create Project",
-        "description": "Upload a video and create a project on it. Files that aren't a readable video get 400.",
+        "description": "Upload a video and create a project on it. Files that aren't a readable video get 400.\n\nSeveral ``file`` parts, in order, make a multi-clip project (F-62): the clips (videos or\nphotos) are joined into one video, which every edit then refers to, and ``clips`` says where\neach one is. A photo among them stays on screen for a few seconds.",
         "operationId": "create_project_api_projects_post",
         "requestBody": {
           "content": {
@@ -223,6 +223,59 @@
             "description": "The video file.",
             "content": {
               "video/*": {}
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/clips": {
+      "put": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Reorder Clips",
+        "description": "Put a multi-clip project's clips in a new order (F-62): the clips are joined again.\n\nOnly before the first edit, since every edit refers to times in the joined video: once the\ntimeline has any op, even an undone one, this is 400. The new video needs its own analysis,\nlike a new upload.",
+        "operationId": "reorder_clips_api_projects__project_id__clips_put",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClipOrder"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectInfo"
+                }
+              }
             }
           },
           "422": {
@@ -1462,8 +1515,11 @@
       "Body_create_project_api_projects_post": {
         "properties": {
           "file": {
-            "type": "string",
-            "contentMediaType": "application/octet-stream",
+            "items": {
+              "type": "string",
+              "contentMediaType": "application/octet-stream"
+            },
+            "type": "array",
             "title": "File"
           }
         },
@@ -1590,6 +1646,63 @@
           "text"
         ],
         "title": "ChatRequest"
+      },
+      "ClipOrder": {
+        "properties": {
+          "order": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Order",
+            "description": "Every clip id of the project, once, in the new order."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "order"
+        ],
+        "title": "ClipOrder"
+      },
+      "ClipRef": {
+        "properties": {
+          "clip_id": {
+            "type": "string",
+            "title": "Clip Id"
+          },
+          "video": {
+            "$ref": "#/components/schemas/VideoRef",
+            "description": "The clip as uploaded (a photo: its one-frame video), stored by hash."
+          },
+          "start": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Start",
+            "description": "Seconds into the project's (joined) video."
+          },
+          "duration": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Duration",
+            "description": "Seconds it lasts in the project's video."
+          },
+          "photo": {
+            "type": "boolean",
+            "title": "Photo",
+            "description": "A photo, shown for a few seconds.",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "video",
+          "start",
+          "duration"
+        ],
+        "title": "ClipRef",
+        "description": "One clip of a multi-clip project (F-62), and where it sits in the project's video."
       },
       "CloudReply": {
         "properties": {
@@ -2195,7 +2308,16 @@
             "title": "Created At"
           },
           "video": {
-            "$ref": "#/components/schemas/VideoRef"
+            "$ref": "#/components/schemas/VideoRef",
+            "description": "The video every edit refers to. In a multi-clip project, the clips joined."
+          },
+          "clips": {
+            "items": {
+              "$ref": "#/components/schemas/ClipRef"
+            },
+            "type": "array",
+            "title": "Clips",
+            "description": "A multi-clip project's clips, in order (F-62). Empty: one clip, `video`."
           }
         },
         "additionalProperties": false,

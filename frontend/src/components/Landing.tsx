@@ -43,6 +43,9 @@ const REQUESTS: { kind: 'mask' | 'cut' | 'mute' | 'when' | 'ask' | 'undo'; label
   },
 ]
 
+/** The server joins at most this many clips into one project (backend: `video/join.py`). */
+const MAX_CLIPS = 20
+
 const STEPS = [
   ['You say it', 'A chat message in your own words.'],
   ['The agent writes a plan', 'One plan of tool calls, checked before anything runs. Its only power is calling tools.'],
@@ -69,7 +72,8 @@ export function Landing({
   error: string | null
   /** Projects already on the server. */
   recent: ProjectInfo[]
-  onUpload: (file: File) => void
+  /** One file: a project on it. Several, in order: a multi-clip project (F-62). */
+  onUpload: (files: File[]) => void
   onOpen: (projectId: string) => void
   onRename: (projectId: string, name: string) => Promise<void>
   onDelete: (projectId: string) => Promise<void>
@@ -77,12 +81,27 @@ export function Landing({
   thumbnailUrl?: (projectId: string) => string
 }) {
   const [over, setOver] = useState(false)
+  /** Clips picked to join, in order, until Join is pressed. Empty: a single pick uploads. */
+  const [staged, setStaged] = useState<File[]>([])
+
+  function picked(list: FileList | null | undefined) {
+    const files = Array.from(list ?? [])
+    if (files.length === 0 || busy) return
+    if (staged.length === 0 && files.length === 1) onUpload(files)
+    else setStaged([...staged, ...files])
+  }
 
   function onDrop(event: DragEvent) {
     event.preventDefault()
     setOver(false)
-    const file = event.dataTransfer.files?.[0]
-    if (file && !busy) onUpload(file)
+    picked(event.dataTransfer.files)
+  }
+
+  function move(from: number, to: number) {
+    const next = [...staged]
+    const [file] = next.splice(from, 1)
+    next.splice(to, 0, file)
+    setStaged(next)
   }
 
   return (
@@ -129,23 +148,86 @@ export function Landing({
                 </svg>
               </span>
               <span className={styles.dropText}>
-                <strong>{busy ?? 'Drop a video to start'}</strong>
-                <span>or browse files. MP4, MOV or WebM, up to 2 GB.</span>
+                <strong>{busy ?? (staged.length ? 'Drop more clips to add them' : 'Drop a video to start')}</strong>
+                <span>
+                  or browse files. MP4, MOV or WebM, up to 2 GB. Pick several videos or photos to join
+                  them into one.
+                </span>
               </span>
               <span className={styles.dropButton} aria-hidden="true">
-                Choose a video
+                {staged.length ? 'Add clips' : 'Choose a video'}
               </span>
               <input
                 type="file"
-                accept="video/*"
+                accept="video/*,image/jpeg,image/png,image/webp"
+                multiple
                 aria-label="Video file"
                 disabled={!!busy}
                 onChange={(event) => {
-                  const file = event.target.files?.[0]
-                  if (file) onUpload(file)
+                  picked(event.target.files)
+                  event.target.value = '' // so picking the same file again still counts
                 }}
               />
             </label>
+            {staged.length > 0 && !busy && (
+              <section className={styles.staged} aria-label="Clips to join">
+                <p>
+                  {staged.length === 1
+                    ? 'Add at least one more clip to join, or upload this one on its own.'
+                    : `${staged.length} clips, joined in this order. You can reorder them later, until the first edit.`}
+                </p>
+                <ol>
+                  {staged.map((file, i) => (
+                    <li key={`${i}-${file.name}`}>
+                      <span className={styles.clipIndex}>{i + 1}</span>
+                      <span className={styles.clipName} title={file.name}>
+                        {file.name}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label={`Move ${file.name} earlier`}
+                        disabled={i === 0}
+                        onClick={() => move(i, i - 1)}
+                      >
+                        ↑
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Move ${file.name} later`}
+                        disabled={i === staged.length - 1}
+                        onClick={() => move(i, i + 1)}
+                      >
+                        ↓
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Remove ${file.name}`}
+                        onClick={() => setStaged(staged.filter((_, j) => j !== i))}
+                      >
+                        ✕
+                      </button>
+                    </li>
+                  ))}
+                </ol>
+                <div className={styles.stagedActions}>
+                  <button
+                    type="button"
+                    className={styles.join}
+                    disabled={staged.length > MAX_CLIPS}
+                    onClick={() => {
+                      onUpload(staged)
+                      setStaged([])
+                    }}
+                  >
+                    {staged.length === 1 ? 'Upload this clip' : `Join ${staged.length} clips`}
+                  </button>
+                  <button type="button" onClick={() => setStaged([])}>
+                    Clear
+                  </button>
+                  {staged.length > MAX_CLIPS && <span>At most {MAX_CLIPS} clips.</span>}
+                </div>
+              </section>
+            )}
             {error && (
               <p className={styles.error} role="alert">
                 {error}
