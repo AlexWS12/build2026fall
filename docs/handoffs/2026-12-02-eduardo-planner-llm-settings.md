@@ -3,14 +3,20 @@ author: eduardo
 date: 2026-12-02
 branch: eduardo/planner-llm-settings
 features: [R-1b]
-base: main @ 0835bc6
-head: 951f2b2
+base: v0.6.0 @ 0835bc6
+head: fc2b871
 status: ready for review
 ---
 
 # Planner LLM and Settings page on main, with a per-project cloud opt-in (D-031)
 
-Takes over two pieces of work that had stalled: Paul's R-1b planner code on `paul/r1b-planner-llm` (no PR; see his entry `docs/handoffs/2026-11-17-paul-r1b-planner-llm.md` on that branch) and Luis's Settings page in #86, which was stacked on Paul's branch. Both are rebuilt here on today's main instead of merged, because Paul's branch started 269 commits behind. Their code is credited with `Co-authored-by` in the commits. #86 is superseded by this PR.
+> **Heads-up: shared files.** Not posted to the team chat yet; the text to post is in the "Team heads-up" section of PR #98. This branch changes:
+> - **API routes:** `GET`/`PUT /api/settings`, `GET`/`PUT /api/projects/{id}/cloud`; the chat route uses the planner chosen in Settings. `openapi.json` and `frontend/src/api/` updated.
+> - **Storage layout:** `data/settings.json` and `projects/<id>/cloud.json` (new files only).
+> - **Dependencies:** the `llm` extra in `backend/pyproject.toml`, `backend/uv.lock`, and `.env.example`.
+> - **Planner:** `agent/planner.py`, `agent/llm.py`, `agent/models.py`, `vibe/settings.py` (now listed in `HANDOFF.md`'s Shared files).
+
+PR: #98. Takes over two pieces of work that had stalled: Paul's R-1b planner code on `paul/r1b-planner-llm` (no PR; see his entry `docs/handoffs/2026-11-17-paul-r1b-planner-llm.md` on that branch) and Luis's Settings page in #86, which was stacked on Paul's branch. Both are rebuilt here on today's main instead of merged, because Paul's branch started 269 commits behind. Their code is credited with `Co-authored-by` in the commits. #86 is closed, with a comment pointing to #98 (it can be reopened).
 
 ## What changed
 - **Planner LLM** (`backend/src/vibe/agent/`):
@@ -27,9 +33,9 @@ Takes over two pieces of work that had stalled: Paul's R-1b planner code on `pau
 - **Docs**: D-031 in `docs/ARCHITECTURE.md` (D-023 superseded, D-017 points to it), shared files in `HANDOFF.md`, a Sprint 7 row in `docs/ROADMAP.md`.
 
 ## How to check it
-- `cd backend && uv run pytest`: **3046 passed, 2 skipped** (2026-12-02, macOS arm64). `uv run ruff check`, `ruff format --check` and `python -m vibe.api --check` are clean.
+- `cd backend && uv run pytest`: **3046 passed, 2 skipped** (re-run at `fc2b871`, 2026-12-02, macOS arm64). `uv run ruff check`, `ruff format --check` and `python -m vibe.api --check` are clean.
 - `uv run --extra llm pytest tests/agent/test_providers.py` runs the adapter tests against the real SDKs (most skip without the extra).
-- `cd frontend && npm test`: **229 passed** (8 new for the dialog). `npm run typecheck`, `npm run lint` and `npm run build` are clean.
+- `cd frontend && npm test`: **229 passed** (8 new for the dialog; re-run at `fc2b871`). `npm run typecheck`, `npm run lint` and `npm run build` are clean.
 - In the browser (stub backend, `npm run dev`): the start screen shows cloud choices and keys locked; in a project, ticking the opt-in unlocks them and writes `cloud.json`, unticking locks them again and removes it. No console errors.
 - To try a planner: `cd backend && uv sync --inexact --extra llm`, restart the backend, open a project, pick a model in Settings (and allow cloud models for a cloud one), then type something the templates don't read, e.g. "make it silent please".
 
@@ -44,8 +50,8 @@ Takes over two pieces of work that had stalled: Paul's R-1b planner code on `pau
 - The SDKs are an optional extra, like the other optional pieces, so CI and teammates who don't use a cloud model don't install them.
 
 ## Next steps
-- Run one real request with a valid key (Claude or OpenAI) and with `ollama pull gemma4:e4b`, and note the result in the PR.
-- Post the shared-files heads-up (drafted in the PR description).
+- **Before merging #98:** run one real request with a valid key (Claude or OpenAI) or after `ollama pull gemma4:e4b` (a 6.6 GB download), and note the result in the PR. The Anthropic key in eduardo's `.env` was rejected (401).
+- Post the shared-files heads-up (text in PR #98's description), then get one approving review.
 - Re-run R-1b's benchmark on main's 19 tools if the planner's quality numbers matter for the demo.
 
 ## Gotchas
