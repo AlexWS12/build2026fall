@@ -78,23 +78,54 @@ class _Clip:
     photo: bool
 
 
-def join_clips(sources: Sequence[str | Path], out_path: str | Path) -> list[ClipSpan]:
+@dataclass(frozen=True)
+class Canvas:
+    """The frame size and rate every clip of a project is fitted to (its first clip's)."""
+
+    width: int
+    height: int
+    rate: Fraction
+
+    @classmethod
+    def of(cls, video: str | Path) -> "Canvas":
+        """The canvas a join starting with ``video`` gets, or the one a joined video has."""
+        info = probe(video)
+        width, height = encodable_size(info.width, info.height)
+        return cls(width, height, _output_rate(info))
+
+
+def join_clips(
+    sources: Sequence[str | Path], out_path: str | Path, canvas: Canvas | None = None
+) -> list[ClipSpan]:
     """Join ``sources``, in order, into an MP4 at ``out_path``; return each clip's span.
+
+    ``canvas``: the frame size and rate to fit every clip to; by default the first clip's.
+    Giving a project's own canvas keeps each clip's length the same in any order (F-62 phase 2).
 
     Raises ``JoinError`` for fewer than 2 or more than ``MAX_CLIPS`` clips, or if encoding
     fails, and the video layer's errors for a clip it can't read. Nothing is left at
     ``out_path`` on failure.
     """
-    out_path = Path(out_path)
-    if out_path.suffix.lower() != ".mp4":
-        raise JoinError(f"joined clips are .mp4 videos, got {out_path.name}")
     if not 2 <= len(sources) <= MAX_CLIPS:
         raise JoinError(f"a joined video takes 2 to {MAX_CLIPS} clips, got {len(sources)}")
+    return _join(sources, Path(out_path), canvas)
 
-    first = probe(sources[0])
-    rate = _output_rate(first)
+
+def render_clip(source: str | Path, out_path: str | Path, canvas: Canvas) -> ClipSpan:
+    """One clip alone, fitted to ``canvas`` as a join would fit it: its **segment**.
+
+    A project's clips are analysed as segments (F-62 phase 2), so boxes and times line up with
+    the joined video in any order. A photo becomes ``PHOTO_SECONDS`` of video, as in a join.
+    """
+    return _join([source], Path(out_path), canvas)[0]
+
+
+def _join(sources: Sequence[str | Path], out_path: Path, canvas: Canvas | None) -> list[ClipSpan]:
+    if out_path.suffix.lower() != ".mp4":
+        raise JoinError(f"joined clips are .mp4 videos, got {out_path.name}")
+    canvas = canvas or Canvas.of(sources[0])
+    rate, width, height = canvas.rate, canvas.width, canvas.height
     clips = [_plan(Path(s), rate) for s in sources]
-    width, height = encodable_size(first.width, first.height)
 
     spans, start = [], 0
     for clip in clips:

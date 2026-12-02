@@ -319,12 +319,18 @@ def execute_request(
     """
     from vibe.modules import ModuleError
     from vibe.modules.topics import topic_judge
-    from vibe.modules.transcribe import cached_transcript
+    from vibe.modules.transcribe import project_transcript
     from vibe.modules.vision import CacheError, project_describer, project_tracks
     from vibe.settings import judge_for
     from vibe.video import probe
 
-    duration = probe(storage.video_path(project.info.video)).duration
+    state = project.state()
+    # A multi-clip project's length is its clips' (F-62 phase 2): the timeline knows it, and
+    # probing would mean joining the clips in their current order first.
+    if state.clips:
+        duration = state.clips[-1].end
+    else:
+        duration = probe(storage.video_path(project.info.video)).duration
     unusable = False
     try:
         tracks = project_tracks(storage, project)
@@ -333,7 +339,7 @@ def execute_request(
         tracks, unusable = None, True
 
     try:
-        transcript = cached_transcript(storage, project.info.video)
+        transcript = project_transcript(storage, project, state=state)
     except ModuleError as exc:  # a corrupt cache file: the log names it, the tool asks to redo
         logger.warning("transcript for project %s can't be used: %s", project.id, exc)
         transcript = None
@@ -345,7 +351,7 @@ def execute_request(
         source=source,
         commit=commit,
         duration=duration,
-        clips=[(c.start, c.end) for c in project.info.clips] or None,
+        clips=[(c.start, c.end) for c in state.clips] or None,
         tracks=tracks,
         transcript=transcript,
         # Built lazily: on a backend with no description judge yet, only a request that

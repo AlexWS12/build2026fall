@@ -428,39 +428,65 @@ def test_a_multi_clip_project_lists_its_clips(store: Storage, clip: Path, tmp_pa
     assert [p.project_id for p in store.list_projects()] == [project.id]
 
 
-def test_set_clips_points_the_project_at_the_new_join(
+def test_added_clips_and_segments_are_storage_version_3(
     store: Storage, clip: Path, tmp_path: Path
 ) -> None:
     clips = two_clips(store, tmp_path)
     project = store.create_project(clip, clips=clips)
-    rejoined = tmp_path / "rejoined.mp4"
-    rejoined.write_bytes(b"the clips the other way round")
-    swapped = [
-        clips[1].model_copy(update={"start": 0.0}),
-        clips[0].model_copy(update={"start": 2.0}),
-    ]
-
-    updated = store.set_clips(project, rejoined, swapped)
+    project = store.set_segment(project, clips[0].clip_id, store.add_video(clip))
+    assert store.open_project(project.id).info.storage_version == 3
+    extra = tmp_path / "third.mp4"
+    extra.write_bytes(b"clip 3")
+    added = ClipRef(video=store.add_video(extra), start=0, duration=1.5)
+    project = store.add_clip(project, added)
 
     again = store.open_project(project.id)
-    assert again.info == updated.info
-    assert again.info.clips == swapped
-    assert store.video_path(again.info.video).read_bytes() == b"the clips the other way round"
+    assert again.info.added_clips == [added]
+    assert again.info.clip(added.clip_id) == added
+    assert again.info.clips[0].segment is not None
+    with pytest.raises(StorageError, match="already has"):
+        store.add_clip(again, added)
 
 
-def test_set_clips_refuses_a_single_clip_project(
+def test_a_multi_clip_project_without_phase_2_fields_is_still_version_2(
     store: Storage, clip: Path, tmp_path: Path
 ) -> None:
+    project = store.create_project(clip, clips=two_clips(store, tmp_path))
+    text = (project.dir / "project.json").read_text()
+    assert '"storage_version": 2' in text
+    assert "segment" not in text and "added_clips" not in text  # phase 1 code still opens it
+
+
+def test_the_timeline_header_lists_the_clips_it_was_made_with(
+    store: Storage, clip: Path, tmp_path: Path
+) -> None:
+    clips = two_clips(store, tmp_path)
+    project = store.create_project(clip, clips=clips)
+    header = project.timeline_path.read_text().splitlines()[0]
+    assert '"clips"' in header
+    assert [c.clip_id for c in project.state().clips] == [c.clip_id for c in clips]
+
+
+def test_a_phase_1_timeline_gets_its_clips_from_project_json(
+    store: Storage, clip: Path, tmp_path: Path
+) -> None:
+    clips = two_clips(store, tmp_path)
+    project = store.create_project(clip, clips=clips)
+    project.timeline_path.write_text('{"schema_version": 1}\n')  # as phase 1 wrote it
+    assert [c.clip_id for c in project.state().clips] == [c.clip_id for c in clips]
+
+
+def test_adding_a_clip_to_a_single_video_project_is_refused(store: Storage, clip: Path) -> None:
     project = store.create_project(clip)
-    with pytest.raises(StorageError, match="one clip"):
-        store.set_clips(project, clip, two_clips(store, tmp_path))
+    with pytest.raises(StorageError, match="one video"):
+        store.add_clip(project, ClipRef(video=project.info.video, start=0, duration=1))
 
 
 def test_a_newer_storage_version_is_refused(store: Storage, clip: Path) -> None:
     project = store.create_project(clip)
     path = project.dir / "project.json"
-    path.write_text(path.read_text().replace('"storage_version": 1', '"storage_version": 3'))
-    with pytest.raises(StorageError, match="storage_version 3"):
+    path.write_text(path.read_text().replace('"storage_version": 1', '"storage_version": 4'))
+    with pytest.raises(StorageError, match="storage_version 4"):
         store.open_project(project.id)
 
 

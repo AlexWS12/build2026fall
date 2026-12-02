@@ -12,9 +12,12 @@ from PIL import Image
 
 from vibe.api import projects
 from vibe.api.app import app
-from vibe.contract import Mute
+from vibe.contract import Track
+from vibe.modules.cache import write_json
+from vibe.modules.vision import clip_track_id, detector_tracks
 from vibe.storage import Storage
 from vibe.video import VideoReader
+from vibe.video.clips import segment
 from vibe.video.join import MAX_CLIPS, PHOTO_SECONDS
 
 
@@ -120,73 +123,251 @@ def test_too_many_clips_is_400(client: TestClient, dark: Path) -> None:
     assert str(MAX_CLIPS) in body["detail"]
 
 
+# --- Clips in another order, added or removed, before or after edits (phase 2, D-032) ------
+
+
 def ids(info: dict) -> list[str]:
     return [c["clip_id"] for c in info["clips"]]
 
 
-def test_reorder_joins_the_clips_again(
-    client: TestClient, storage: Storage, dark: Path, bright: Path
+def order(client: TestClient, project_id: str) -> list[str]:
+    return [c["clip_id"] for c in state(client, project_id)["clips"]]
+
+
+def brightness_now(client: TestClient, project_id: str, time: float, tmp_path: Path) -> float:
+    """Brightness of the video the player gets now, at ``time``."""
+    response = client.get(f"/api/projects/{project_id}/video")
+    assert response.status_code == 200
+    path = tmp_path / f"now-{project_id}-{time}.mp4"
+    path.write_bytes(response.content)
+    with VideoReader(path) as reader:
+        return float(reader.read_at(time).image.mean())
+
+
+def test_reorder_plays_the_clips_in_the_new_order(
+    client: TestClient, dark: Path, bright: Path, tmp_path: Path
 ) -> None:
-    info = upload(client, dark, bright)
+    info = upload(client, dark, bright)  # dark 0-1, bright 1-3
     pid = info["project_id"]
 
     response = client.put(f"/api/projects/{pid}/clips", json={"order": ids(info)[::-1]})
 
     assert response.status_code == 200, response.text
-    moved = response.json()
-    assert ids(moved) == ids(info)[::-1]
-    assert [(c["start"], c["duration"]) for c in moved["clips"]] == [(0, 2), (2, 1)]
-    assert moved["video"]["sha256"] != info["video"]["sha256"]
-    assert client.get(f"/api/projects/{pid}").json()["info"] == moved
-    assert brightness_at(storage, pid, 0.5) == pytest.approx(210, abs=6)
-    assert brightness_at(storage, pid, 2.5) == pytest.approx(40, abs=6)
+    made = response.json()["info"]["clips"]
+    assert ids({"clips": made}) == ids(info)  # as it was made: unchanged
+    assert all(c["segment"] is not None for c in made)  # each clip fitted alone, to join
+    assert response.json()["video"]["duration"] == pytest.approx(3, abs=0.05)
+    assert order(client, pid) == ids(info)[::-1]
+    assert [(c["start"], c["end"]) for c in state(client, pid)["clips"]] == [(0, 2), (2, 3)]
+    assert brightness_now(client, pid, 0.5, tmp_path) == pytest.approx(210, abs=6)
+    assert brightness_now(client, pid, 2.5, tmp_path) == pytest.approx(40, abs=6)
 
 
-def test_reorder_to_the_same_order_changes_nothing(
-    client: TestClient, dark: Path, bright: Path
+def test_edits_move_with_their_clip_and_undo_puts_everything_back(
+    client: TestClient, dark: Path, bright: Path, tmp_path: Path
+) -> None:
+    info = upload(client, dark, bright)
+    pid = info["project_id"]
+    assert ask(client, pid, "mute the first clip")["status"] == "applied"  # dark, 0-1
+
+    client.put(f"/api/projects/{pid}/clips", json={"order": ids(info)[::-1]})
+
+    [mute] = state(client, pid)["mutes"]
+    assert (mute["start"], mute["end"]) == (pytest.approx(2), pytest.approx(3))  # dark's place
+    assert client.post(f"/api/projects/{pid}/undo").status_code == 200
+    [mute] = state(client, pid)["mutes"]
+    assert (mute["start"], mute["end"]) == (0, pytest.approx(1))
+    assert order(client, pid) == ids(info)
+    assert brightness_now(client, pid, 0.5, tmp_path) == pytest.approx(40, abs=6)
+    detail = client.get(f"/api/projects/{pid}").json()
+    assert detail["info"]["video"] == info["video"]  # the order it was made in plays as before
+
+
+def test_reorder_to_the_same_order_writes_nothing(
+    client: TestClient, storage: Storage, dark: Path, bright: Path
 ) -> None:
     info = upload(client, dark, bright)
     response = client.put(f"/api/projects/{info['project_id']}/clips", json={"order": ids(info)})
     assert response.status_code == 200
-    assert response.json() == info
+    assert len(storage.open_project(info["project_id"]).log()) == 0
 
 
-def test_reorder_is_refused_once_the_timeline_has_an_edit(
-    client: TestClient, storage: Storage, dark: Path, bright: Path
-) -> None:
-    info = upload(client, dark, bright)
-    pid = info["project_id"]
-    storage.open_project(pid).append(Mute(request_id="req_1", source="user"))
-
-    response = client.put(f"/api/projects/{pid}/clips", json={"order": ids(info)[::-1]})
-
-    assert response.status_code == 400
-    assert "before the first edit" in response.json()["detail"]
-    assert storage.open_project(pid).info.model_dump(mode="json") == info
-
-
-@pytest.mark.parametrize("order", [[], ["clip_nope"], "dup"])
+@pytest.mark.parametrize("bad", [[], ["clip_nope"], "dup"])
 def test_reorder_needs_every_clip_once(
-    client: TestClient, dark: Path, bright: Path, order: list[str] | str
+    client: TestClient, dark: Path, bright: Path, bad: list[str] | str
 ) -> None:
     info = upload(client, dark, bright)
-    if order == "dup":
-        order = [ids(info)[0], ids(info)[0]]
-    response = client.put(f"/api/projects/{info['project_id']}/clips", json={"order": order})
+    if bad == "dup":
+        bad = [ids(info)[0], ids(info)[0]]
+    response = client.put(f"/api/projects/{info['project_id']}/clips", json={"order": bad})
     assert response.status_code == 400
     assert response.json()["detail"] == "the order must list every clip once"
 
 
-def test_reorder_a_single_clip_project_is_400(client: TestClient, dark: Path) -> None:
-    info = upload(client, dark)
-    response = client.put(f"/api/projects/{info['project_id']}/clips", json={"order": []})
+def test_a_single_video_project_has_no_clips_to_change(client: TestClient, dark: Path) -> None:
+    pid = upload(client, dark)["project_id"]
+    response = client.put(f"/api/projects/{pid}/clips", json={"order": []})
     assert response.status_code == 400
-    assert response.json()["detail"] == "this project has one clip"
+    assert response.json()["detail"] == "this project is one video, not clips"
+    files = {"file": (dark.name, dark.read_bytes(), "video/mp4")}
+    assert client.post(f"/api/projects/{pid}/clips", files=files).status_code == 400
 
 
 def test_reorder_an_unknown_project_is_404(client: TestClient) -> None:
     response = client.put("/api/projects/prj_nope/clips", json={"order": []})
     assert response.status_code == 404
+
+
+def test_remove_a_clip_and_undo_it(
+    client: TestClient, dark: Path, bright: Path, tmp_path: Path
+) -> None:
+    info = upload(client, dark, bright, dark)  # 0-1, 1-3, 3-4
+    pid = info["project_id"]
+    assert ask(client, pid, "mute the second clip")["status"] == "applied"
+
+    response = client.delete(f"/api/projects/{pid}/clips/{ids(info)[1]}")
+
+    assert response.status_code == 200, response.text
+    assert response.json()["video"]["duration"] == pytest.approx(2, abs=0.05)
+    assert state(client, pid)["mutes"] == []  # the mute went with its clip
+    assert order(client, pid) == [ids(info)[0], ids(info)[2]]
+    assert brightness_now(client, pid, 1.5, tmp_path) == pytest.approx(40, abs=6)
+    client.post(f"/api/projects/{pid}/undo")
+    assert order(client, pid) == ids(info)
+    [mute] = state(client, pid)["mutes"]
+    assert (mute["start"], mute["end"]) == (pytest.approx(1), pytest.approx(3))
+
+
+def test_the_last_clip_stays(client: TestClient, dark: Path, bright: Path) -> None:
+    info = upload(client, dark, bright)
+    pid = info["project_id"]
+    assert client.delete(f"/api/projects/{pid}/clips/{ids(info)[0]}").status_code == 200
+    response = client.delete(f"/api/projects/{pid}/clips/{ids(info)[1]}")
+    assert response.status_code == 400
+    assert "one clip at least" in response.json()["detail"]
+    assert client.delete(f"/api/projects/{pid}/clips/clip_nope").status_code == 404
+
+
+def test_add_a_clip_in_the_middle(
+    client: TestClient, storage: Storage, dark: Path, bright: Path, tmp_path: Path
+) -> None:
+    info = upload(client, dark, dark)  # 0-1, 1-2
+    pid = info["project_id"]
+    assert ask(client, pid, "mute the second clip")["status"] == "applied"
+
+    files = {"file": (bright.name, bright.read_bytes(), "video/mp4")}
+    response = client.post(f"/api/projects/{pid}/clips", files=files, data={"index": "1"})
+
+    assert response.status_code == 201, response.text
+    [added] = response.json()["info"]["added_clips"]
+    assert added["video"]["original_name"] == "bright.mp4"
+    assert added["duration"] == pytest.approx(2)
+    assert added["segment"] is not None
+    assert response.json()["info"]["storage_version"] == 3
+    assert order(client, pid) == [ids(info)[0], added["clip_id"], ids(info)[1]]
+    [mute] = state(client, pid)["mutes"]  # the second clip moved later to make room
+    assert (mute["start"], mute["end"]) == (pytest.approx(3), pytest.approx(4))
+    assert brightness_now(client, pid, 2.0, tmp_path) == pytest.approx(210, abs=6)
+    client.post(f"/api/projects/{pid}/undo")
+    assert order(client, pid) == ids(info)
+
+
+def test_clips_dont_move_while_boxes_drawn_by_hand_exist(
+    client: TestClient, storage: Storage, dark: Path, bright: Path
+) -> None:
+    info = upload(client, dark, bright)
+    project = storage.open_project(info["project_id"])
+    drawn = Track(
+        track_id="usr_1",
+        label="person",
+        source="user",
+        keyframes=[{"t": 0, "box": (0.1, 0.1, 0.5, 0.5), "conf": 1, "state": "user"}],
+    )
+    project.save_user_tracks([drawn])
+
+    response = client.put(
+        f"/api/projects/{info['project_id']}/clips", json={"order": ids(info)[::-1]}
+    )
+
+    assert response.status_code == 400
+    assert "drawn by hand" in response.json()["detail"]
+    assert len(project.log()) == 0
+
+
+# --- Analysis per clip: tracks and transcripts keep their clip in any order -----------------
+
+
+def cached_tracks(storage: Storage, sha256: str, t: float) -> None:
+    track = {
+        "track_id": "trk_k_1",
+        "label": "face",
+        "source": "detector",
+        "keyframes": [{"t": t, "box": [0.2, 0.2, 0.4, 0.4], "conf": 0.9, "state": "detected"}],
+    }
+    write_json(storage, sha256, "tracks", "test-key", [track])
+
+
+def test_tracks_come_from_each_clip_and_move_with_it(
+    client: TestClient, storage: Storage, dark: Path, bright: Path
+) -> None:
+    info = upload(client, dark, bright)  # dark 0-1, bright 1-3
+    pid = info["project_id"]
+    project = storage.open_project(pid)
+    assert detector_tracks(storage, project) is None  # nothing analysed yet
+    for clip_id in ids(info):
+        project, seg = segment(storage, project, clip_id)
+        cached_tracks(storage, seg.sha256, t=0.5)
+
+    before = {t.track_id: t.keyframes[0].t for t in detector_tracks(storage, project)}
+    client.put(f"/api/projects/{pid}/clips", json={"order": ids(info)[::-1]})
+    after = {
+        t.track_id: t.keyframes[0].t for t in detector_tracks(storage, storage.open_project(pid))
+    }
+
+    dark_id, bright_id = (clip_track_id(c, "trk_k_1") for c in ids(info))
+    assert before == {dark_id: 0.5, bright_id: 1.5}
+    assert after == {bright_id: 0.5, dark_id: 2.5}  # same ids, at the clips' new places
+    assert client.get(f"/api/projects/{pid}").json()["analysed"] is True
+
+
+def test_a_clip_without_analysis_means_no_analysis(
+    client: TestClient, storage: Storage, dark: Path, bright: Path
+) -> None:
+    info = upload(client, dark, bright)
+    project = storage.open_project(info["project_id"])
+    project, seg = segment(storage, project, ids(info)[0])
+    cached_tracks(storage, seg.sha256, t=0.5)
+    assert detector_tracks(storage, project) is None  # the second clip isn't analysed
+
+
+def test_the_transcript_is_put_together_from_the_clips(
+    client: TestClient, storage: Storage, dark: Path, bright: Path, monkeypatch
+) -> None:
+    info = upload(client, dark, bright)
+    pid = info["project_id"]
+    project = storage.open_project(pid)
+    words = {}
+    for clip_id, text in zip(ids(info), ["hello", "world"], strict=True):
+        project, seg = segment(storage, project, clip_id)
+        words[seg.sha256] = text
+    # The test clips have no sound; pretend they do, with one word each at 0.2 s.
+    import vibe.modules.transcribe as transcribe
+
+    def fake_cached(storage, video, model=transcribe.DEFAULT_MODEL):
+        word = transcribe.Word(start=0.2, end=0.4, text=words[video.sha256], probability=1)
+        segment_ = transcribe.Segment(start=0.2, end=0.4, text=word.text, words=[word])
+        return transcribe.Transcript(model=model, language="en", segments=[segment_])
+
+    monkeypatch.setattr(transcribe, "cached_transcript", fake_cached)
+    monkeypatch.setattr(transcribe, "probe", lambda path: type("I", (), {"audio": object()})())
+
+    client.put(f"/api/projects/{pid}/clips", json={"order": ids(info)[::-1]})
+    got = transcribe.project_transcript(storage, storage.open_project(pid))
+
+    assert [(s.text, s.start) for s in got.segments] == [
+        ("world", pytest.approx(0.2)),
+        ("hello", pytest.approx(2.2)),
+    ]
 
 
 # --- "the second clip" in chat (F-62) ------------------------------------------------------

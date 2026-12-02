@@ -1,9 +1,17 @@
 import { useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
-import type { ClipRef, Rule, TimelineState, Track } from '../api/types'
+import type { Rule, TimelineState, Track } from '../api/types'
 import { Panel } from './Panel'
 import { outputDuration } from './preview'
 import { fallbackDuration, formatAt, formatTime, fromScreen, keptRange, lanesOf, toScreen, type Lane } from './timeline'
 import styles from './TimelineView.module.css'
+
+/** One clip in the Clips lane: where it plays now and what it's called (F-62). */
+export interface ClipLaneItem {
+  clip_id: string
+  name: string
+  start: number
+  end: number
+}
 
 /** The trim handles move in tenths of a second, and never closer than that to each other. */
 const TRIM_STEP = 0.1
@@ -26,6 +34,8 @@ export function TimelineView({
   trimDisabled = false,
   clips,
   onReorderClips,
+  onRemoveClip,
+  onAddClip,
 }: {
   state: TimelineState | null
   /** Seconds of source video. Null until it's known. */
@@ -45,11 +55,15 @@ export function TimelineView({
   onTrim?: (start: number, end: number) => void
   /** True while the project is busy: the handles stay put and Trim waits. */
   trimDisabled?: boolean
-  /** A multi-clip project's clips, in order (F-62): drawn as a Clips lane. */
-  clips?: ClipRef[]
-  /** Put the clips in this order (clip ids). No move buttons without it, e.g. after the first
-   * edit, when the clips can't move any more. */
+  /** A multi-clip project's clips in their current order (F-62): drawn as a Clips lane. */
+  clips?: ClipLaneItem[]
+  /** Put the clips in this order (clip ids); edits move with their clips. No move buttons
+   * without it. */
   onReorderClips?: (order: string[]) => void
+  /** Take a clip out (undo brings it back). No remove buttons without it. */
+  onRemoveClip?: (clipId: string) => void
+  /** Add a clip at the end. No Add button without it. */
+  onAddClip?: (file: File) => void
 }) {
   const [handles, setHandles] = useState<{ key: string; start: number; end: number } | null>(null)
   /** Whether the mask lanes are shown one per target; null until the viewer picks. */
@@ -268,24 +282,41 @@ export function TimelineView({
             </span>
           </div>
         )}
-        {clips && clips.length > 1 && (
+        {clips && clips.length > 0 && (
           <div className={`${styles.lane} ${styles.clipLane}`}>
-            <span className={styles.laneName}>Clips</span>
+            <span className={styles.laneName}>
+              Clips
+              {onAddClip && (
+                <label className={styles.clipAdd} aria-disabled={trimDisabled}>
+                  +<span className={styles.visuallyHidden}>Add a clip</span>
+                  <input
+                    type="file"
+                    accept="video/*,image/jpeg,image/png,image/webp"
+                    aria-label="Add a clip"
+                    disabled={trimDisabled}
+                    onChange={(event) => {
+                      const file = event.target.files?.[0]
+                      event.target.value = ''
+                      if (file) onAddClip(file)
+                    }}
+                  />
+                </label>
+              )}
+            </span>
             <ol className={styles.clipTrack} aria-label="Clips">
               {clips.map((clip, i) => {
-                const name = clip.video.original_name
+                const name = clip.name
                 const swap = (j: number) => {
-                  // The server always sends ids; the generated type marks defaulted fields optional.
-                  const order = clips.map((c) => c.clip_id ?? '')
+                  const order = clips.map((c) => c.clip_id)
                   ;[order[i], order[j]] = [order[j], order[i]]
                   onReorderClips?.(order)
                 }
                 return (
                   <li
-                    key={clip.clip_id ?? i}
+                    key={clip.clip_id}
                     className={styles.clip}
-                    style={{ left: percent(clip.start), width: percent(clip.duration) }}
-                    title={`${i + 1}. ${name}: ${range(clip.start, clip.start + clip.duration)}`}
+                    style={{ left: percent(clip.start), width: percent(clip.end - clip.start) }}
+                    title={`${i + 1}. ${name}: ${range(clip.start, clip.end)}`}
                   >
                     <span className={styles.clipLabel}>
                       {i + 1}. {name}
@@ -309,6 +340,18 @@ export function TimelineView({
                           ›
                         </button>
                       </span>
+                    )}
+                    {onRemoveClip && clips.length > 1 && (
+                      <button
+                        type="button"
+                        className={styles.clipRemove}
+                        aria-label={`Remove ${name}`}
+                        title="Remove this clip and its edits (undo brings them back)"
+                        disabled={trimDisabled}
+                        onClick={() => onRemoveClip(clip.clip_id)}
+                      >
+                        ×
+                      </button>
                     )}
                   </li>
                 )

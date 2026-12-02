@@ -73,6 +73,8 @@ export interface paths {
         /**
          * Get Video
          * @description The source video as uploaded. Supports HTTP Range, so a ``<video>`` element can seek.
+         *
+         *     A multi-clip project's is its clips joined in their current order (F-62 phase 2).
          */
         get: operations["get_video_api_projects__project_id__video_get"];
         put?: never;
@@ -93,15 +95,43 @@ export interface paths {
         get?: never;
         /**
          * Reorder Clips
-         * @description Put a multi-clip project's clips in a new order (F-62): the clips are joined again.
+         * @description Put a multi-clip project's clips in a new order (F-62), before or after edits.
          *
-         *     Only before the first edit, since every edit refers to times in the joined video: once the
-         *     timeline has any op, even an undone one, this is 400. The new video needs its own analysis,
-         *     like a new upload.
+         *     Written as ``move_clip`` ops in one request, so undo puts the old order back, and every edit
+         *     moves with its clip (D-032). The clips are joined in the new order now, which takes a while.
          */
         put: operations["reorder_clips_api_projects__project_id__clips_put"];
-        post?: never;
+        /**
+         * Add Clip
+         * @description Add a clip (a video or a photo) to a multi-clip project at ``index`` (default: last).
+         *
+         *     It's fitted to the project's frame size and rate like the others, and comes in unedited.
+         *     An ``add_clip`` op, so undo takes it out again. A project made of one video can't take more
+         *     clips yet (that needs its video kept as a clip too): 400.
+         */
+        post: operations["add_clip_api_projects__project_id__clips_post"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{project_id}/clips/{clip_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Remove Clip
+         * @description Take a clip out of a multi-clip project, with every edit on it. A ``remove_clip`` op:
+         *     undo brings the clip and its edits back. A project keeps one clip at least (400).
+         */
+        delete: operations["remove_clip_api_projects__project_id__clips__clip_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -652,6 +682,13 @@ export interface components {
             /** Strength */
             strength?: number | null;
         };
+        /** Body_add_clip_api_projects__project_id__clips_post */
+        Body_add_clip_api_projects__project_id__clips_post: {
+            /** File */
+            file: string;
+            /** Index */
+            index?: number | null;
+        };
         /** Body_create_project_api_projects_post */
         Body_create_project_api_projects_post: {
             /** File */
@@ -719,13 +756,15 @@ export interface components {
         ClipOrder: {
             /**
              * Order
-             * @description Every clip id of the project, once, in the new order.
+             * @description Every clip id in play, once, in the new order.
              */
             order: string[];
         };
         /**
          * ClipRef
-         * @description One clip of a multi-clip project (F-62), and where it sits in the project's video.
+         * @description One clip of a multi-clip project (F-62), and where it sat when the project was made.
+         *
+         *     Where it plays now is the timeline's business: ``TimelineState.clips`` (phase 2, D-032).
          */
         ClipRef: {
             /** Clip Id */
@@ -734,7 +773,7 @@ export interface components {
             video: components["schemas"]["VideoRef"];
             /**
              * Start
-             * @description Seconds into the project's (joined) video.
+             * @description Seconds into the project's first joined video. 0 for an added clip.
              */
             start: number;
             /**
@@ -748,6 +787,20 @@ export interface components {
              * @default false
              */
             photo: boolean;
+            /** @description The clip alone at the project's frame size and rate, as it plays in any join: what is analysed (phase 2). Made when first needed. */
+            segment?: components["schemas"]["VideoRef"] | null;
+        };
+        /**
+         * ClipSpan
+         * @description Where one clip of a multi-clip project plays in project time (F-62), end excluded.
+         */
+        ClipSpan: {
+            /** Clip Id */
+            clip_id: string;
+            /** Start */
+            start: number;
+            /** End */
+            end: number;
         };
         /** CloudReply */
         CloudReply: {
@@ -1030,9 +1083,14 @@ export interface components {
             video: components["schemas"]["VideoRef"];
             /**
              * Clips
-             * @description A multi-clip project's clips, in order (F-62). Empty: one clip, `video`.
+             * @description A multi-clip project's clips in the order it was made with (F-62), which is the order of `video`. Empty: one clip, `video`. The current order is the timeline's.
              */
             clips?: components["schemas"]["ClipRef"][];
+            /**
+             * Added Clips
+             * @description Clips added after the project was made (F-62 phase 2), oldest first.
+             */
+            added_clips?: components["schemas"]["ClipRef"][];
         };
         /** ProjectRename */
         ProjectRename: {
@@ -1401,6 +1459,11 @@ export interface components {
             rule_provenance?: {
                 [key: string]: components["schemas"]["RuleSource"];
             };
+            /**
+             * Clips
+             * @description A multi-clip project's clips in their current order, in project time (F-62). Empty: the project is one video. Every time in this state is project time.
+             */
+            clips?: components["schemas"]["ClipSpan"][];
         };
         /** Track */
         Track: {
@@ -1720,7 +1783,74 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ProjectInfo"];
+                    "application/json": components["schemas"]["ProjectDetail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    add_clip_api_projects__project_id__clips_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_add_clip_api_projects__project_id__clips_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectDetail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    remove_clip_api_projects__project_id__clips__clip_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                clip_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectDetail"];
                 };
             };
             /** @description Validation Error */

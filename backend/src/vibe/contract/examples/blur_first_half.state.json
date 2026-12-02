@@ -20,5 +20,6 @@
   "mutes": [],
   "audio_filters": [],
   "rules": [],
-  "rule_provenance": {}
+  "rule_provenance": {},
+  "clips": []
 }

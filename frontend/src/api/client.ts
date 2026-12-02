@@ -33,8 +33,12 @@ export interface ApiClient {
    * project (F-62): the server joins them into one video and lists them in `info.clips`.
    */
   createProject(files: File[]): Promise<ProjectInfo>
-  /** Put a multi-clip project's clips in a new order; only before its first edit (F-62). */
-  reorderClips(projectId: string, order: string[]): Promise<ProjectInfo>
+  /** Put a multi-clip project's clips in a new order (F-62); edits move with their clips. */
+  reorderClips(projectId: string, order: string[]): Promise<ProjectDetail>
+  /** Add a clip to a multi-clip project at `index` (default: last). Undo takes it out. */
+  addClip(projectId: string, file: File, index?: number): Promise<ProjectDetail>
+  /** Take a clip out of a multi-clip project, with its edits. Undo brings it back. */
+  removeClip(projectId: string, clipId: string): Promise<ProjectDetail>
   /** Give a project a new name. */
   renameProject(projectId: string, name: string): Promise<ProjectInfo>
   /** Delete a project: its timeline, chat and exports. There is no undo. */
@@ -171,6 +175,14 @@ export const httpClient: ApiClient = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ order }),
     }),
+  addClip: (projectId, file, index) => {
+    const body = new FormData()
+    body.append('file', file)
+    if (index !== undefined) body.append('index', String(index))
+    return call(project(projectId, '/clips'), { method: 'POST', body })
+  },
+  removeClip: (projectId, clipId) =>
+    call(project(projectId, `/clips/${encodeURIComponent(clipId)}`), { method: 'DELETE' }),
   getProject: (projectId) => call(project(projectId)),
   videoUrl: (projectId) => project(projectId, '/video'),
   captionsUrl: (projectId, format, timing = 'output') =>

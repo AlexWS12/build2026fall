@@ -622,3 +622,65 @@
   opacity: 0.35;
   cursor: default;
 }
+
+/* Remove a clip (F-62 phase 2): same size as the move buttons, set apart on the right. */
+.clipRemove {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--muted);
+  line-height: 1;
+  cursor: pointer;
+}
+
+.clipRemove:hover:not(:disabled) {
+  color: var(--text);
+}
+
+.clipRemove:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+/* Add a clip: a "+" next to the lane's name, with the file picker inside it. */
+.clipAdd {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  margin-left: 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 0.85rem;
+  line-height: 1;
+  vertical-align: middle;
+  cursor: pointer;
+}
+
+.clipAdd[aria-disabled='true'] {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.clipAdd input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.visuallyHidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

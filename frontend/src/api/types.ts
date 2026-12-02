@@ -10,7 +10,8 @@ type Schemas = components['schemas']
 
 export type Health = Schemas['Health']
 export type VideoRef = Schemas['VideoRef']
-/** One clip of a multi-clip project (F-62), and where it sits in the joined video. */
+/** One clip of a multi-clip project (F-62): its file. Where it plays now is the timeline's
+ * `clips`, since clips can move after edits (phase 2). */
 export type ClipRef = Schemas['ClipRef']
 export type ProjectInfo = Schemas['ProjectInfo']
 export type ProjectDetail = Schemas['ProjectDetail']
@@ -124,6 +125,16 @@ export interface TimelineState {
   mutes: MuteSpan[]
   audio_filters: AudioFilterSpan[]
   rules: Rule[]
+  /** A multi-clip project's clips in their current order, in project time (F-62 phase 2).
+   * Missing or empty: the project is one video. */
+  clips?: ClipSpan[]
+}
+
+/** Where one clip plays now (F-62 phase 2, D-032). */
+export interface ClipSpan {
+  clip_id: string
+  start: number
+  end: number
 }
 
 /**

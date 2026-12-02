@@ -10,7 +10,7 @@ import { ReviewPanel } from './components/ReviewPanel'
 import { SettingsDialog } from './components/SettingsDialog'
 import { StatusBadge } from './components/StatusBadge'
 import { formatTime } from './components/timeline'
-import { TimelineView } from './components/TimelineView'
+import { TimelineView, type ClipLaneItem } from './components/TimelineView'
 import { Toolbar } from './components/Toolbar'
 import { TranscriptPanel } from './components/TranscriptPanel'
 import {
@@ -121,11 +121,14 @@ function App({ api = defaultClient }: { api?: ApiClient }) {
     )
   }
 
-  const { videoUrl } = project
+  // A multi-clip project's address follows its clip order (F-62 phase 2).
+  const videoUrl = withClipOrder(project.videoUrl, project.timeline)
   const measuredDuration = measured && measured.url === videoUrl ? measured.seconds : null
   const time = position && position.url === videoUrl ? position.seconds : 0
   const { video, info } = project.detail
-  const duration = video.duration || measuredDuration
+  // A multi-clip project's length is its clips', which an undo of a clip change moves too.
+  const clipsEnd = project.timeline.clips?.at(-1)?.end
+  const duration = clipsEnd ?? (video.duration || measuredDuration)
   const activity = session.status === 'open' ? busyLabel(session) : null
   const targets = project.tracks.length
   // A waiting cut or keep is shown as if applied, in the player and on the timeline (F-44).
@@ -272,17 +275,38 @@ function App({ api = defaultClient }: { api?: ApiClient }) {
           onHoverTrack={setHoveredTrack}
           onTrim={(start, end) => void commands.trim(start, end)}
           trimDisabled={!canSend(session)}
-          clips={project.detail.info.clips}
-          // Clips move only before the first edit: every edit's times refer to the joined video.
-          onReorderClips={
-            project.history.requests.length === 0 && !project.history.can_redo
-              ? (order) => void commands.reorderClips(order)
-              : undefined
-          }
+          clips={clipLane(project.detail.info, project.timeline)}
+          // Clips move, go and come in before or after edits: edits move with them (D-032).
+          onReorderClips={(order) => void commands.reorderClips(order)}
+          onRemoveClip={(clipId) => void commands.removeClip(clipId)}
+          onAddClip={(file) => void commands.addClip(file)}
         />
       </main>
     </div>
   )
+}
+
+/** The Clips lane: the clips in the timeline's current order, named by their files. */
+function clipLane(info: ProjectInfo, timeline: TimelineState): ClipLaneItem[] | undefined {
+  if (!timeline.clips?.length) return undefined
+  const files = [...(info.clips ?? []), ...(info.added_clips ?? [])]
+  return timeline.clips.map((span) => ({
+    ...span,
+    name: files.find((c) => c.clip_id === span.clip_id)?.video.original_name ?? 'clip',
+  }))
+}
+
+/**
+ * The address the player loads. A multi-clip project's video is its clips joined in their
+ * current order (F-62 phase 2), served at one address, so the order goes into it: a move, an
+ * undo or a redo then loads the new video instead of the browser's cached one.
+ */
+function withClipOrder(url: string, timeline: TimelineState): string {
+  if (!url || url.startsWith('blob:') || !timeline.clips?.length) return url
+  const order = timeline.clips.map((c) => c.clip_id).join(',')
+  let hash = 0
+  for (let i = 0; i < order.length; i++) hash = (Math.imul(hash, 31) + order.charCodeAt(i)) | 0
+  return `${url}${url.includes('?') ? '&' : '?'}order=${(hash >>> 0).toString(36)}`
 }
 
 /** A short key for the cuts and mutes in a timeline: it changes whenever they do. */

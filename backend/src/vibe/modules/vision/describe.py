@@ -633,5 +633,8 @@ def project_describer(
 ) -> VideoDescriber:
     """The ``ToolContext.describer`` for a project, next to ``project_tracks`` for its tracks.
     ``make`` builds the judge on first use (default: ``make_judge`` from the environment)."""
-    video = project.info.video
+    from vibe.video.clips import project_video  # imports the renderer's encoder
+
+    # The clips in their current order (F-62 phase 2): the tracks are in that order too.
+    video = project_video(storage, project)
     return VideoDescriber(storage, video.sha256, storage.video_path(video), judge, make=make)

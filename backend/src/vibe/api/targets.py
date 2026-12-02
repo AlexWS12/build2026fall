@@ -39,6 +39,7 @@ from vibe.api.projects import (
     _open,
     _refuse_while_waiting,
     _tracks,
+    _video,
 )
 from vibe.contract import Track, new_id
 from vibe.contract.common import EffectType, Model, TimeRange
@@ -211,7 +212,7 @@ def _follow_and_mask(
     assert body.box is not None
     try:
         followed = follow_box(
-            storage.video_path(project.info.video),
+            storage.video_path(_video(storage, project)),
             body.t,
             body.box,
             track_id=new_id("usr"),
