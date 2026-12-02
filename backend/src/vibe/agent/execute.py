@@ -31,6 +31,7 @@ from vibe.toolbox import (
     ToolSpec,
     TopicJudge,
     call_tool,
+    with_selection,
 )
 
 if TYPE_CHECKING:
@@ -195,6 +196,7 @@ def execute_plan(
     registry: Mapping[str, ToolSpec] = TOOLS,
     screen_time: bool | None = None,
     commit: bool = True,
+    selection: Sequence[Track] | None = None,
 ) -> Execution:
     """Run ``plan`` and write its ops to ``timeline``, all of them or none.
 
@@ -205,7 +207,8 @@ def execute_plan(
     tools know about the video (``ToolContext``): ``tracks=None`` means it was never analysed,
     so a step that looks for targets fails and nothing gets masked by guesswork. ``describer``
     looks at the video for ``find_by_description`` (F-13); without one that step fails too.
-    ``topics`` reads the transcript for ``find_topic`` (F-21), the same way.
+    ``topics`` reads the transcript for ``find_topic`` (F-21), the same way. ``selection`` is the
+    tracks the user pointed at (F-66): with it, ``selected_targets`` joins ``registry``.
 
     ``screen_time`` (default: for the agent's requests, not for hand edits): the plan's time
     ranges are what the user sees, earlier cuts taken out. They're turned into source time
@@ -214,6 +217,8 @@ def execute_plan(
     Raises ``PlanError`` for a plan the registry rejects (the planner validates before this, so
     that's a bug), and whatever the timeline raises when it can't be read or written.
     """
+    if selection is not None:
+        registry = with_selection(registry)
     errors = validate_plan(plan, registry)
     if errors:
         raise PlanError(f"can't run an invalid plan: {'; '.join(errors)}")
@@ -230,6 +235,7 @@ def execute_plan(
         transcript=transcript,
         describer=describer,
         topics=topics,
+        selection=selection,
     )
     screen = (
         ScreenTime(scratch.state(), duration)
@@ -308,6 +314,7 @@ def execute_request(
     request_id: str,
     source: Source = "agent",
     commit: bool = True,
+    selection: Sequence[str] | None = None,
 ) -> Execution:
     """Run a chat request's plan on a project, with what's known about its video.
 
@@ -331,6 +338,7 @@ def execute_request(
     except (CacheError, ValidationError) as exc:
         logger.warning("tracks for project %s can't be used: %s", project.id, exc)
         tracks, unusable = None, True
+    pointed = None if selection is None else _pointed(project, tracks, selection)
 
     try:
         transcript = cached_transcript(storage, project.info.video)
@@ -354,10 +362,21 @@ def execute_request(
         describer=project_describer(storage, project, make=lambda: judge_for(storage, project)),
         # The topic judge for VIBE_BACKEND; building it contacts no server.
         topics=topic_judge(),
+        selection=pointed,
     )
     if not done.ok and unusable:
         failed = done.steps[-1].tool
         # Only steps that read the tracks: find_topic also returns time ranges, from the transcript.
-        if TOOLS[failed].returns == "track_ids" or failed == "find_on_screen":
+        spec = TOOLS.get(failed)  # selected_targets isn't in TOOLS, and reads no analysis
+        if (spec is not None and spec.returns == "track_ids") or failed == "find_on_screen":
             return done.model_copy(update={"error": UNREADABLE_ANALYSIS})
     return done
+
+
+def _pointed(project: Project, tracks: Sequence[Track] | None, ids: Sequence[str]) -> list[Track]:
+    """The tracks behind the ids the user pointed at (F-66): from the analysis, or hand-drawn
+    (a box followed on a video never analysed has no analysis to be in). An id that's gone (a
+    preview accepted after a re-analysis) is dropped, so ``selected_targets`` refuses rather
+    than masking something else."""
+    by_id = {t.track_id: t for t in (*(tracks or ()), *project.user_tracks())}
+    return [by_id[i] for i in ids if i in by_id]

@@ -92,3 +92,8 @@ class ToolContext:
     topics: TopicJudge | None = None
     """Answers ``find_topic`` (F-21). ``None`` means nothing here can read for topics, so a
     topic request fails instead of guessing."""
+    selection: Sequence[Track] | None = None
+    """What the user pointed at with this request (F-66), for ``selected_targets``: a clicked or
+    matched track, or a box followed just now. Kept as tracks, not ids, so ``add_mask`` knows
+    them even on a video never analysed (``tracks`` is then ``None``). ``None`` means nothing was
+    pointed at, so "blur this" fails instead of guessing."""

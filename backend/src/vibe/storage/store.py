@@ -143,6 +143,13 @@ class PendingPreview(Model):
         ),
     )
     at: datetime
+    selection: list[str] | None = Field(
+        default=None,
+        description=(
+            "Track ids the user pointed at with the request (F-66), so the dry run and accept "
+            "plan the same targets. None: nothing was pointed at (or a file saved before this)."
+        ),
+    )
 
 
 def _safe(name: str, what: str) -> str:

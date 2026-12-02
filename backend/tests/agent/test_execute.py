@@ -632,3 +632,31 @@ def test_an_ambiguous_analysis_doesnt_take_over_a_topic_requests_reason(
 
     assert not done.ok and "no transcript yet" in (done.error or "")
     assert len(project.log()) == 0
+
+
+# --- What the user pointed at (F-66) ------------------------------------------------------
+
+SELECTED = plan(
+    ("s1", "selected_targets", {}),
+    ("s2", "add_mask", {"targets": {"$ref": "s1"}, "effect": {"type": "blur"}}),
+)
+
+
+def test_a_selection_is_passed_on_through_selected_targets() -> None:
+    log = OpLog()
+    done = run(SELECTED, log, selection=[t for t in TRACKS if t.track_id == PEOPLE[0]])
+    assert done.ok, done.error
+    assert list(log.state().masks) == [PEOPLE[0]]
+    assert done.steps[0].result == {"track_ids": [PEOPLE[0]], "count": 1}
+
+
+def test_selected_targets_is_not_a_tool_without_a_selection() -> None:
+    with pytest.raises(PlanError, match="unknown tool 'selected_targets'"):
+        run(SELECTED, OpLog())
+
+
+def test_an_empty_selection_masks_nothing() -> None:
+    log = OpLog()
+    done = run(SELECTED, log, selection=[])
+    assert not done.ok and "nothing is pointed at" in (done.error or "")
+    assert len(log) == 0

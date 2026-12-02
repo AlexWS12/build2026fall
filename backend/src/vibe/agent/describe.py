@@ -4,10 +4,12 @@ Deterministic and built only from the steps that ran: one sentence per edit, wit
 the tools returned, so a reply never claims an edit that isn't in the timeline.
 """
 
+from collections.abc import Sequence
 from typing import Any
 
 from vibe.agent.execute import Execution, StepReport
 from vibe.agent.plan import Plan, as_ref
+from vibe.contract import AddMask, Op
 from vibe.toolbox import UI_TOOLS
 
 _NOUNS = {
@@ -116,10 +118,19 @@ def _parts(verb: str, plan: Plan, step: StepReport, steps: dict[str, StepReport]
     return f"{verb} {part}{where} ({listed}).{left_out}"
 
 
-def _sentence(plan: Plan, step: StepReport, steps: dict[str, StepReport]) -> str:
+def _sentence(
+    plan: Plan, step: StepReport, steps: dict[str, StepReport], ops: Sequence[Op] = ()
+) -> str:
     args = step.args
     when = _when(args.get("time_range"))
     match step.tool:
+        case "add_mask" if _pointed_at(plan, step, steps):
+            effect = args["effect"]["type"]
+            tail = " with a black box" if effect == "box" else ""
+            # From the ops written, not the arguments: a hand-drawn box stays masked over the
+            # whole range even when asked to follow it, so only say "while on screen" if so.
+            follow = ", while it's on screen" if _shorter(ops, args) else ""
+            return f"{_MASKED.get(effect, 'Hid')} what you pointed at{tail}{follow} ({when})."
         case "add_mask":
             what = _counted(_label(plan, step, steps), len(args["targets"]))
             effect = args["effect"]["type"]
@@ -185,7 +196,7 @@ def describe(plan: Plan, done: Execution) -> str:
     """One sentence per edit step of a plan that ran, e.g. "Muted 0:00–0:05."."""
     steps = {s.step_id: s for s in done.steps}
     return " ".join(
-        _sentence(plan, s, steps) for s in done.steps if s.ok and UI_TOOLS[s.tool].kind == "edit"
+        _sentence(plan, s, steps, done.ops) for s in done.steps if s.ok and _is_edit(s.tool)
     )
 
 
@@ -203,3 +214,32 @@ def explain_failure(plan: Plan, done: Execution) -> str:
     if reason[-1] not in ".?!":
         reason += "."
     return f"I couldn't do that: {reason} Nothing was changed."
+
+
+def _is_edit(tool: str) -> bool:
+    """Query tools offered only with a selection (``selected_targets``) aren't in ``UI_TOOLS``."""
+    spec = UI_TOOLS.get(tool)
+    return spec is not None and spec.kind == "edit"
+
+
+def _pointed_at(plan: Plan, step: StepReport, steps: dict[str, StepReport]) -> bool:
+    """Whether a mask's targets came from ``selected_targets`` (F-66)."""
+    call = next(c for c in plan.calls if c.step_id == step.step_id)
+    source = steps.get(as_ref(call.args.get("targets")) or "")
+    return source is not None and source.tool == "selected_targets"
+
+
+def _shorter(ops: Sequence[Op], args: dict[str, Any]) -> bool:
+    """Whether a mask op for these targets covers less than the range asked for."""
+    asked = args.get("time_range") or {}
+    start, end = asked.get("start", 0), asked.get("end")
+    targets = set(args["targets"])
+    for op in ops:
+        if not isinstance(op, AddMask) or not targets & set(op.targets):
+            continue
+        span = op.time_range
+        if span is None:  # the whole clip
+            continue
+        if span.start > start or (span.end is not None and (end is None or span.end < end)):
+            return True
+    return False

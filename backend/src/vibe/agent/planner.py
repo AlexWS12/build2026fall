@@ -14,10 +14,17 @@ from pydantic import ValidationError
 
 from vibe.agent.grounding import confirm_question, invented_cuts
 from vibe.agent.plan import Clarify, Plan, PlannerResult
-from vibe.agent.templates import NOISE_WORDS, VOICE_WORDS, MixedTimeError, normalize, parse
+from vibe.agent.templates import (
+    NOISE_WORDS,
+    VOICE_WORDS,
+    MixedTimeError,
+    normalize,
+    parse,
+    points_at_something,
+)
 from vibe.agent.timeparse import TimeParseError
 from vibe.agent.validate import validate_plan
-from vibe.toolbox import TOOLS, ToolSpec
+from vibe.toolbox import TOOLS, ToolSpec, with_selection
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +35,23 @@ EXAMPLES = "'blur faces', 'mute 0:10 to 0:20' or 'cut the first 5 seconds'"
 
 NO_TEMPLATE = "no template matched"
 """The clarify reason when no template reads the request and there's no planner LLM."""
+
+NEEDS_SELECTION = "nothing pointed at"
+"""The clarify reason for "blur this" when the request carries no selection (F-66)."""
+
+NEEDS_SELECTION_QUESTION = (
+    "Which one do you mean? Point at it first: turn on Target mode, choose 'Point out', click "
+    "it or drag a box around it, then send the request again."
+)
+
+SELECTION_UNUSED = "selection not used"
+"""The clarify reason when the user pointed at something but the plan doesn't use it (F-66)."""
+
+SELECTION_UNUSED_QUESTION = (
+    "You pointed at something, but I can't tell what to do with it from that request. Say "
+    "something like 'blur this' or 'pixelate him until 0:30', or remove the selection to send "
+    "the request on its own."
+)
 
 INVENTED_CUT = "LLM-invented cut range"
 """The clarify reason when an LLM plan cuts at a time the user didn't give (``grounding``)."""
@@ -58,9 +82,24 @@ def plan_request(
     text: str,
     registry: Mapping[str, ToolSpec] = TOOLS,
     llm: LlmPlanner | None = None,
+    selection: bool = False,
+) -> PlannerResult:
+    """``selection``: the user pointed at something with this request (F-66). Then
+    ``selected_targets`` is offered, and a plan that doesn't use it is asked about instead of
+    quietly ignoring what they pointed at. Without one, "blur this" is asked about."""
+    if not selection:
+        return _plan(text, registry, llm, selection=False)
+    result = _plan(text, with_selection(registry), llm, selection=True)
+    if isinstance(result, Plan) and not any(c.tool == "selected_targets" for c in result.calls):
+        return Clarify(question=SELECTION_UNUSED_QUESTION, reason=SELECTION_UNUSED)
+    return result
+
+
+def _plan(
+    text: str, registry: Mapping[str, ToolSpec], llm: LlmPlanner | None, *, selection: bool
 ) -> PlannerResult:
     try:
-        plan = parse(text)
+        plan = parse(text, selected=selection)
     except MixedTimeError as exc:
         return Clarify(question=str(exc), reason="only part of the request has a time")
     except TimeParseError as exc:
@@ -69,10 +108,14 @@ def plan_request(
         errors = validate_plan(plan, registry)
         if not errors:
             return plan
-        if registry is TOOLS:  # the templates are written for it: a parser bug
+        if registry is TOOLS or selection:  # the templates are written for it: a parser bug
             raise PlanError(f"template plan for {text!r} is invalid: {errors}")
         # A different registry (a test's, or a future variant) may lack a tool the templates use.
         logger.error("template plan for %r rejected by the registry: %s", text, errors)
+    if not selection and points_at_something(text):
+        # Nothing on screen can stand for "him" without a selection: say how to point, before
+        # any model guesses from the words alone.
+        return Clarify(question=NEEDS_SELECTION_QUESTION, reason=NEEDS_SELECTION)
     if llm is None:
         return Clarify(question=_question_for(text), reason=NO_TEMPLATE)
     return plan_with_llm(text, registry, llm)
