@@ -3,6 +3,7 @@
 Layout (docs/ARCHITECTURE.md, "Storage"; decision D-014)::
 
     <data dir>/
+      settings.json                           the Settings page: models and API keys (mode 600)
       videos/<sha256>.<ext>                   each uploaded video, stored once
       cache/<sha256>/<kind>/<key>.json        AI analysis per video (tracks, transcript...); F-08
       projects/<project_id>/
@@ -10,6 +11,7 @@ Layout (docs/ARCHITECTURE.md, "Storage"; decision D-014)::
         timeline.jsonl                        the op log (contract file format)
         chat.jsonl                            the chat: one ChatRecord per line (made on first use)
         tracks.user.json                      tracks drawn or corrected by hand
+        cloud.json                            the cloud-model opt-in (D-017), only once given
         exports/                              rendered files
 
 Writes are atomic (temp file + rename), and an op or a chat record is appended as one line, so
@@ -76,6 +78,13 @@ class ChatRecord(Model):
         default_factory=list, description="The tool calls that ran, as the plan executor reports."
     )
     at: datetime
+
+
+class CloudOptIn(Model):
+    """A project's opt-in to cloud models (D-017): requests, transcript text and crops of people
+    may go to the provider of the model chosen in Settings. No file means no opt-in."""
+
+    allowed_at: datetime
 
 
 class PendingPreview(Model):
@@ -147,6 +156,32 @@ class Project:
     @property
     def pending_path(self) -> Path:
         return self.dir / "pending.json"
+
+    @property
+    def cloud_path(self) -> Path:
+        return self.dir / "cloud.json"
+
+    def cloud_opt_in(self) -> CloudOptIn | None:
+        """The project's cloud-model opt-in, or None. An unreadable file counts as none (fail
+        closed: nothing goes to the cloud)."""
+        if not self.cloud_path.is_file():
+            return None
+        try:
+            return CloudOptIn.model_validate_json(self.cloud_path.read_bytes())
+        except (OSError, ValidationError):
+            log.warning("project %s: cloud.json can't be read; cloud models stay off", self.id)
+            return None
+
+    def cloud_allowed(self) -> bool:
+        return self.cloud_opt_in() is not None
+
+    def set_cloud_allowed(self, allowed: bool) -> None:
+        if allowed:
+            if not self.cloud_allowed():
+                opt_in = CloudOptIn(allowed_at=datetime.now(UTC))
+                _atomic_write(self.cloud_path, opt_in.model_dump_json(indent=2) + "\n")
+        else:
+            self.cloud_path.unlink(missing_ok=True)
 
     @property
     def user_tracks_path(self) -> Path:

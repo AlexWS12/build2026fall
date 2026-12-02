@@ -35,7 +35,7 @@ import logging
 import re
 import tempfile
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -47,9 +47,11 @@ from pydantic import Field, ValidationError
 
 from vibe import config
 from vibe.agent import (
+    NO_TEMPLATE,
     Clarify,
     Execution,
     LlmError,
+    LlmPlanner,
     Plan,
     PlanError,
     StepReport,
@@ -92,6 +94,7 @@ from vibe.render import (
     to_srt,
     to_vtt,
 )
+from vibe.settings import PlannerUnavailable, SettingsError, planner_for
 from vibe.storage import ChatRecord, PendingPreview, Project, ProjectInfo, Storage, StorageError
 from vibe.toolbox import UI_TOOLS
 from vibe.video import FrameIndex, NoAudioStream, VideoError, VideoInfo, probe
@@ -148,6 +151,23 @@ def get_storage() -> Storage:
 
 
 StorageDep = Annotated[Storage, Depends(get_storage)]
+
+PlannerFactory = Callable[[Storage, Project], LlmPlanner | None]
+
+
+NO_PLANNER_HINT = (
+    "No planner model is chosen, so I only understand commands like these. To ask in your own "
+    "words, pick a planner model in Settings (the gear)."
+)
+
+
+def get_planners() -> PlannerFactory:
+    """Builds the planner LLM for one request in a project, from Settings and the project's
+    cloud opt-in (``vibe.settings.planner_for``). Tests override this dependency with a fake."""
+    return lambda storage, project: planner_for(storage.root, project)
+
+
+PlannersDep = Annotated[PlannerFactory, Depends(get_planners)]
 
 
 class ChatRequest(Model):
@@ -418,18 +438,38 @@ def get_video(project_id: str, storage: StorageDep) -> FileResponse:
 
 
 @router.post("/{project_id}/requests")
-def send_request(project_id: str, body: ChatRequest, storage: StorageDep) -> ChatReply:
+def send_request(
+    project_id: str, body: ChatRequest, storage: StorageDep, planners: PlannersDep
+) -> ChatReply:
     """Plan a chat request, run the plan, and reply. 409 if the project is already handling one.
 
     ``applied`` means every op of the plan is in the timeline. A step the toolbox refuses gives
-    ``not_applied`` and writes nothing.
+    ``not_applied`` and writes nothing. The templates plan first; what they can't read goes to
+    the planner LLM chosen in Settings. If that model can't be used here (a cloud model without
+    the project's opt-in, no key), the reply says why instead of falling back quietly.
     """
     project = _open(storage, project_id)
     with _one_request_at_a_time(project.id):
         _refuse_while_waiting(project, "before the next request")
         request_id = new_id("r")
+        unavailable: str | None = None
         try:
-            result = plan_request(body.text)
+            llm = planners(storage, project)
+        except (PlannerUnavailable, SettingsError) as e:
+            logger.warning("planner LLM unavailable for %s: %s", request_id, e)
+            llm, unavailable = None, str(e)
+        try:
+            result = plan_request(body.text, llm=llm)
+            if unavailable and isinstance(result, Clarify) and result.reason == NO_TEMPLATE:
+                result = Clarify(
+                    question=f"I can't plan that without the planner model: {unavailable}.",
+                    reason="planner LLM unavailable",
+                )
+            elif llm is None and isinstance(result, Clarify) and result.reason == NO_TEMPLATE:
+                # No planner chosen: say so, or the user can't tell why it isn't asked.
+                result = Clarify(
+                    question=f"{result.question} {NO_PLANNER_HINT}", reason=NO_TEMPLATE
+                )
         except LlmError as e:
             logger.warning("planner LLM failed for %s: %s", request_id, e)
             raise HTTPException(

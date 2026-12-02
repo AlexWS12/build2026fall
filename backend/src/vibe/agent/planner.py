@@ -12,6 +12,7 @@ from typing import Any, Protocol
 
 from pydantic import ValidationError
 
+from vibe.agent.grounding import confirm_question, invented_cuts
 from vibe.agent.plan import Clarify, Plan, PlannerResult
 from vibe.agent.templates import NOISE_WORDS, VOICE_WORDS, MixedTimeError, normalize, parse
 from vibe.agent.timeparse import TimeParseError
@@ -24,6 +25,12 @@ LLM_ATTEMPTS = 2
 """The first plan plus one retry with the validation error."""
 
 EXAMPLES = "'blur faces', 'mute 0:10 to 0:20' or 'cut the first 5 seconds'"
+
+NO_TEMPLATE = "no template matched"
+"""The clarify reason when no template reads the request and there's no planner LLM."""
+
+INVENTED_CUT = "LLM-invented cut range"
+"""The clarify reason when an LLM plan cuts at a time the user didn't give (``grounding``)."""
 
 
 class PlanError(RuntimeError):
@@ -38,7 +45,8 @@ class LlmError(RuntimeError):
 class LlmPlanner(Protocol):
     """Writes a whole plan as JSON in one call. ``error`` is set on the retry.
 
-    Raise ``LlmError`` for provider failures.
+    Returns ``{"calls": [...]}`` (a plan), or ``{"clarify": "<question>"}`` when the request
+    can't be planned without guessing. Raise ``LlmError`` for provider failures.
     """
 
     def plan(
@@ -66,11 +74,23 @@ def plan_request(
         # A different registry (a test's, or a future variant) may lack a tool the templates use.
         logger.error("template plan for %r rejected by the registry: %s", text, errors)
     if llm is None:
-        return Clarify(question=_question_for(text), reason="no template matched")
-    return _plan_with_llm(text, registry, llm)
+        return Clarify(question=_question_for(text), reason=NO_TEMPLATE)
+    return plan_with_llm(text, registry, llm)
 
 
-def _plan_with_llm(text: str, registry: Mapping[str, ToolSpec], llm: LlmPlanner) -> PlannerResult:
+def plan_with_llm(
+    text: str,
+    registry: Mapping[str, ToolSpec],
+    llm: LlmPlanner,
+    *,
+    confirm_cuts: bool = True,
+) -> PlannerResult:
+    """The LLM half of ``plan_request``, without the templates. An invalid plan is retried once
+    with the errors; a question from the LLM is passed to the user as is.
+
+    A valid plan that cuts or keeps at a time the user didn't give comes back as a question
+    instead, so nothing is cut on the LLM's guess. ``confirm_cuts=False`` turns that off, to
+    score the model's own plan (R-1b's benchmark)."""
     failures: list[str] = []
     for _ in range(LLM_ATTEMPTS):
         try:
@@ -82,6 +102,11 @@ def _plan_with_llm(text: str, registry: Mapping[str, ToolSpec], llm: LlmPlanner)
                 f"{EXAMPLES}.",
                 reason="LLM call failed",
             )
+        if isinstance(raw, Mapping) and "clarify" in raw:
+            question = raw["clarify"]
+            if isinstance(question, str) and question.strip():
+                return Clarify(question=question.strip(), reason="LLM asked")
+            raw = {k: v for k, v in raw.items() if k != "clarify"}
         try:
             plan = Plan.model_validate(raw)
         except ValidationError as exc:
@@ -89,6 +114,9 @@ def _plan_with_llm(text: str, registry: Mapping[str, ToolSpec], llm: LlmPlanner)
             continue
         errors = validate_plan(plan, registry)
         if not errors:
+            if confirm_cuts and (invented := invented_cuts(text, plan)):
+                logger.info("LLM plan for %r cuts at times not given: %s", text, invented)
+                return Clarify(question=confirm_question(invented, plan), reason=INVENTED_CUT)
             return plan
         failures.append("; ".join(errors))
     logger.warning("LLM plan for %r invalid twice: %s", text, failures)

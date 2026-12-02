@@ -38,7 +38,7 @@ import struct
 import urllib.error
 import urllib.request
 import zlib
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from urllib.parse import urlsplit
 
 import numpy as np
@@ -229,6 +229,7 @@ class AnthropicJudge(Judge):
         max_side: int = MAX_SIDE,
         max_tokens: int = 256,
         effort: str = "low",
+        api_key: str | None = None,
     ) -> None:
         if not model:
             raise ValueError("a VLM judge needs a model name")
@@ -246,7 +247,8 @@ class AnthropicJudge(Judge):
                 "the Claude description judge needs the anthropic package in the environment"
             ) from e
         self._errors = anthropic.APIError
-        self.client = anthropic.Anthropic(timeout=timeout, max_retries=2)
+        # Given no key, the SDK reads ANTHROPIC_API_KEY. The key isn't a setting: it's not cached.
+        self.client = anthropic.Anthropic(api_key=api_key, timeout=timeout, max_retries=2)
         self.model, self.max_side = model, max_side
         self.max_tokens, self.effort = max_tokens, effort
 
@@ -277,15 +279,32 @@ class AnthropicJudge(Judge):
         return parse_verdict("".join(b.text for b in message.content if b.type == "text"))
 
 
-def anthropic_judge(model: str) -> AnthropicJudge:
-    """The Claude judge, only if ``VIBE_VLM_ALLOW_CLOUD=1`` says the crops may leave this
-    machine (D-017 treats them as media that stay local)."""
-    if os.environ.get(CLOUD_OPT_IN, "") != "1":
-        raise DescribeError(
-            f"VIBE_VLM_MODEL={model!r} sends the crops of people to Anthropic's servers, and "
-            f"D-017 keeps media local. If you accept that for this footage, set {CLOUD_OPT_IN}=1."
-        )
-    return AnthropicJudge(model)
+def _cloud_allowed(allow_cloud: bool | None) -> bool:
+    """The app passes the project's opt-in (D-017, per project); the CLI reads
+    ``VIBE_VLM_ALLOW_CLOUD``."""
+    return allow_cloud if allow_cloud is not None else os.environ.get(CLOUD_OPT_IN, "") == "1"
+
+
+def _not_allowed(model: str, who: str, allow_cloud: bool | None) -> DescribeError:
+    how = (
+        "allow cloud models for this project in Settings"
+        if allow_cloud is not None
+        else f"set {CLOUD_OPT_IN}=1"
+    )
+    return DescribeError(
+        f"the description judge {model!r} sends crops of people to {who}, and D-017 keeps media "
+        f"local. If you accept that for this footage, {how}."
+    )
+
+
+def anthropic_judge(
+    model: str, *, api_key: str | None = None, allow_cloud: bool | None = None
+) -> AnthropicJudge:
+    """The Claude judge, only if the crops may leave this machine (D-017 treats them as media
+    that stay local): the project's opt-in, or ``VIBE_VLM_ALLOW_CLOUD=1`` outside the app."""
+    if not _cloud_allowed(allow_cloud):
+        raise _not_allowed(model, "Anthropic's servers", allow_cloud)
+    return AnthropicJudge(model, api_key=api_key)
 
 
 OPENAI_PREFIXES = ("gpt-",)
@@ -311,6 +330,7 @@ class OpenAIJudge(Judge):
         max_side: int = MAX_SIDE,
         max_tokens: int = 256,
         reasoning_effort: str = "none",
+        api_key: str | None = None,
     ) -> None:
         if not model:
             raise ValueError("a VLM judge needs a model name")
@@ -327,10 +347,11 @@ class OpenAIJudge(Judge):
             raise DescribeError(
                 "the OpenAI description judge needs the openai package in the environment"
             ) from e
-        key = os.environ.get("OPENAI_API_KEY")
+        key = api_key or os.environ.get("OPENAI_API_KEY")
         if not key:
             raise DescribeError(
-                "the OpenAI description judge needs OPENAI_API_KEY in the environment"
+                "the OpenAI description judge needs an OpenAI API key: add it in Settings, or "
+                "set OPENAI_API_KEY"
             )
         self._errors = openai.APIError
         self.client = openai.OpenAI(api_key=key, timeout=timeout, max_retries=2)
@@ -363,15 +384,13 @@ class OpenAIJudge(Judge):
         return parse_verdict(response.choices[0].message.content or "")
 
 
-def openai_judge(model: str) -> OpenAIJudge:
-    """The OpenAI judge, only if ``VIBE_VLM_ALLOW_CLOUD=1`` says the crops may leave this
-    machine (D-017 treats them as media that stay local)."""
-    if os.environ.get(CLOUD_OPT_IN, "") != "1":
-        raise DescribeError(
-            f"VIBE_VLM_MODEL={model!r} sends the crops of people to OpenAI's servers, and "
-            f"D-017 keeps media local. If you accept that for this footage, set {CLOUD_OPT_IN}=1."
-        )
-    return OpenAIJudge(model)
+def openai_judge(
+    model: str, *, api_key: str | None = None, allow_cloud: bool | None = None
+) -> OpenAIJudge:
+    """The OpenAI judge, under the same opt-in as :func:`anthropic_judge`."""
+    if not _cloud_allowed(allow_cloud):
+        raise _not_allowed(model, "OpenAI's servers", allow_cloud)
+    return OpenAIJudge(model, api_key=api_key)
 
 
 def _detail(error: urllib.error.HTTPError) -> str:
@@ -381,11 +400,21 @@ def _detail(error: urllib.error.HTTPError) -> str:
         return str(error.reason)
 
 
-def vlm_judge(backend: Backend) -> Judge:
-    """The judge for the ``local`` or ``remote`` backend, from ``VIBE_VLM_MODEL`` and
-    ``VIBE_VLM_URL``. Raises :class:`DescribeError` if it isn't set up or the URL is somewhere
-    the crops may not go (see the module docstring)."""
-    model = config.vlm_model()
+def vlm_judge(
+    backend: Backend,
+    *,
+    model: str | None = None,
+    url: str | None = None,
+    keys: Mapping[str, str] | None = None,
+    allow_cloud: bool | None = None,
+) -> Judge:
+    """The judge for the ``local`` or ``remote`` backend. The app passes what Settings chose
+    (``vibe.settings.judge_for``) and the project's cloud opt-in; anything not passed comes from
+    ``VIBE_VLM_MODEL``, ``VIBE_VLM_URL``, the key variables and ``VIBE_VLM_ALLOW_CLOUD``. Raises
+    :class:`DescribeError` if it isn't set up or the URL is somewhere the crops may not go (see
+    the module docstring)."""
+    keys = keys or {}
+    model = model or config.vlm_model()
     if model is None:
         raise DescribeError(
             f"the {backend!r} description judge needs a model: set VIBE_VLM_MODEL (and "
@@ -393,10 +422,10 @@ def vlm_judge(backend: Backend) -> Judge:
             "Proposed. Set VIBE_BACKEND=stub for clothing colours only."
         )
     if model.startswith(ANTHROPIC_PREFIX):
-        return anthropic_judge(model)
+        return anthropic_judge(model, api_key=keys.get("anthropic"), allow_cloud=allow_cloud)
     if model.startswith(OPENAI_PREFIXES):
-        return openai_judge(model)
-    url = config.vlm_url()
+        return openai_judge(model, api_key=keys.get("openai"), allow_cloud=allow_cloud)
+    url = url or config.vlm_url()
     parts = urlsplit(url)
     if parts.scheme not in {"http", "https"} or not parts.hostname:
         raise DescribeError(f"VIBE_VLM_URL must be http(s)://host[:port], got {url!r}")

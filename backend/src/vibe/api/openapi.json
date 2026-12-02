@@ -159,7 +159,7 @@
           "projects"
         ],
         "summary": "Send Request",
-        "description": "Plan a chat request, run the plan, and reply. 409 if the project is already handling one.\n\n``applied`` means every op of the plan is in the timeline. A step the toolbox refuses gives\n``not_applied`` and writes nothing.",
+        "description": "Plan a chat request, run the plan, and reply. 409 if the project is already handling one.\n\n``applied`` means every op of the plan is in the timeline. A step the toolbox refuses gives\n``not_applied`` and writes nothing. The templates plan first; what they can't read goes to\nthe planner LLM chosen in Settings. If that model can't be used here (a cloud model without\nthe project's opt-in, no key), the reply says why instead of falling back quietly.",
         "operationId": "send_request_api_projects__project_id__requests_post",
         "parameters": [
           {
@@ -1122,6 +1122,160 @@
         }
       }
     },
+    "/api/settings": {
+      "get": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Get Settings",
+        "operationId": "get_settings_api_settings_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsReply"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Put Settings",
+        "description": "Save the Settings page. The change is checked first by building the planner and the judge\nwith it (no network call); a choice that can't work (unknown model, no key, no SDK, a bad\nURL, a value the environment sets) is a 422 with the reason, and nothing is saved.\n\nA cloud model is checked as if allowed: whether a project may use it is that project's\nopt-in (``PUT /api/projects/{id}/cloud``), checked on every request.",
+        "operationId": "put_settings_api_settings_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SettingsUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsReply"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/cloud": {
+      "get": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Get Cloud",
+        "operationId": "get_cloud_api_projects__project_id__cloud_get",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudReply"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Put Cloud",
+        "description": "Allow or stop cloud models in this project (D-017: off by default). Allowing means the\nproject's requests and transcript text may go to the chosen planner's provider, and crops of\nits people to a cloud description judge. Only for footage whose recorded consent covers it.",
+        "operationId": "put_cloud_api_projects__project_id__cloud_put",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CloudUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudReply"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/health": {
       "get": {
         "summary": "Health",
@@ -1352,6 +1506,47 @@
         ],
         "title": "ChatRequest"
       },
+      "CloudReply": {
+        "properties": {
+          "allowed": {
+            "type": "boolean",
+            "title": "Allowed",
+            "description": "Cloud models may be used in this project: requests, transcript text and crops of people may go to the chosen model's provider (D-017)."
+          },
+          "allowed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Allowed At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "allowed"
+        ],
+        "title": "CloudReply"
+      },
+      "CloudUpdate": {
+        "properties": {
+          "allowed": {
+            "type": "boolean",
+            "title": "Allowed"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "allowed"
+        ],
+        "title": "CloudUpdate"
+      },
       "Effect": {
         "properties": {
           "type": {
@@ -1559,6 +1754,47 @@
         ],
         "title": "HistoryReply"
       },
+      "KeyStatus": {
+        "properties": {
+          "set": {
+            "type": "boolean",
+            "title": "Set"
+          },
+          "hint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hint",
+            "description": "The key's last four characters, e.g. '…a1b2'."
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "settings",
+                  "environment"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "set"
+        ],
+        "title": "KeyStatus"
+      },
       "Keyframe": {
         "properties": {
           "t": {
@@ -1655,6 +1891,43 @@
           "effect"
         ],
         "title": "MaskSpan"
+      },
+      "ModelOption": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id",
+            "description": "What to save: a planner model id, or a judge model name."
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "provider": {
+            "type": "string",
+            "enum": [
+              "anthropic",
+              "openai",
+              "gemini",
+              "local"
+            ],
+            "title": "Provider"
+          },
+          "cloud": {
+            "type": "boolean",
+            "title": "Cloud",
+            "description": "Sends data to the provider: needs the project's opt-in."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "label",
+          "provider",
+          "cloud"
+        ],
+        "title": "ModelOption"
       },
       "MuteSpan": {
         "properties": {
@@ -2102,6 +2375,187 @@
         ],
         "title": "Segment",
         "description": "Same field names as F-09's ``SpeechSegment``; ``speaker`` comes with F-32."
+      },
+      "Setting": {
+        "properties": {
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "settings",
+                  "environment"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source",
+            "description": "Saved on this page, or set in the environment the server started with (then it can't be changed here). Null when unset."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "value",
+          "source"
+        ],
+        "title": "Setting"
+      },
+      "SettingsReply": {
+        "properties": {
+          "planner": {
+            "$ref": "#/components/schemas/Setting",
+            "description": "Planner model id; null means templates only."
+          },
+          "planner_options": {
+            "items": {
+              "$ref": "#/components/schemas/ModelOption"
+            },
+            "type": "array",
+            "title": "Planner Options"
+          },
+          "judge": {
+            "$ref": "#/components/schemas/Setting",
+            "description": "Description judge model; null means none chosen."
+          },
+          "judge_options": {
+            "items": {
+              "$ref": "#/components/schemas/ModelOption"
+            },
+            "type": "array",
+            "title": "Judge Options"
+          },
+          "ollama_url": {
+            "$ref": "#/components/schemas/Setting",
+            "description": "The Ollama server for local models."
+          },
+          "local_models_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Local Models Error",
+            "description": "Why the Ollama server's models couldn't be listed, when they couldn't."
+          },
+          "keys": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/KeyStatus"
+            },
+            "propertyNames": {
+              "enum": [
+                "anthropic",
+                "openai",
+                "gemini"
+              ]
+            },
+            "type": "object",
+            "title": "Keys"
+          },
+          "model_backend": {
+            "type": "string",
+            "enum": [
+              "stub",
+              "local",
+              "remote"
+            ],
+            "title": "Model Backend",
+            "description": "VIBE_BACKEND: with 'stub' the judge is the colour stub, whatever is chosen."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "planner",
+          "planner_options",
+          "judge",
+          "judge_options",
+          "ollama_url",
+          "keys",
+          "model_backend"
+        ],
+        "title": "SettingsReply"
+      },
+      "SettingsUpdate": {
+        "properties": {
+          "planner": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Planner",
+            "description": "Planner model id; null for templates only."
+          },
+          "judge": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Judge",
+            "description": "Description judge model; null for none."
+          },
+          "ollama_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ollama Url",
+            "description": "Null for the default server."
+          },
+          "keys": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "propertyNames": {
+              "enum": [
+                "anthropic",
+                "openai",
+                "gemini"
+              ]
+            },
+            "type": "object",
+            "title": "Keys",
+            "description": "Keys to change: a key saves it, an empty string removes it, null or missing keeps it."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "SettingsUpdate"
       },
       "Span": {
         "properties": {

@@ -1,4 +1,5 @@
 import type {
+  CloudReply,
   AnalysisReply,
   ChatRecord,
   ChatReply,
@@ -14,6 +15,8 @@ import type {
   TargetRequest,
   TimelineState,
   TracksReply,
+  SettingsReply,
+  SettingsUpdate,
   Transcript,
 } from './types'
 
@@ -70,6 +73,14 @@ export interface ApiClient {
   exportVideo(projectId: string): Promise<ExportReply>
   /** The video's transcript, made on the server if it isn't cached yet (slow the first time). */
   transcribe(projectId: string): Promise<Transcript>
+  /** Which models plan and judge, the Ollama server, and whether each cloud key is set. */
+  getSettings(): Promise<SettingsReply>
+  /** Save settings; the server checks them first and refuses (422) any that can't work. */
+  saveSettings(update: SettingsUpdate): Promise<SettingsReply>
+  /** Whether this project allows cloud models (D-017: off by default). */
+  getCloud(projectId: string): Promise<CloudReply>
+  /** Allow or stop cloud models in this project. */
+  setCloud(projectId: string, allowed: boolean): Promise<CloudReply>
 }
 
 export class ApiError extends Error {
@@ -122,6 +133,12 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
 const project = (projectId: string, rest = '') =>
   `/api/projects/${encodeURIComponent(projectId)}${rest}`
 const post = <T>(path: string) => call<T>(path, { method: 'POST' })
+const put = <T>(path: string, body: unknown) =>
+  call<T>(path, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
 
 export const httpClient: ApiClient = {
   health: () => call('/api/health'),
@@ -180,4 +197,8 @@ export const httpClient: ApiClient = {
   analyse: (projectId) => post(project(projectId, '/analysis')),
   exportVideo: (projectId) => post(project(projectId, '/exports')),
   transcribe: (projectId) => post(project(projectId, '/transcript')),
+  getSettings: () => call('/api/settings'),
+  saveSettings: (update) => put('/api/settings', update),
+  getCloud: (projectId) => call(project(projectId, '/cloud')),
+  setCloud: (projectId, allowed) => put(project(projectId, '/cloud'), { allowed }),
 }

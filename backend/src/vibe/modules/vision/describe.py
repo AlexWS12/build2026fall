@@ -29,7 +29,7 @@ description, so asking again costs nothing. Crops are never written anywhere.
 import re
 from abc import ABC, abstractmethod
 from bisect import bisect_right
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import ClassVar, Literal
 
@@ -263,14 +263,22 @@ class ColorJudge(Judge):
         return next(iter(colors))
 
 
-def make_judge(backend: Backend | None = None) -> Judge:
-    """The judge for ``backend`` (default ``VIBE_BACKEND``)."""
+def make_judge(
+    backend: Backend | None = None,
+    *,
+    model: str | None = None,
+    url: str | None = None,
+    keys: Mapping[str, str] | None = None,
+    allow_cloud: bool | None = None,
+) -> Judge:
+    """The judge for ``backend`` (default ``VIBE_BACKEND``). The rest is passed to
+    ``vlm_judge``; the stub backend ignores it and judges clothing colours."""
     backend = backend or model_backend()
     if backend == "stub":
         return ColorJudge()
     from vibe.modules.vision.vlm import vlm_judge  # vlm imports Judge from here
 
-    return vlm_judge(backend)
+    return vlm_judge(backend, model=model, url=url, keys=keys, allow_cloud=allow_cloud)
 
 
 # --- crops --------------------------------------------------------------------------------
@@ -510,16 +518,18 @@ class VideoDescriber:
         video: str | Path,
         judge: Judge | None = None,
         samples: int = DEFAULT_SAMPLES,
+        make: Callable[[], Judge] | None = None,
     ) -> None:
         self.storage, self.sha256, self.video = storage, sha256, Path(video)
         self._judge, self.samples = judge, samples
+        self._make = make or make_judge
 
     @property
     def judge(self) -> Judge:
         """Built on first use, so a describer can be handed out on a backend with no judge yet
         and only a description request fails."""
         if self._judge is None:
-            self._judge = make_judge()
+            self._judge = self._make()
         return self._judge
 
     def key(self, description: str) -> str:
@@ -616,8 +626,12 @@ class VideoDescriber:
 
 
 def project_describer(
-    storage: Storage, project: Project, judge: Judge | None = None
+    storage: Storage,
+    project: Project,
+    judge: Judge | None = None,
+    make: Callable[[], Judge] | None = None,
 ) -> VideoDescriber:
-    """The ``ToolContext.describer`` for a project, next to ``project_tracks`` for its tracks."""
+    """The ``ToolContext.describer`` for a project, next to ``project_tracks`` for its tracks.
+    ``make`` builds the judge on first use (default: ``make_judge`` from the environment)."""
     video = project.info.video
-    return VideoDescriber(storage, video.sha256, storage.video_path(video), judge)
+    return VideoDescriber(storage, video.sha256, storage.video_path(video), judge, make=make)
