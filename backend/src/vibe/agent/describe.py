@@ -159,11 +159,26 @@ def _sentence(plan: Plan, step: StepReport, steps: dict[str, StepReport]) -> str
             removed = (step.result or {}).get("removed") or [None]
             ranges = "; ".join(_when(r) for r in removed)
             return f"Stopped the standing rule for {many} ({ranges})."
-        case "undo":
-            return "Undid the last edit."
-        case "redo":
-            return "Brought back the last undone edit."
+        case "undo" | "redo":
+            return _history_sentence(step)
     return f"Ran {step.tool}."
+
+
+def _history_sentence(step: StepReport) -> str:
+    """ "Undid the last edit." / "Undid the last 3 edits." / "Undid all 5 edits." """
+    result = step.result or {}
+    key = "undone_request_ids" if step.tool == "undo" else "redone_request_ids"
+    n = len(result.get(key) or [None])
+    everything = step.args.get("count") == "all"
+    if step.tool == "undo":
+        if n == 1:
+            return "Undid the only edit." if everything else "Undid the last edit."
+        return f"Undid all {n} edits." if everything else f"Undid the last {n} edits."
+    if n == 1:
+        return "Brought back the last undone edit."
+    return (
+        f"Brought back all {n} undone edits." if everything else f"Brought back {n} undone edits."
+    )
 
 
 def describe(plan: Plan, done: Execution) -> str:

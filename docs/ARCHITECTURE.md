@@ -251,14 +251,14 @@ The timeline is an **append-only op log** plus a **derived state** computed by f
 | `mute` / `unmute` | silence a time range: all audio, or one `speaker` (diarization id) |
 | `add_audio_filter` / `remove_audio_filter` | `denoise` or `isolate_voice` over a time range |
 | `add_rule` / `remove_rule` | **standing rule** evaluated on every frame: mask every `category` detection except `except_identities` (live mode; also works offline). Unknown or unsure identity = masked |
-| `undo` / `redo` | undo the latest request in effect, or redo the most recently undone one |
+| `undo` / `redo` | undo the latest request in effect, or redo the most recently undone one; with `count` (a number or `all`), that many, in order |
 
 Every op has `op_id`, `request_id` (the chat message or UI action that caused it) and `source` (`agent` or `user`). `remove_object` (inpainting) isn't in v1; it gets added when its research lands.
 
 **Rules:**
 - **Time is source time, in seconds.** Every time range refers to the original video, so a cut never shifts other edits. Ranges include the start and exclude the end, and `end: null` means "until the end of the video". The state converts with `source_to_output()` / `output_to_source()`; the toolbox converts what the user sees on screen into source time before writing an op.
 - **Later ops win.** Each op paints its own time range over what came before: per target for masks, per speaker for mutes, per filter for audio filters. Blur 0–30 then pixelate 10–20 gives blur, pixelate, blur. Cuts add up and merge.
-- **Undo is per request and linear.** `undo` must name the latest request still in effect and appends an `undo` op (nothing is ever deleted), so history and redo come free. A new edit after an undo clears redo. A request's ops must be contiguous in the log (the server applies one request at a time).
+- **Undo is per request and linear.** `undo` must name the latest request still in effect and appends an `undo` op (nothing is ever deleted), so history and redo come free. A new edit after an undo clears redo. A request's ops must be contiguous in the log (the server applies one request at a time). "Undo the last 3 edits" or "undo everything" is still linear: the `undo` tool's `count` writes that many `undo` ops in one request, each naming the then-latest request, so the contract is unchanged; `redo` takes a `count` the same way. Asking for more than there are is refused ("only 2 edits to undo, not 3"), never quietly cut short.
 - **Fold is pure:** no files, no cache, no network, and the same log always gives the same state. That makes it cheap to test and safe to call per frame (live mode).
 - **Every state span keeps the `op_id` and `request_id` that made it**, so the UI can say where a mask came from.
 - **`TimelineState.reviewed`** (per target, optional) holds the stretches a person confirmed. It follows the same rule as masks: a later mask change over a range erases the confirmation there.

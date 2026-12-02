@@ -122,10 +122,36 @@ _CUT = re.compile(r"(?:cut|remove|delete)(?:\s+out)?\b(.*)")
 _KEEP = re.compile(r"(?:(?:only|just)\s+)?keep(?:\s+(?:only|just))?\b(.*)")
 """Keep only a range: the toolbox cuts everything around it."""
 _HISTORY = re.compile(
-    r"(undo|redo)(?:\s+(?:that|it|this|(?:the|my)\s+last\s+(?:edit|change|one|thing)))?"
+    r"(undo|redo)"
+    r"(?:\s+(?:that|it|this|(?:the|my)\s+last\s+(?:edit|change|one|thing))"
+    r"|\s+(?:the\s+|my\s+)?last\s+(?P<last>\w+)\s+(?:edits|changes|ones|things)"
+    r"|\s+(?P<times>\w+)\s+(?:edits|changes|times)"
+    r"|\s+(?P<word>twice|thrice)"
+    r"|\s+(?P<all>everything|all(?:\s+(?:of\s+(?:it|them)|(?:(?:of\s+)?(?:the|my)\s+)?"
+    r"(?:edits|changes)))?)"
+    r")?"
 )
-"""Undo is linear: it only ever acts on the latest request, so "undo the blur" (which may not
-be the latest) isn't matched and gets asked about."""
+"""Undo is linear: it only ever acts on the latest requests, so "undo the blur" (which may not
+be the latest) isn't matched and gets asked about. A count takes back (or brings back) that
+many, newest first: "undo the last 3 edits", "undo twice", "redo everything"."""
+_COUNT_WORDS = {
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+    "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+    "twice": 2, "thrice": 3,
+}  # fmt: skip
+
+
+def _history_count(match: re.Match[str]) -> int | str | None:
+    """1, a number, ``"all"``, or None for a count that isn't one ("undo the last few edits")."""
+    if match.group("all"):
+        return "all"
+    word = match.group("last") or match.group("times") or match.group("word")
+    if word is None:
+        return 1
+    count = int(word) if word.isdigit() else _COUNT_WORDS.get(word)
+    return count if count else None  # "undo 0 edits" is asked about
+
+
 _SPOKEN = re.compile(
     r"(?:the\s+(?:part|bit|section)\s+)?(?:where|when)\s+"
     r"(?:(?:he|she|they|i|you|we|someone|somebody)\s+)?(?:says?|said)\s+(.+)"
@@ -633,7 +659,10 @@ def _keep(match: re.Match[str], steps: _Steps) -> Matched:
 
 
 def _history(match: re.Match[str], steps: _Steps) -> Matched:
-    steps.add(match.group(1), {})
+    count = _history_count(match)
+    if count is None:
+        return None
+    steps.add(match.group(1), {} if count == 1 else {"count": count})
     return "history"
 
 

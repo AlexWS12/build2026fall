@@ -540,16 +540,45 @@ def test_undo_and_redo_are_one_call_with_no_arguments(text: str, tool: str) -> N
 
 
 @pytest.mark.parametrize(
+    ("text", "tool", "count"),
+    [
+        ("undo the last 3 edits", "undo", 3),
+        ("undo my last two changes", "undo", 2),
+        ("undo last 4 edits", "undo", 4),
+        ("undo 3 times", "undo", 3),
+        ("undo 2 edits", "undo", 2),
+        ("undo twice", "undo", 2),
+        ("please undo thrice", "undo", 3),
+        ("undo the last 1 edits", "undo", 1),
+        ("undo everything", "undo", "all"),
+        ("undo all", "undo", "all"),
+        ("Undo all of it.", "undo", "all"),
+        ("undo all my edits", "undo", "all"),
+        ("undo all of the changes", "undo", "all"),
+        ("redo twice", "redo", 2),
+        ("redo the last 3 changes", "redo", 3),
+        ("redo everything", "redo", "all"),
+    ],
+)
+def test_undo_and_redo_take_a_count(text: str, tool: str, count: int | str) -> None:
+    args = {} if count == 1 else {"count": count}
+    assert calls(text) == [{"step_id": "s1", "tool": tool, "args": args}]
+
+
+@pytest.mark.parametrize(
     "text",
     [
         "undo the blur",  # undo is linear: the blur may not be the latest edit
         "undo the mute at 0:10",
-        "undo twice",
         "undo and blur faces",  # two requests in one
         "undo, then mute 0:10 to 0:20",
         "mute 0:10 to 0:20 and undo",
         "undo and undo",
-        "redo everything",
+        "redo the blur",
+        "undo the last few edits",  # no number: asked, never guessed
+        "undo 0 edits",
+        "undo the last 3",  # "3" what? could be seconds
+        "undo everything except the blur",
     ],
 )
 def test_undo_requests_that_are_not_plain_give_none(text: str) -> None:

@@ -105,6 +105,42 @@ def test_undo_and_redo_say_so() -> None:
     assert said("redo", log) == (True, "Brought back the last undone edit.")
 
 
+def test_undo_and_redo_with_a_count_say_how_many() -> None:
+    log = OpLog()
+    requests = iter(f"r_{n}" for n in range(1, 10))
+
+    def say(text: str) -> tuple[bool, str]:  # a new request each time, unlike ``said``
+        plan = plan_request(text)
+        assert isinstance(plan, Plan), plan
+        done = execute_plan(plan, log, request_id=next(requests), duration=90.0)
+        return done.ok, describe(plan, done) if done.ok else explain_failure(plan, done)
+
+    for edit in ("mute 0:01 to 0:02", "mute 0:03 to 0:04", "mute 0:05 to 0:06"):
+        say(edit)
+
+    assert say("undo the last 2 edits") == (True, "Undid the last 2 edits.")
+    assert say("redo everything") == (True, "Brought back all 2 undone edits.")
+    assert say("undo everything") == (True, "Undid all 3 edits.")
+    assert say("redo twice") == (True, "Brought back 2 undone edits.")
+
+
+def test_undo_all_with_one_edit_says_so() -> None:
+    log = OpLog()
+    said("mute the audio", log)
+
+    assert said("undo everything", log) == (True, "Undid the only edit.")
+
+
+def test_undoing_more_than_there_is_says_how_many_there_are() -> None:
+    log = OpLog()
+    said("mute the audio", log)
+
+    assert said("undo the last 3 edits", log) == (
+        False,
+        "I couldn't do that: only 1 edit to undo, not 3. Nothing was changed.",
+    )
+
+
 @pytest.mark.parametrize(
     ("request_text", "facts", "reply"),
     [

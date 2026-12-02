@@ -9,7 +9,7 @@ import re
 import unicodedata
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import Field
 
@@ -1170,44 +1170,81 @@ def remove_rule(args: RemoveRuleArgs, ctx: ToolContext) -> RemoveRuleResult:
     return RemoveRuleResult(op_ids=_write("remove_rule", ops, ctx).op_ids, removed=removed)
 
 
+HistoryCount = Annotated[int, Field(ge=1)] | Literal["all"]
+"""How many requests undo or redo acts on: a number, or ``"all"`` of them."""
+
+
 class UndoArgs(Model):
-    """No arguments: undo is linear, so it always acts on the latest request in effect."""
+    """Undo is linear: it takes back the latest requests still in effect, newest first."""
+
+    count: HistoryCount = Field(
+        default=1,
+        description="How many requests to undo, the latest first, or 'all' of them.",
+    )
 
 
 class RedoArgs(Model):
-    """No arguments: redo always brings back the most recently undone request."""
+    """Redo is linear: it brings back the most recently undone requests, in that order."""
+
+    count: HistoryCount = Field(
+        default=1,
+        description="How many undone requests to bring back, the most recent first, or 'all'.",
+    )
 
 
 class UndoResult(EditResult):
-    undone_request_id: str = Field(description="The request whose ops are no longer in effect.")
+    undone_request_id: str = Field(description="The latest request undone (the first one).")
+    undone_request_ids: list[str] = Field(
+        description="Every request undone, in the order undone: the latest first."
+    )
 
 
 class RedoResult(EditResult):
-    redone_request_id: str = Field(description="The request whose ops are in effect again.")
+    redone_request_id: str = Field(description="The first request brought back.")
+    redone_request_ids: list[str] = Field(
+        description="Every request brought back, in the order brought back."
+    )
 
 
-def _next_in_history(tool: str, ctx: ToolContext) -> str:
-    """The request ``tool`` ("undo" or "redo") would act on. Refuses when there is none."""
+def _next_in_history(
+    tool: Literal["undo", "redo"], count: int | str, ctx: ToolContext
+) -> list[str]:
+    """The requests ``tool`` would act on, in order. Refuses when there are none, or fewer than
+    ``count``: undoing fewer than asked without saying so would leave edits the user meant gone."""
     if ctx.log is None:
         raise ToolError(f"{tool}: needs a timeline to write to")
     with _timeline_errors(tool):
         history = ctx.log.history()
-    target = history.can_undo if tool == "undo" else history.can_redo
-    if target is None:
+    stack = history.active if tool == "undo" else history.redoable  # the next one is last
+    if not stack:
         raise ToolError(f"{tool}: nothing to {tool}")
-    return target
+    wanted = len(stack) if count == "all" else int(count)
+    if wanted > len(stack):
+        noun = "edit" if tool == "undo" else "undone edit"
+        plural = "" if len(stack) == 1 else "s"
+        raise ToolError(f"{tool}: only {len(stack)} {noun}{plural} to {tool}, not {wanted}")
+    return list(reversed(stack))[:wanted]
 
 
 def undo(args: UndoArgs, ctx: ToolContext) -> UndoResult:
-    """Write the contract's ``undo`` op for the latest request still in effect. Nothing is
-    deleted: the request's ops stay in the log, so ``redo`` can bring them back."""
-    target = _next_in_history("undo", ctx)
-    op = Undo(request_id=ctx.request_id, source=ctx.source, undo_request_id=target)
-    return UndoResult(op_ids=_write("undo", [op], ctx).op_ids, undone_request_id=target)
+    """Write the contract's ``undo`` op for each of the latest requests still in effect, newest
+    first, in one request. Nothing is deleted: the requests' ops stay in the log, so ``redo``
+    can bring them back."""
+    targets = _next_in_history("undo", args.count, ctx)
+    ops = [Undo(request_id=ctx.request_id, source=ctx.source, undo_request_id=t) for t in targets]
+    return UndoResult(
+        op_ids=_write("undo", ops, ctx).op_ids,
+        undone_request_id=targets[0],
+        undone_request_ids=targets,
+    )
 
 
 def redo(args: RedoArgs, ctx: ToolContext) -> RedoResult:
-    """Write the contract's ``redo`` op for the most recently undone request."""
-    target = _next_in_history("redo", ctx)
-    op = Redo(request_id=ctx.request_id, source=ctx.source, redo_request_id=target)
-    return RedoResult(op_ids=_write("redo", [op], ctx).op_ids, redone_request_id=target)
+    """Write the contract's ``redo`` op for each of the most recently undone requests."""
+    targets = _next_in_history("redo", args.count, ctx)
+    ops = [Redo(request_id=ctx.request_id, source=ctx.source, redo_request_id=t) for t in targets]
+    return RedoResult(
+        op_ids=_write("redo", ops, ctx).op_ids,
+        redone_request_id=targets[0],
+        redone_request_ids=targets,
+    )

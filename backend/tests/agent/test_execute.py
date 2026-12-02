@@ -239,8 +239,39 @@ def test_undo_runs_as_a_plan_of_its_own() -> None:
 
     (op,) = done.ops
     assert isinstance(op, Undo) and (op.undo_request_id, op.source) == ("r_1", "user")
-    assert done.steps[0].result == {"op_ids": [op.op_id], "undone_request_id": "r_1"}
+    assert done.steps[0].result == {
+        "op_ids": [op.op_id],
+        "undone_request_id": "r_1",
+        "undone_request_ids": ["r_1"],
+    }
     assert log.state().mutes == []
+
+
+def test_undo_with_a_count_is_one_request_that_redo_all_brings_back() -> None:
+    log = OpLog()
+    run("mute the audio", log, request_id="r_1")
+    run(plan(("s1", "cut_range", {"time_range": {"start": 1, "end": 2}})), log, request_id="r_2")
+    edited = log.state()
+
+    done = run(plan(("s1", "undo", {"count": 2})), log, request_id="r_3")
+
+    assert [op.request_id for op in done.ops] == ["r_3", "r_3"]
+    assert [op.undo_request_id for op in done.ops] == ["r_2", "r_1"]
+    assert log.state() == OpLog().state()
+
+    run(plan(("s1", "redo", {"count": "all"})), log, request_id="r_4")
+
+    assert log.state() == edited
+
+
+def test_undoing_more_than_there_is_writes_nothing() -> None:
+    log = OpLog()
+    run("mute the audio", log, request_id="r_1")
+
+    done = run(plan(("s1", "undo", {"count": 3})), log, request_id="r_2")
+
+    assert (done.ok, done.error) == (False, "undo: only 1 edit to undo, not 3")
+    assert len(log.state().mutes) == 1
 
 
 def test_nothing_to_undo_is_a_refusal() -> None:

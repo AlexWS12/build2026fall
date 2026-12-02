@@ -216,7 +216,11 @@ _TOOLS = (
     ToolSpec(
         name="undo",
         kind="edit",
-        description="Undo the latest request still in effect: every op it wrote, together.",
+        description=(
+            "Undo the latest request still in effect: every op it wrote, together. With a "
+            "count, the latest N requests, newest first, or 'all' of them. Refused if fewer "
+            "than N are in effect."
+        ),
         args=tools.UndoArgs,
         result=tools.UndoResult,
         returns="none",
@@ -225,7 +229,10 @@ _TOOLS = (
     ToolSpec(
         name="redo",
         kind="edit",
-        description="Bring back the most recently undone request. A new edit clears redo.",
+        description=(
+            "Bring back the most recently undone request. With a count, the N most recently "
+            "undone, or 'all' of them. A new edit clears redo."
+        ),
         args=tools.RedoArgs,
         result=tools.RedoResult,
         returns="none",
