@@ -1,11 +1,17 @@
 .button {
-  padding: 3px 12px;
+  height: 30px;
+  padding: 0 12px;
   border: 1px solid var(--border-strong);
-  border-radius: 8px;
-  background: none;
+  border-radius: var(--radius-md);
+  background: var(--sunken);
   color: var(--text);
   font-size: 0.83rem;
   cursor: pointer;
+}
+
+.button:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--accent-soft);
 }
 
 .button:disabled {
@@ -38,6 +44,7 @@
 
 .time {
   font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   font-size: 0.8rem;
   color: var(--faint);
 }
