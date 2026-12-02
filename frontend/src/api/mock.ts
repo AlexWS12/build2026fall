@@ -69,6 +69,17 @@ export function createMockClient({ delayMs = 300 }: { delayMs?: number } = {}): 
       }
       return current
     },
+    async renameProject(projectId, name) {
+      await wait(delayMs)
+      if (!current || current.project_id !== projectId) throw new ApiError(404, `no project '${projectId}'`)
+      current = { ...current, name: name.trim() }
+      return current
+    },
+    async deleteProject(projectId) {
+      await wait(delayMs)
+      if (!current || current.project_id !== projectId) throw new ApiError(404, `no project '${projectId}'`)
+      current = null
+    },
     async getProject(projectId) {
       await wait(delayMs)
       if (!current || current.project_id !== projectId) {

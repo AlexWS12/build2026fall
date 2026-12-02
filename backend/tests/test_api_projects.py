@@ -1734,3 +1734,43 @@ def test_without_the_override_transcripts_follow_vibe_backend(
 
     # Remote with no model server configured: transcripts aren't available, as before.
     assert client.post(f"/api/projects/{project_id}/transcript").status_code == 503
+
+
+# --- PATCH / DELETE /api/projects/{id} --------------------------------------------------------
+
+
+def test_rename_a_project(client: TestClient, clip: Path) -> None:
+    info = upload(client, clip)
+    response = client.patch(f"/api/projects/{info['project_id']}", json={"name": " Night walk "})
+    assert response.status_code == 200, response.text
+    assert response.json()["name"] == "Night walk"
+    listed = client.get("/api/projects").json()
+    assert [p["name"] for p in listed] == ["Night walk"]
+
+
+def test_rename_to_blank_is_400_or_422(client: TestClient, clip: Path) -> None:
+    url = f"/api/projects/{upload(client, clip)['project_id']}"
+    assert client.patch(url, json={"name": "  "}).status_code == 400
+    assert client.patch(url, json={"name": ""}).status_code == 422
+
+
+def test_rename_or_delete_a_missing_project_is_404(client: TestClient) -> None:
+    assert client.patch("/api/projects/prj_nope", json={"name": "x"}).status_code == 404
+    assert client.delete("/api/projects/prj_nope").status_code == 404
+
+
+def test_delete_a_project(client: TestClient, clip: Path) -> None:
+    gone = upload(client, clip)
+    kept = upload(client, clip)
+    assert client.delete(f"/api/projects/{gone['project_id']}").status_code == 204
+    assert [p["project_id"] for p in client.get("/api/projects").json()] == [kept["project_id"]]
+    assert client.get(f"/api/projects/{gone['project_id']}").status_code == 404
+    # The other project's video is shared by hash and still plays.
+    assert client.get(f"/api/projects/{kept['project_id']}/video").status_code == 200
+
+
+def test_a_busy_project_cant_be_deleted(client: TestClient, clip: Path) -> None:
+    info = upload(client, clip)
+    with projects._one_request_at_a_time(info["project_id"]):
+        assert client.delete(f"/api/projects/{info['project_id']}").status_code == 409
+    assert client.get(f"/api/projects/{info['project_id']}").status_code == 200

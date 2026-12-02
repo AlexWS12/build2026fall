@@ -363,3 +363,34 @@ def test_a_pending_file_whose_replace_fails_raises_and_leaves_no_temp_file(
 
     assert project.pending() == waiting("r_1")
     assert set(project.dir.iterdir()) == before  # the temp file was cleaned up
+
+
+# --- Rename and delete --------------------------------------------------------------------
+
+
+def test_rename_a_project_keeps_everything_else(store: Storage, clip: Path) -> None:
+    project = store.create_project(clip)
+    project.append(blur("req_1"))
+    renamed = store.rename_project(project, "  Holiday cut  ")
+    assert renamed.info.name == "Holiday cut"
+    reopened = store.open_project(project.id)
+    assert reopened.info.name == "Holiday cut"
+    assert reopened.info.video == project.info.video
+    assert len(reopened.log()) == 1
+
+
+def test_rename_to_blank_is_an_error(store: Storage, clip: Path) -> None:
+    project = store.create_project(clip)
+    with pytest.raises(StorageError):
+        store.rename_project(project, "   ")
+
+
+def test_delete_a_project_keeps_the_shared_video(store: Storage, clip: Path) -> None:
+    gone = store.create_project(clip)
+    kept = store.create_project(clip)
+    store.delete_project(gone)
+    assert [i.project_id for i in store.list_projects()] == [kept.id]
+    assert not gone.dir.exists()
+    assert store.video_path(kept.info.video).is_file()
+    with pytest.raises(StorageError):
+        store.open_project(gone.id)

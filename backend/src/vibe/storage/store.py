@@ -355,6 +355,27 @@ class Storage:
         _atomic_write(root / "project.json", info.model_dump_json(indent=2) + "\n")
         return Project(root, info)
 
+    def rename_project(self, project: Project, name: str) -> Project:
+        """Give the project a new display name. Only ``project.json`` changes."""
+        if not name.strip():
+            raise StorageError("a project name can't be empty")
+        info = project.info.model_copy(update={"name": name.strip()})
+        _atomic_write(project.dir / "project.json", info.model_dump_json(indent=2) + "\n")
+        return Project(project.dir, info)
+
+    def delete_project(self, project: Project) -> None:
+        """Remove the project's folder: its timeline, chat and exports.
+
+        The source video stays in ``videos/``: it is stored by content hash and another
+        project may use it, as may the analysis cache."""
+        root = (self.projects_dir / _safe(project.id, "project id")).resolve()
+        if root.parent != self.projects_dir.resolve():
+            raise StorageError(f"refusing to delete {root}: not a project folder")
+        # Move aside first, so a half-deleted folder is never listed as a project.
+        trash = root.with_name(f".deleted-{root.name}")
+        os.replace(root, trash)
+        shutil.rmtree(trash)
+
     def open_project(self, project_id: str) -> Project:
         root = self.projects_dir / _safe(project_id, "project id")
         info_path = root / "project.json"
