@@ -216,3 +216,46 @@ test('a target waits while a cut or keep waits for its go-ahead (F-44)', () => {
   const waiting = opened({ pending: null, pendingError: 'couldn’t read the preview' })
   expect(transition(waiting, { type: 'target_started' })).toBe(waiting)
 })
+
+// F-66: what the user pointed at for the next chat message.
+const box = { t: 1, box: [0.1, 0.1, 0.5, 0.6] as [number, number, number, number] }
+
+function settledWith(status: 'applied' | 'clarify' | 'preview' | 'not_applied'): SessionEvent {
+  return {
+    type: 'request_settled',
+    reply: { request_id: 'r_2', status, reply: 'ok', steps: [] },
+    sync: afterTarget,
+    tracks: [drawn],
+  }
+}
+
+test('a selection is kept until a request that used it is applied', () => {
+  const pointed = play([{ type: 'selection_set', selection: box }], opened())
+  expect(project(pointed).selection).toEqual(box)
+
+  const sent = play([{ type: 'request_started', text: 'blur this' }, settledWith('applied')], pointed)
+
+  expect(project(sent).selection).toBeNull()
+  expect(project(sent).tracks).toEqual([drawn]) // the followed box, so the player can draw it
+})
+
+test('a question keeps the selection, so the user can rephrase', () => {
+  const pointed = play([{ type: 'selection_set', selection: box }], opened())
+  const asked = play([{ type: 'request_started', text: 'mute 0:01' }, settledWith('clarify')], pointed)
+  expect(project(asked).selection).toEqual(box)
+})
+
+test('a proposed edit used the selection too', () => {
+  const pointed = play([{ type: 'selection_set', selection: box }], opened())
+  const proposed = play(
+    [{ type: 'request_started', text: 'blur this and cut 0:01 to 0:02' }, settledWith('preview')],
+    pointed,
+  )
+  expect(project(proposed).selection).toBeNull()
+})
+
+test('the selection can be taken back, and a project opens with none', () => {
+  expect(project(opened()).selection).toBeNull()
+  const pointed = play([{ type: 'selection_set', selection: box }], opened())
+  expect(project(play([{ type: 'selection_set', selection: null }], pointed)).selection).toBeNull()
+})

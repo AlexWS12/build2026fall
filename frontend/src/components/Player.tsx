@@ -1,9 +1,9 @@
 import { useEffect, useImperativeHandle, useRef, useState, type CSSProperties, type Ref } from 'react'
-import type { TargetRequest, TimelineState, Track } from '../api/types'
+import type { Selection, TargetRequest, TimelineState, Track } from '../api/types'
 import { Panel } from './Panel'
 import styles from './Player.module.css'
 import { boxAt, cutAt, masksAt, mutedAt, outputDuration, type PreviewMask } from './preview'
-import { TargetBar, TargetLayer } from './TargetLayer'
+import { TargetBar, TargetLayer, type TargetAction } from './TargetLayer'
 import type { EffectType } from './targets'
 import { formatTime, toScreen, trackNames } from './timeline'
 
@@ -32,6 +32,8 @@ export function Player({
   onDuration,
   onRemoveMasks,
   onTarget,
+  selection = null,
+  onSelect,
   editable = false,
   analysed = false,
   previewWaiting = false,
@@ -55,6 +57,10 @@ export function Player({
   onRemoveMasks?: (trackIds: string[], label: string) => void
   /** Hand edit (F-14): mask what was clicked or boxed. Without it, there's no target mode. */
   onTarget?: (target: TargetRequest) => void
+  /** What the user pointed at for the next chat message (F-66), drawn on its frame. */
+  selection?: Selection | null
+  /** Point at something for the chat (F-66). Without it, target mode only masks. */
+  onSelect?: (selection: Selection) => void
   /** Whether a hand edit can start now (nothing else in flight). */
   editable?: boolean
   /** Whether `tracks` come from an analysis. Standing rules cover the whole frame until then
@@ -77,6 +83,8 @@ export function Player({
   const forcedMute = useRef(false)
   const [targeting, setTargeting] = useState(false)
   const [effect, setEffect] = useState<EffectType>('blur')
+  const [action, setAction] = useState<TargetAction>('mask')
+  const pointing = action === 'point' && !!onSelect
 
   const [captionsOn, setCaptionsOn] = useState(false)
   const previewing = mode === 'preview' && !!state
@@ -212,6 +220,9 @@ export function Player({
   }
 
   function target(where: Pick<TargetRequest, 'point' | 'box'>) {
+    const t = video.current?.currentTime ?? time
+    // Pointing out only remembers it for the chat: nothing goes to the server yet.
+    if (pointing) return onSelect?.({ t, ...where })
     if (!onTarget || !editable) return
     onTarget({ t: video.current?.currentTime ?? time, effect, ...where })
   }
@@ -350,6 +361,13 @@ export function Player({
                     <span className={styles.outlineName}>{outlineName}</span>
                   </span>
                 )}
+                {selection && Math.abs(time - selection.t) <= POINTED_SHOWN_S && (
+                  <span
+                    className={selection.box ? styles.pointed : styles.pointedDot}
+                    style={pointedStyle(selection)}
+                    data-testid="pointed"
+                  />
+                )}
               </div>
               {highlighted && !onScreen && (
                 <span className={styles.offscreen}>
@@ -360,7 +378,7 @@ export function Player({
                 <TargetLayer
                   tracks={tracks ?? []}
                   time={time}
-                  disabled={!editable}
+                  disabled={!pointing && !editable}
                   onPoint={(point) => target({ point })}
                   onBox={(box) => target({ box })}
                 />
@@ -394,6 +412,8 @@ export function Player({
               effect={effect}
               busy={!editable}
               waiting={previewWaiting}
+              action={pointing ? 'point' : 'mask'}
+              onAction={onSelect ? setAction : undefined}
               onEffect={setEffect}
               onDone={() => setTargeting(false)}
             />
@@ -433,6 +453,15 @@ export function Player({
 
 function maskStyle({ box }: PreviewMask): CSSProperties {
   return box ? boxStyle(box) : { inset: 0 }
+}
+
+/** How far from its frame the pointed-at box is still drawn: it only marks that one frame. */
+const POINTED_SHOWN_S = 0.25
+
+function pointedStyle(selection: Selection): CSSProperties {
+  if (selection.box) return boxStyle(selection.box)
+  const [x, y] = selection.point ?? [0, 0]
+  return { left: `${x * 100}%`, top: `${y * 100}%` }
 }
 
 function boxStyle([x1, y1, x2, y2]: readonly number[]): CSSProperties {
