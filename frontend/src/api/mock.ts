@@ -108,13 +108,14 @@ export function createMockClient({ delayMs = 300 }: { delayMs?: number } = {}): 
     },
     videoUrl: () => '',
     captionsUrl: () => '',
-    async sendRequest(_projectId, text) {
+    async sendRequest(_projectId, text, selection) {
       await wait(delayMs)
       requests += 1
+      const pointed = selection ? ' (with something pointed at)' : ''
       return {
         request_id: `r_mock_${requests}`,
         status: 'not_applied',
-        reply: `(mock) Got "${text}". The agent (F-05) will turn requests like this into edits.`,
+        reply: `(mock) Got "${text}"${pointed}. The agent (F-05) will turn requests like this into edits.`,
         steps: [],
       }
     },

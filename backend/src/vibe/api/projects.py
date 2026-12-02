@@ -48,7 +48,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
-from pydantic import Field, ValidationError
+from pydantic import Field, ValidationError, field_validator, model_validator
 
 from vibe import config
 from vibe.agent import (
@@ -199,8 +199,59 @@ def get_planners() -> PlannerFactory:
 PlannersDep = Annotated[PlannerFactory, Depends(get_planners)]
 
 
+MIN_BOX = 0.005
+"""The smallest box side, as a fraction of the frame: under it, a drag is taken for a slip."""
+
+Box = tuple[float, float, float, float]
+
+
+class PointedAt(Model):
+    """A click or a drawn box on one frame: the F-14 target route and a chat request's
+    selection (F-66) both take it."""
+
+    t: float = Field(ge=0, description="Source time of the frame the user clicked or drew on.")
+    point: tuple[float, float] | None = Field(
+        default=None, description="A click, normalized [x, y]: the target under it."
+    )
+    box: Box | None = Field(
+        default=None, description="A drawn box, normalized [x1, y1, x2, y2]: what's in it."
+    )
+
+    @field_validator("point")
+    @classmethod
+    def _point_in_frame(cls, point: tuple[float, float] | None) -> tuple[float, float] | None:
+        if point is not None and not all(0 <= v <= 1 for v in point):
+            raise ValueError("point must be normalized: x and y between 0 and 1")
+        return point
+
+    @field_validator("box")
+    @classmethod
+    def _box_in_frame(cls, box: Box | None) -> Box | None:
+        if box is None:
+            return box
+        x1, y1, x2, y2 = box
+        if not (0 <= x1 < x2 <= 1 and 0 <= y1 < y2 <= 1):
+            raise ValueError("box must be normalized [x1, y1, x2, y2] with x1 < x2 and y1 < y2")
+        if x2 - x1 < MIN_BOX or y2 - y1 < MIN_BOX:
+            raise ValueError("box is too small to follow; drag a bigger box around the target")
+        return box
+
+    @model_validator(mode="after")
+    def _point_or_box(self) -> "PointedAt":
+        if (self.point is None) == (self.box is None):
+            raise ValueError("give either a point (a click) or a box (a drawn box), not both")
+        return self
+
+
 class ChatRequest(Model):
     text: str = Field(min_length=1, pattern=r"\S", description="The user's chat message.")
+    selection: PointedAt | None = Field(
+        default=None,
+        description=(
+            "What the user pointed at with this message (F-66): 'blur this' masks it. A box no "
+            "target fills is followed through the clip first, like the targets route."
+        ),
+    )
 
 
 ReplyStatus = Literal["applied", "clarify", "not_applied", "preview"]
@@ -708,37 +759,70 @@ def send_request(
         except (PlannerUnavailable, SettingsError) as e:
             logger.warning("planner LLM unavailable for %s: %s", request_id, e)
             llm, unavailable = None, str(e)
+        found = None
+        if body.selection is not None:
+            # Lazy: the targets route imports this module.
+            from vibe.api.targets import resolve_target
+
+            _, tracks = _tracks(storage, project)
+            index = _frame_index(storage, project)
+            found = resolve_target(storage, project, tracks, index, body.selection)
         try:
-            result = plan_request(body.text, llm=llm)
-            if unavailable and isinstance(result, Clarify) and result.reason == NO_TEMPLATE:
-                result = Clarify(
-                    question=f"I can't plan that without the planner model: {unavailable}.",
-                    reason="planner LLM unavailable",
-                )
-            elif llm is None and isinstance(result, Clarify) and result.reason == NO_TEMPLATE:
-                # No planner chosen: say so, or the user can't tell why it isn't asked.
-                result = Clarify(
-                    question=f"{result.question} {NO_PLANNER_HINT}", reason=NO_TEMPLATE
-                )
-        except LlmError as e:
-            logger.warning("planner LLM failed for %s: %s", request_id, e)
-            raise HTTPException(
-                status_code=503,
-                detail="the planner is unavailable; try again. Nothing was changed.",
-            ) from e
-        except (PlanError, ValueError) as e:  # a planner bug, not the user's fault
-            logger.exception("planning %s (%r) failed", request_id, body.text)
-            raise HTTPException(
-                status_code=500, detail="couldn't plan this request. Nothing was changed."
-            ) from e
-        if isinstance(result, Clarify):
-            reply = ChatReply(request_id=request_id, status="clarify", reply=result.question)
-        elif needs_preview(result):
-            reply = _propose(storage, project, result, request_id, body.text)
-        else:
-            reply = _run(storage, project, result, request_id)
+            selection = [found.track.track_id] if found is not None else None
+            reply = _plan_and_run(
+                storage, project, body.text, request_id, llm, unavailable, selection
+            )
+        except Exception:
+            if found is not None:
+                found.take_back(project)
+            raise
+        if found is not None and reply.status in ("clarify", "not_applied"):
+            found.take_back(project)  # a box followed for nothing: don't keep it
+        elif found is not None:
+            from vibe.api.targets import follow_note
+
+            reply = reply.model_copy(update={"reply": reply.reply + follow_note(found)})
         _remember(project, body.text, reply)
         return reply
+
+
+def _plan_and_run(
+    storage: Storage,
+    project: Project,
+    text: str,
+    request_id: str,
+    llm: LlmPlanner | None,
+    unavailable: str | None,
+    selection: list[str] | None,
+) -> ChatReply:
+    """Plan ``text`` and run or propose the plan. ``selection``: the track ids the user pointed
+    at (F-66), offered to the planner as ``selected_targets``."""
+    try:
+        result = plan_request(text, llm=llm, selection=selection is not None)
+        if unavailable and isinstance(result, Clarify) and result.reason == NO_TEMPLATE:
+            result = Clarify(
+                question=f"I can't plan that without the planner model: {unavailable}.",
+                reason="planner LLM unavailable",
+            )
+        elif llm is None and isinstance(result, Clarify) and result.reason == NO_TEMPLATE:
+            # No planner chosen: say so, or the user can't tell why it isn't asked.
+            result = Clarify(question=f"{result.question} {NO_PLANNER_HINT}", reason=NO_TEMPLATE)
+    except LlmError as e:
+        logger.warning("planner LLM failed for %s: %s", request_id, e)
+        raise HTTPException(
+            status_code=503,
+            detail="the planner is unavailable; try again. Nothing was changed.",
+        ) from e
+    except (PlanError, ValueError) as e:  # a planner bug, not the user's fault
+        logger.exception("planning %s (%r) failed", request_id, text)
+        raise HTTPException(
+            status_code=500, detail="couldn't plan this request. Nothing was changed."
+        ) from e
+    if isinstance(result, Clarify):
+        return ChatReply(request_id=request_id, status="clarify", reply=result.question)
+    if needs_preview(result):
+        return _propose(storage, project, result, request_id, text, selection)
+    return _run(storage, project, result, request_id, selection)
 
 
 @router.get("/{project_id}/messages")
@@ -1306,10 +1390,16 @@ def _review(
     )
 
 
-def _run(storage: Storage, project: Project, plan: Plan, request_id: str) -> ChatReply:
+def _run(
+    storage: Storage,
+    project: Project,
+    plan: Plan,
+    request_id: str,
+    selection: list[str] | None = None,
+) -> ChatReply:
     """Run a plan and say what happened. Only a plan whose ops were written is ``applied``."""
     try:
-        done = execute_request(storage, project, plan, request_id)
+        done = execute_request(storage, project, plan, request_id, selection=selection)
     except (PlanError, VideoError, OSError, ValueError) as e:
         # A missing video, an unreadable timeline, a failed write: not the user's fault.
         logger.exception("running %s on project %s failed", request_id, project.id)
@@ -1386,7 +1476,15 @@ def _plan_of(pending: PendingPreview) -> Plan:
 def _dry_run(storage: Storage, project: Project, pending: PendingPreview):
     plan = _plan_of(pending)
     try:
-        return execute_request(storage, project, plan, pending.request_id, commit=False), plan
+        done = execute_request(
+            storage,
+            project,
+            plan,
+            pending.request_id,
+            commit=False,
+            selection=pending.selection,
+        )
+        return done, plan
     except PlanError as e:  # e.g. a tool the toolbox no longer has
         logger.warning("the saved plan of %s is not valid now: %s", pending.request_id, e)
         raise PreviewProblem("the saved plan is no longer valid.") from e
@@ -1417,12 +1515,21 @@ def _problem_reply(
 
 
 def _propose(
-    storage: Storage, project: Project, plan: Plan, request_id: str, text: str
+    storage: Storage,
+    project: Project,
+    plan: Plan,
+    request_id: str,
+    text: str,
+    selection: list[str] | None = None,
 ) -> ChatReply:
     """Dry-run a heavy plan and keep it for a go-ahead. A plan a tool refuses is reported as
     ``not_applied`` right away, like any other, and leaves nothing waiting."""
     pending = PendingPreview(
-        request_id=request_id, text=text, plan=plan.model_dump(mode="json"), at=datetime.now(UTC)
+        request_id=request_id,
+        text=text,
+        plan=plan.model_dump(mode="json"),
+        at=datetime.now(UTC),
+        selection=selection,
     )
     try:
         done, _ = _dry_run(storage, project, pending)

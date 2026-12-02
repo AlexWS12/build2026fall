@@ -215,6 +215,8 @@ function App({ api = defaultClient }: { api?: ApiClient }) {
           onDuration={(seconds) => setMeasured({ url: videoUrl, seconds })}
           onRemoveMasks={(ids, label) => void commands.removeMasks(ids, label)}
           onTarget={commands.target}
+          selection={project.selection}
+          onSelect={commands.select}
           editable={canEditByHand(session)}
           previewWaiting={!!project.pending}
           captionsSrc={
@@ -235,6 +237,8 @@ function App({ api = defaultClient }: { api?: ApiClient }) {
             onReject={commands.reject}
             undone={undone}
             focusedRequest={focusedRequest}
+            selection={project.selection}
+            onClearSelection={() => commands.select(null)}
             onSend={commands.send}
             onFocusRequest={setFocusedRequest}
           />

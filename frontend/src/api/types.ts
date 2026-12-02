@@ -45,6 +45,9 @@ export type CloudReply = Schemas['CloudReply']
  * generated type marks `effect` and `label` required, but the server has defaults for both. */
 export type TargetRequest = Omit<Schemas['TargetRequest'], 'effect' | 'label'> &
   Partial<Pick<Schemas['TargetRequest'], 'effect' | 'label'>>
+/** What the user pointed at with a chat message (F-66): a click (`point`) or a drawn `box` on
+ * the frame at `t`, both normalized. "blur this" masks it. */
+export type Selection = Schemas['PointedAt']
 /** What clicking or boxing a target did (F-14). */
 export type TargetReply = Required<Schemas['TargetReply']>
 

@@ -55,6 +55,23 @@ explicit "always" / "from now on" / "whenever" phrasings: plain "blur faces" sta
 Offline, "from now on" means the whole clip: a request doesn't carry the playhead. Before
 ``_MASK``, which would take "blur everyone" and fail on the rest. Nobody is excepted: "everyone
 except me" doesn't match, and the planner says it needs enrollment (F-52)."""
+_POINTED = (
+    # What's inside the box: "the person in there", "whoever's in the box", "what's in my box".
+    # First, so "that guy in the box" isn't read as "that guy" followed by a time. No
+    # "everyone in the box": a selection is one track, so the others in it would stay visible;
+    # that wording is asked about instead.
+    r"(?:(?:the|that)\s+(?:person|guy|man|woman|thing|object|car|one)"
+    r"|whoever(?:['’]s|\s+is)?|what(?:ever)?(?:['’]s|\s+is))"
+    r"\s+in\s+(?:there|here|it|(?:the|my|that|this)\s+(?:box|selection))"
+    r"|(?:this|that)(?:\s+(?:one|person|guy|man|woman|thing|object|car|sign|logo|screen))?"
+    r"|it|him|her|them"
+    r"|the\s+selected(?:\s+(?:one|thing|target|person|area))?"
+    r"|what\s+i\s+(?:selected|pointed\s+at|boxed|drew\s+(?:a\s+box\s+)?around)"
+)
+_MASK_POINTED = re.compile(rf"{_MASK_VERB}\s+(?:{_POINTED})\b(.*)")
+"""Masking what the user pointed at (F-66): "blur this", "pixelate him after 0:30". Planned
+only when the request carries a selection; without one ``parse`` gives None as before and the
+planner asks the user to point first (``points_at_something``), never guessing who "him" is."""
 _RULE_STOP = re.compile(
     rf"(?:stop\s+(?:blurring|pixelating|hiding|boxing|masking|covering)\s+{_TARGETS}"
     rf"|(?:remove|delete|drop|cancel|turn off)\s+(?:the\s+)?(?:standing\s+)?rules?\s+"
@@ -535,6 +552,24 @@ def _topic_and_time(text: str) -> tuple[str, object] | None:
     return topic, when
 
 
+def _mask_pointed(match: re.Match[str], steps: _Steps) -> Matched:
+    verb, rest = match.groups()
+    when = _time(rest)
+    if when is None:
+        return None  # "blur him in red": not a time, so not this template
+    targets = steps.add("selected_targets", {})
+    # Like one found target, it's masked while it's on screen; add_mask keeps a hand-drawn
+    # track masked over the whole range anyway (privacy fails closed).
+    args: dict[str, Any] = {
+        "targets": ref(targets),
+        "effect": _effect(verb),
+        **_time_args(when, steps),
+        "while_tracked": True,
+    }
+    steps.add("add_mask", args)
+    return _scope(when)
+
+
 def _effect(verb: str) -> dict[str, str]:
     return {"type": _EFFECTS[verb.replace("black", "").strip()]}
 
@@ -700,11 +735,12 @@ def normalize(text: str) -> str:
     return re.sub(r"[,.!?]+$", "", _POLITE_START.sub("", text))
 
 
-def parse(text: str) -> Plan | None:
+def parse(text: str, selected: bool = False) -> Plan | None:
     """A plan if every clause of ``text`` matches a template, else None.
 
     Raises ``TimeParseError`` when a template matches but its time can't be used (e.g. a
-    backwards range), so the planner can ask about that specifically.
+    backwards range), so the planner can ask about that specifically. ``selected``: the user
+    pointed at something with this request (F-66); without it, "blur this" gives None.
     """
     text = normalize(text)
     if not text:
@@ -714,7 +750,7 @@ def parse(text: str) -> Plan | None:
     steps = _Steps()
     scopes: set[Matched] = set()
     for clause in _CLAUSE_SPLIT.split(text):
-        scope = _parse_clause(clause, steps)
+        scope = _parse_clause(clause, steps, selected)
         if scope is None:
             return None
         scopes.add(scope)
@@ -731,7 +767,15 @@ def parse(text: str) -> Plan | None:
     return Plan(calls=tuple(steps.calls))
 
 
-def _parse_clause(clause: str, steps: _Steps) -> Matched:
+def points_at_something(text: str) -> bool:
+    """Whether a clause of ``text`` masks "this" / "him" / "the selected one" (F-66)."""
+    text = re.sub(r"^from now on,\s*", "from now on ", normalize(text))
+    return any(_MASK_POINTED.fullmatch(clause) for clause in _CLAUSE_SPLIT.split(text))
+
+
+def _parse_clause(clause: str, steps: _Steps, selected: bool = False) -> Matched:
+    if selected and (pointed := _MASK_POINTED.fullmatch(clause)):
+        return _mask_pointed(pointed, steps)
     for pattern, build in _TEMPLATES:
         if match := pattern.fullmatch(clause):
             return build(match, steps)

@@ -27,7 +27,7 @@ export function createAutoClient(
     // Only used to reopen a stored project, which demo data never has.
     videoUrl: (id) => real.videoUrl(id),
     captionsUrl: (id, format, timing) => real.captionsUrl(id, format, timing),
-    sendRequest: (id, text) => pick().then((c) => c.sendRequest(id, text)),
+    sendRequest: (id, text, selection) => pick().then((c) => c.sendRequest(id, text, selection)),
     getPreview: (id) => pick().then((c) => c.getPreview(id)),
     acceptPreview: (id) => pick().then((c) => c.acceptPreview(id)),
     rejectPreview: (id) => pick().then((c) => c.rejectPreview(id)),

@@ -287,6 +287,31 @@ HAND_TOOLS: Mapping[str, ToolSpec] = MappingProxyType({t.name: t for t in _HAND_
 UI_TOOLS: Mapping[str, ToolSpec] = MappingProxyType({**TOOLS, **HAND_TOOLS})
 """Everything a hand edit can call: ``TOOLS`` plus ``HAND_TOOLS``."""
 
+_SELECTION_TOOLS = (
+    ToolSpec(
+        name="selected_targets",
+        kind="query",
+        description=(
+            "The targets the user pointed at with this request (clicked, or drew a box around). "
+            "Use it for 'this', 'that', 'him', 'her', 'them' or 'it' when they mean something "
+            "on screen."
+        ),
+        args=tools.SelectedTargetsArgs,
+        result=tools.SelectedTargetsResult,
+        returns="track_ids",
+        run=tools.selected_targets,
+    ),
+)
+
+SELECTION_TOOLS: Mapping[str, ToolSpec] = MappingProxyType({t.name: t for t in _SELECTION_TOOLS})
+"""Tools only offered for a request that carries a selection (F-66), so a planner without one
+can't plan "blur this" and asks instead."""
+
+
+def with_selection(registry: Mapping[str, ToolSpec]) -> Mapping[str, ToolSpec]:
+    """``registry`` plus ``SELECTION_TOOLS``, for a request where the user pointed at something."""
+    return MappingProxyType({**registry, **SELECTION_TOOLS})
+
 
 def call_tool(
     name: str,

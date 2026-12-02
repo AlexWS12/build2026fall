@@ -18,6 +18,7 @@ import type {
   SettingsReply,
   SettingsUpdate,
   Transcript,
+  Selection,
 } from './types'
 
 /**
@@ -51,8 +52,11 @@ export interface ApiClient {
    * timeline (the default); `source` fits the original video, which is what the player plays.
    */
   captionsUrl(projectId: string, format: 'srt' | 'vtt', timing?: 'output' | 'source'): string
-  /** Send a chat request; the agent plans it and the server applies it to the timeline. */
-  sendRequest(projectId: string, text: string): Promise<ChatReply>
+  /**
+   * Send a chat request; the agent plans it and the server applies it to the timeline.
+   * `selection` is what the user pointed at with it (F-66), so "blur this" knows what "this" is.
+   */
+  sendRequest(projectId: string, text: string, selection?: Selection): Promise<ChatReply>
   /** The cut or keep waiting for a go-ahead, or null when none waits (F-44). */
   getPreview(projectId: string): Promise<PreviewReply | null>
   /** Apply the waiting edit. */
@@ -187,11 +191,11 @@ export const httpClient: ApiClient = {
   videoUrl: (projectId) => project(projectId, '/video'),
   captionsUrl: (projectId, format, timing = 'output') =>
     project(projectId, `/captions?format=${format}&timing=${timing}`),
-  sendRequest: (projectId, text) =>
+  sendRequest: (projectId, text, selection) =>
     call(project(projectId, '/requests'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text }),
+      body: JSON.stringify(selection ? { text, selection } : { text }),
     }),
   // A 200 with null when nothing waits (bug F: a 404 here filled the console after every
   // request). A 404 now means the project itself is gone, which is an error like any other.

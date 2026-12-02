@@ -7,6 +7,7 @@ import type {
   PreviewReply,
   ProjectDetail,
   ReviewReply,
+  Selection,
   StepReport,
   TargetReply,
   TimelineState,
@@ -115,6 +116,9 @@ export interface OpenProject extends ReviewData, PendingData {
   chat: ChatEntry[]
   activity: Activity
   export: ExportState
+  /** What the user pointed at for their next chat message (F-66), or null. Sent with it, and
+   * cleared once a request that used it is applied or proposed. */
+  selection: Selection | null
 }
 
 export type Session =
@@ -135,7 +139,11 @@ export type SessionEvent =
   | { type: 'open_failed'; message: string }
   | { type: 'closed' }
   | { type: 'request_started'; text: string }
-  | { type: 'request_settled'; reply: ChatReply; sync: Sync }
+  /** `tracks`: read again when the request carried a selection, since a drawn box it followed
+   * is a new hand-drawn track the player needs to draw its mask. */
+  | { type: 'request_settled'; reply: ChatReply; sync: Sync; tracks?: Track[] }
+  /** The user pointed at something to talk about (F-66), or took it back (`null`). */
+  | { type: 'selection_set'; selection: Selection | null }
   | { type: 'undo_started' }
   | { type: 'redo_started' }
   /** `tracks`: read again when the clips moved (F-62 phase 2), since their times moved too. */
@@ -226,10 +234,14 @@ function projectTransition(project: OpenProject, event: ProjectEvent): OpenProje
     case 'request_settled': {
       if (activity.kind !== 'requesting') return project
       const { reply } = event
+      // A question or a refusal keeps it, so the user can rephrase and send again.
+      const used = reply.status === 'applied' || reply.status === 'preview'
       return synced(
         {
           ...project,
           activity: IDLE,
+          tracks: event.tracks ?? project.tracks,
+          selection: used ? null : project.selection,
           chat: [
             ...project.chat,
             {
@@ -379,6 +391,8 @@ function projectTransition(project: OpenProject, event: ProjectEvent): OpenProje
         },
         event.sync,
       )
+    case 'selection_set':
+      return { ...project, selection: event.selection }
     case 'target_started':
       if (!idle || waiting(project)) return project
       return { ...project, activity: { kind: 'targeting' } }
@@ -453,6 +467,7 @@ function fromSnapshot(snapshot: Snapshot): OpenProject {
     chat: withNotes(chat, snapshot.saved?.notes ?? []),
     activity: IDLE,
     export: restoredExport(snapshot.saved?.export ?? null, snapshot.timeline),
+    selection: null,
   }
 }
 

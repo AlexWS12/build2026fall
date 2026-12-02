@@ -751,6 +751,8 @@ export interface components {
              * @description The user's chat message.
              */
             text: string;
+            /** @description What the user pointed at with this message (F-66): 'blur this' masks it. A box no target fills is followed through the clip first, like the targets route. */
+            selection?: components["schemas"]["PointedAt"] | null;
         };
         /** ClipOrder */
         ClipOrder: {
@@ -1003,6 +1005,36 @@ export interface components {
              * @description Null = all audio.
              */
             speaker: string | null;
+        };
+        /**
+         * PointedAt
+         * @description A click or a drawn box on one frame: the F-14 target route and a chat request's
+         *     selection (F-66) both take it.
+         */
+        PointedAt: {
+            /**
+             * T
+             * @description Source time of the frame the user clicked or drew on.
+             */
+            t: number;
+            /**
+             * Point
+             * @description A click, normalized [x, y]: the target under it.
+             */
+            point?: [
+                number,
+                number
+            ] | null;
+            /**
+             * Box
+             * @description A drawn box, normalized [x1, y1, x2, y2]: what's in it.
+             */
+            box?: [
+                number,
+                number,
+                number,
+                number
+            ] | null;
         };
         /**
          * PreviewReply
@@ -1360,7 +1392,10 @@ export interface components {
              */
             reply: string;
         };
-        /** TargetRequest */
+        /**
+         * TargetRequest
+         * @description A click (``point``) or drawn box (``box``) to mask now, with its effect.
+         */
         TargetRequest: {
             /**
              * T
@@ -1369,7 +1404,7 @@ export interface components {
             t: number;
             /**
              * Point
-             * @description A click, normalized [x, y]: mask the target under it.
+             * @description A click, normalized [x, y]: the target under it.
              */
             point?: [
                 number,
@@ -1377,7 +1412,7 @@ export interface components {
             ] | null;
             /**
              * Box
-             * @description A drawn box, normalized [x1, y1, x2, y2]: mask what's in it.
+             * @description A drawn box, normalized [x1, y1, x2, y2]: what's in it.
              */
             box?: [
                 number,

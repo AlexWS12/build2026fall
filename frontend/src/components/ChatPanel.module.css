@@ -339,3 +339,37 @@
   font-size: 0.77rem;
   color: var(--faint);
 }
+
+/* What the user pointed at in the player, sent with the next message (F-66). */
+.pointed {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+  padding: 6px 6px 6px 12px;
+  border: 1px dashed rgb(255 200 97 / 0.6);
+  border-radius: var(--radius-md);
+  background: rgb(255 200 97 / 0.06);
+  color: var(--muted);
+  font-size: 0.83rem;
+}
+
+.pointed span {
+  flex: 1;
+}
+
+.pointed button {
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--muted);
+  font-size: 1rem;
+  cursor: pointer;
+}
+
+.pointed button:hover {
+  background: var(--raised);
+  color: var(--text);
+}

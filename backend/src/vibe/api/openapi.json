@@ -1767,6 +1767,17 @@
             "pattern": "\\S",
             "title": "Text",
             "description": "The user's chat message."
+          },
+          "selection": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PointedAt"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the user pointed at with this message (F-66): 'blur this' masks it. A box no target fills is followed through the clip first, like the targets route."
           }
         },
         "additionalProperties": false,
@@ -2343,6 +2354,73 @@
           "speaker"
         ],
         "title": "MuteSpan"
+      },
+      "PointedAt": {
+        "properties": {
+          "t": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "T",
+            "description": "Source time of the frame the user clicked or drew on."
+          },
+          "point": {
+            "anyOf": [
+              {
+                "prefixItems": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ],
+                "type": "array",
+                "maxItems": 2,
+                "minItems": 2
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Point",
+            "description": "A click, normalized [x, y]: the target under it."
+          },
+          "box": {
+            "anyOf": [
+              {
+                "prefixItems": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ],
+                "type": "array",
+                "maxItems": 4,
+                "minItems": 4
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Box",
+            "description": "A drawn box, normalized [x1, y1, x2, y2]: what's in it."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "t"
+        ],
+        "title": "PointedAt",
+        "description": "A click or a drawn box on one frame: the F-14 target route and a chat request's\nselection (F-66) both take it."
       },
       "PreviewReply": {
         "properties": {
@@ -3142,7 +3220,7 @@
               }
             ],
             "title": "Point",
-            "description": "A click, normalized [x, y]: mask the target under it."
+            "description": "A click, normalized [x, y]: the target under it."
           },
           "box": {
             "anyOf": [
@@ -3170,7 +3248,7 @@
               }
             ],
             "title": "Box",
-            "description": "A drawn box, normalized [x1, y1, x2, y2]: mask what's in it."
+            "description": "A drawn box, normalized [x1, y1, x2, y2]: what's in it."
           },
           "effect": {
             "type": "string",
@@ -3197,7 +3275,8 @@
         "required": [
           "t"
         ],
-        "title": "TargetRequest"
+        "title": "TargetRequest",
+        "description": "A click (``point``) or drawn box (``box``) to mask now, with its effect."
       },
       "TimeRange": {
         "properties": {
