@@ -307,6 +307,7 @@ Recorded on 2026-11-30 from merged PRs and handoffs.
 | Demo clip, cache filled the evening before, machine and window size (1920×1080) | _open_ | | Runbook steps all pass on the demo machine | planned |
 | F-34 review nits from #41: sound words no longer get the noise question; filters over one time phrase merge | nickolas | nickolas/f34-review-nits | "mute the typing", "blur the ceiling fan" get the right question; tests in `tests/agent` | done (#77) |
 | Rehearsal: two full run-throughs with the runbook | everyone | | Timed run-through with no surprises | planned |
+| F-43 follow-up: undo / redo N or all, from chat ("undo the last 3 edits", "undo everything"); backend and chat only. A feature during the freeze, approved by eduardo as sprint lead (2026-12-02) | eduardo | eduardo/f43-undo-many | `undo` / `redo` take `count`; the chat phrasings plan it; tests in `tests/toolbox`, `tests/agent`, `tests/test_api_projects.py` | in progress |
 
 **Closed:** (filled in at sprint close)
 
