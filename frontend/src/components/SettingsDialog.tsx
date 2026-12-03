@@ -1,6 +1,14 @@
 import { useEffect, useId, useRef, useState, type Ref } from 'react'
 import type { ApiClient } from '../api'
-import type { CloudReply, KeyStatus, ModelOption, Setting, SettingsReply } from '../api/types'
+import type {
+  CloudReply,
+  KeyStatus,
+  ModelOption,
+  Setting,
+  SettingsReply,
+  VisionNumbers,
+  VisionReply,
+} from '../api/types'
 import styles from './SettingsDialog.module.css'
 
 type Provider = ModelOption['provider']
@@ -41,6 +49,100 @@ const KEY_FIELDS: {
   },
 ]
 
+type VisionKey = keyof VisionNumbers
+type VisionForm = Record<VisionKey, string>
+
+/** The vision thresholds the page edits. `safer`: which way masks more, so a value past the
+ * tested default that way is fine and one the other way gets a warning. */
+const VISION_FIELDS: {
+  key: VisionKey
+  label: string
+  hint: string
+  min: number
+  max: number
+  step: number
+  face: boolean
+  safer: 'lower' | 'higher'
+}[] = [
+  {
+    key: 'face_grow',
+    label: 'Face box size',
+    hint: 'How much each face box is enlarged around its centre to cover the head. 1 is YuNet’s own box, eyes to mouth.',
+    min: 1,
+    max: 4,
+    step: 0.1,
+    face: true,
+    safer: 'higher',
+  },
+  {
+    key: 'face_threshold',
+    label: 'Face confidence threshold',
+    hint: 'Faces scoring below this are dropped. Lower finds more faces, and more false ones.',
+    min: 0.05,
+    max: 0.95,
+    step: 0.05,
+    face: true,
+    safer: 'lower',
+  },
+  {
+    key: 'min_conf',
+    label: 'Person confidence threshold',
+    hint: 'People and objects scoring below this are dropped.',
+    min: 0,
+    max: 1,
+    step: 0.05,
+    face: false,
+    safer: 'lower',
+  },
+  {
+    key: 'uncertain_below',
+    label: 'Uncertain below',
+    hint: 'Boxes scoring under this are kept but marked uncertain: padded more and listed for review.',
+    min: 0,
+    max: 1,
+    step: 0.05,
+    face: false,
+    safer: 'higher',
+  },
+]
+
+const round2 = (n: number) => Math.round(n * 100) / 100
+const formOf = (numbers: VisionNumbers): VisionForm => ({
+  face_threshold: String(numbers.face_threshold),
+  face_grow: String(numbers.face_grow),
+  min_conf: String(numbers.min_conf),
+  uncertain_below: String(numbers.uncertain_below),
+})
+
+/** The typed value, rounded like the server rounds it, or null when it isn't a number in range. */
+function parsed(form: VisionForm, field: (typeof VISION_FIELDS)[number]): number | null {
+  const text = form[field.key].trim()
+  const n = Number(text)
+  if (text === '' || !Number.isFinite(n) || n < field.min || n > field.max) return null
+  return round2(n)
+}
+
+/** What a vision change would do: which fields moved, which mask less than the tested
+ * defaults, and whether any typed value is unusable. */
+function visionChanges(form: VisionForm, vision: VisionReply) {
+  const changed: { label: string; from: number; to: number }[] = []
+  const riskier: string[] = []
+  let invalid = false
+  for (const field of VISION_FIELDS) {
+    if (field.face && vision.detectors_from_env) continue
+    const value = parsed(form, field)
+    if (value === null) {
+      invalid = true
+      continue
+    }
+    const from = vision.values[field.key]
+    if (value !== round2(from)) changed.push({ label: field.label, from, to: value })
+    const fallback = vision.defaults[field.key]
+    if (field.safer === 'lower' ? value > fallback : value < fallback) riskier.push(field.label)
+  }
+  return { changed, riskier, invalid }
+}
+
 const isCloud = (choice: Choice): choice is CloudProvider => choice !== 'off' && choice !== 'local'
 
 const choiceOf = (options: ModelOption[], id: string | null | undefined): Choice =>
@@ -58,19 +160,23 @@ const NOT_REMOVED: Record<CloudProvider, boolean> = {
 
 /**
  * Which LLM plans the edits, which model judges descriptions ("the one with glasses"), the
- * Ollama server, and the cloud API keys (D-031). Cloud models are allowed per project (D-017):
- * until the open project allows them, cloud choices and key fields stay locked. Keys are
- * write-only: the server only says whether one is set and its last four characters. Anything
- * set in the server's .env wins and is shown read-only.
+ * Ollama server, the cloud API keys (D-031), and the vision thresholds. Changing a threshold
+ * asks first, since every video has to be analysed again to use it. Cloud models are allowed
+ * per project (D-017): until the open project allows them, cloud choices and key fields stay
+ * locked. Keys are write-only: the server only says whether one is set and its last four
+ * characters. Anything set in the server's .env wins and is shown read-only.
  */
 export function SettingsDialog({
   api,
   projectId,
   onClose,
+  onVisionSaved,
 }: {
   api: ApiClient
   projectId: string | null
   onClose: () => void
+  /** The vision thresholds changed: the open project's analysis may now be out of date. */
+  onVisionSaved?: () => void
 }) {
   const titleId = useId()
   const [loaded, setLoaded] = useState<SettingsReply | null>(null)
@@ -80,7 +186,13 @@ export function SettingsDialog({
   const [cloudError, setCloudError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
-  const [saved, setSaved] = useState(false)
+  const [saved, setSaved] = useState<string | null>(null)
+  const [vision, setVision] = useState<VisionForm | null>(null)
+  const [confirming, setConfirming] = useState(false)
+  const confirmingRef = useRef(false)
+  useEffect(() => {
+    confirmingRef.current = confirming
+  }, [confirming])
 
   const [plannerChoice, setPlannerChoice] = useState<Choice>('off')
   const [planner, setPlanner] = useState<string | null>(null)
@@ -105,6 +217,7 @@ export function SettingsDialog({
     setOllamaUrl(reply.ollama_url.value ?? '')
     setKeys(NO_KEYS)
     setRemoved(NOT_REMOVED)
+    setVision(formOf(reply.vision.values))
   }
 
   useEffect(() => {
@@ -127,13 +240,18 @@ export function SettingsDialog({
 
   useEffect(() => {
     first.current?.focus()
-    const onKey = (event: KeyboardEvent) => event.key === 'Escape' && onClose()
+    // Escape backs out of the confirmation first, then closes Settings.
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      if (confirmingRef.current) setConfirming(false)
+      else onClose()
+    }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
   }, [onClose])
 
   const cloudAllowed = cloud?.allowed === true
-  const touched = () => setSaved(false)
+  const touched = () => setSaved(null)
 
   async function toggleCloud(allowed: boolean) {
     if (!projectId) return
@@ -161,11 +279,15 @@ export function SettingsDialog({
     touched()
   }
 
+  const changes = loaded && vision ? visionChanges(vision, loaded.vision) : null
+
   async function save() {
-    if (!loaded) return
+    if (!loaded || !vision) return
+    setConfirming(false)
     setSaving(true)
     setSaveError(null)
-    setSaved(false)
+    setSaved(null)
+    const visionChanged = (changes?.changed.length ?? 0) > 0
     const keyChanges: Partial<Record<CloudProvider, string>> = {}
     for (const provider of CLOUD) {
       const typed = keys[provider].trim()
@@ -179,9 +301,16 @@ export function SettingsDialog({
         judge: fromEnv(loaded.judge) ? loaded.judge.value : judgeChoice === 'off' ? null : judge,
         ollama_url: fromEnv(loaded.ollama_url) ? loaded.ollama_url.value : ollamaUrl.trim() || null,
         keys: keyChanges,
+        // Only when changed: any other save leaves the thresholds (and the analyses) alone.
+        vision: visionChanged ? visionUpdate(vision, loaded.vision) : undefined,
       })
       fill(reply)
-      setSaved(true)
+      setSaved(
+        visionChanged
+          ? 'Saved. Analyse each video again to use the new thresholds.'
+          : 'Saved. The next request uses it.',
+      )
+      if (visionChanged) onVisionSaved?.()
     } catch (error) {
       setSaveError(error instanceof Error ? error.message : String(error))
     } finally {
@@ -221,7 +350,10 @@ export function SettingsDialog({
             className={styles.body}
             onSubmit={(event) => {
               event.preventDefault()
-              void save()
+              if (changes?.invalid) return
+              // A threshold change means analysing again: say so before saving it.
+              if (changes && changes.changed.length > 0) setConfirming(true)
+              else void save()
             }}
           >
             <section className={styles.section} aria-label="Cloud models">
@@ -334,6 +466,49 @@ export function SettingsDialog({
               )}
             </section>
 
+            {vision && (
+              <section className={styles.section} aria-label="Detection">
+                <div className={styles.sectionHead}>
+                  <h3>Detection</h3>
+                  <button
+                    type="button"
+                    className={styles.link}
+                    onClick={() => {
+                      setVision(formOf(loaded.vision.defaults))
+                      touched()
+                    }}
+                  >
+                    Reset to defaults
+                  </button>
+                </div>
+                <p className={styles.muted}>
+                  How faces and people are found when a video is analysed. The defaults left no face exposed
+                  on the tested clips; changing them means analysing each video again.
+                </p>
+                <div className={styles.grid}>
+                  {VISION_FIELDS.map((field) => (
+                    <VisionField
+                      key={field.key}
+                      field={field}
+                      value={vision[field.key]}
+                      fallback={loaded.vision.defaults[field.key]}
+                      locked={field.face && loaded.vision.detectors_from_env}
+                      onChange={(value) => {
+                        setVision((v) => v && { ...v, [field.key]: value })
+                        touched()
+                      }}
+                    />
+                  ))}
+                </div>
+                {loaded.vision.detectors_from_env && (
+                  <p className={styles.muted}>
+                    The server’s .env picks the detectors (VIBE_VISION_DETECTORS), so the face settings don’t
+                    apply. The person settings still do.
+                  </p>
+                )}
+              </section>
+            )}
+
             <section className={styles.section} aria-label="Keys and servers">
               <h3>Keys and servers</h3>
               {!cloudAllowed && (
@@ -394,18 +569,134 @@ export function SettingsDialog({
             <footer className={styles.foot}>
               {saved && (
                 <span className={styles.ok} role="status">
-                  Saved. The next request uses it.
+                  {saved}
                 </span>
               )}
               <button type="button" className={styles.secondary} onClick={onClose}>
                 Close
               </button>
-              <button type="submit" className={styles.primary} disabled={saving}>
+              <button type="submit" className={styles.primary} disabled={saving || changes?.invalid}>
                 {saving ? 'Checking…' : 'Save'}
               </button>
             </footer>
           </form>
         )}
+        {confirming && changes && (
+          <ConfirmReanalysis
+            changed={changes.changed}
+            riskier={changes.riskier}
+            onCancel={() => setConfirming(false)}
+            onConfirm={() => void save()}
+          />
+        )}
+      </div>
+    </div>
+  )
+}
+
+/** The body's `vision`: a value at its default is sent as null, so it follows the default. */
+function visionUpdate(form: VisionForm, vision: VisionReply): Record<VisionKey, number | null> {
+  const out = {} as Record<VisionKey, number | null>
+  for (const field of VISION_FIELDS) {
+    const value = parsed(form, field) ?? vision.values[field.key]
+    out[field.key] = value === round2(vision.defaults[field.key]) ? null : value
+  }
+  return out
+}
+
+function VisionField({
+  field,
+  value,
+  fallback,
+  locked,
+  onChange,
+}: {
+  field: (typeof VISION_FIELDS)[number]
+  value: string
+  fallback: number
+  locked: boolean
+  onChange: (value: string) => void
+}) {
+  const id = useId()
+  const bad = !locked && parsed({ [field.key]: value } as VisionForm, field) === null
+  return (
+    <div className={styles.field}>
+      <label htmlFor={id} className={styles.fieldLabel}>
+        {field.label}
+      </label>
+      <input
+        id={id}
+        type="number"
+        inputMode="decimal"
+        min={field.min}
+        max={field.max}
+        step={field.step}
+        value={value}
+        disabled={locked}
+        aria-invalid={bad || undefined}
+        aria-describedby={`${id}-hint`}
+        onChange={(e) => onChange(e.target.value)}
+      />
+      <small id={`${id}-hint`} className={bad ? styles.warn : styles.muted}>
+        {bad ? `Between ${field.min} and ${field.max}.` : `${field.hint} Default ${fallback}.`}
+      </small>
+    </div>
+  )
+}
+
+function ConfirmReanalysis({
+  changed,
+  riskier,
+  onCancel,
+  onConfirm,
+}: {
+  changed: { label: string; from: number; to: number }[]
+  riskier: string[]
+  onCancel: () => void
+  onConfirm: () => void
+}) {
+  const titleId = useId()
+  const bodyId = useId()
+  const cancel = useRef<HTMLButtonElement>(null)
+  useEffect(() => cancel.current?.focus(), [])
+  return (
+    <div className={styles.confirmBackdrop}>
+      <div
+        className={styles.confirm}
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        aria-describedby={bodyId}
+      >
+        <h3 id={titleId}>Analyse again with the new thresholds?</h3>
+        <div id={bodyId}>
+          <ul className={styles.changes}>
+            {changed.map((c) => (
+              <li key={c.label}>
+                {c.label}: {c.from} → <strong>{c.to}</strong>
+              </li>
+            ))}
+          </ul>
+          <p>
+            Saving doesn’t move any boxes yet. Each video keeps the boxes it was analysed with until you
+            analyse it again (<strong>Analyse again</strong> in the header). That runs detection over the
+            whole video and can take as long as the first analysis.
+          </p>
+          {riskier.length > 0 && (
+            <p className={styles.risk}>
+              {riskier.join(' and ')} {riskier.length === 1 ? 'masks' : 'mask'} less than the tested default,
+              so faces or people may be left exposed. Check the review queue after analysing again.
+            </p>
+          )}
+        </div>
+        <div className={styles.confirmFoot}>
+          <button ref={cancel} type="button" className={styles.secondary} onClick={onCancel}>
+            Cancel
+          </button>
+          <button type="button" className={styles.primary} onClick={onConfirm}>
+            Save thresholds
+          </button>
+        </div>
       </div>
     </div>
   )

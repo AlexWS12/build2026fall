@@ -99,6 +99,8 @@ export interface Snapshot extends ReviewData, PendingData {
   history: HistoryReply
   tracks: Track[]
   analysed: boolean
+  /** Analysed, but with other vision settings than Settings has now. */
+  outdated?: boolean
   messages: ChatRecord[]
   /** What this browser kept from an earlier visit (saved.ts): notes and the export link. */
   saved?: SavedProject | null
@@ -111,6 +113,9 @@ export interface OpenProject extends ReviewData, PendingData {
   history: HistoryReply
   tracks: Track[]
   analysed: boolean
+  /** Analysed, but with other vision settings than Settings has now: the header offers to
+   * analyse again. */
+  outdated?: boolean
   /** The video's transcript (F-31), once it has been asked for in this session. */
   transcript: Transcript | null
   chat: ChatEntry[]
@@ -155,7 +160,15 @@ export type SessionEvent =
    * `quiet`: the analysis the UI starts by itself after an upload, on a server that can't analyse.
    * Nothing to say in the chat: the header still offers "Analyse video".
    */
-  | ({ type: 'analysis_settled'; analysed: boolean; tracks: Track[]; quiet?: boolean } & ReviewData)
+  | ({
+      type: 'analysis_settled'
+      analysed: boolean
+      outdated?: boolean
+      tracks: Track[]
+      quiet?: boolean
+    } & ReviewData)
+  /** Whether the analysis still matches Settings' vision thresholds, read after they changed. */
+  | { type: 'analysis_checked'; outdated: boolean }
   | { type: 'transcript_started' }
   | { type: 'transcript_settled'; transcript: Transcript }
   | { type: 'export_started' }
@@ -307,12 +320,15 @@ function projectTransition(project: OpenProject, event: ProjectEvent): OpenProje
         ...project,
         activity: IDLE,
         analysed: event.analysed,
+        outdated: event.outdated === true,
         tracks: event.tracks,
         review: event.review,
         reviewError: event.reviewError,
         chat: quiet ? project.chat : [...project.chat, { kind: 'note', id: nextId(project), text }],
       }
     }
+    case 'analysis_checked':
+      return { ...project, outdated: project.analysed && event.outdated }
     case 'transcript_started':
       if (!idle || waiting(project)) return project
       return { ...project, activity: { kind: 'transcribing' } }
@@ -459,6 +475,7 @@ function fromSnapshot(snapshot: Snapshot): OpenProject {
     history: snapshot.history,
     tracks: snapshot.tracks,
     analysed: snapshot.analysed,
+    outdated: snapshot.outdated === true,
     review: snapshot.review,
     reviewError: snapshot.reviewError,
     pending: snapshot.pending,

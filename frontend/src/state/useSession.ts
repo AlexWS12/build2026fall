@@ -45,6 +45,8 @@ export interface SessionCommands {
   undo(): Promise<void>
   redo(): Promise<void>
   analyse(): Promise<void>
+  /** Read again whether the analysis matches Settings' vision thresholds (after a save). */
+  checkAnalysis(): Promise<void>
   exportVideo(): Promise<void>
   transcribe(): Promise<void>
   /** Apply the cut or keep that is waiting for a go-ahead. */
@@ -126,6 +128,7 @@ export function useSession(api: ApiClient): { session: Session; commands: Sessio
         messages,
         tracks: tracks.tracks,
         analysed: tracks.analysed,
+        outdated: tracks.outdated === true,
         ...review,
         ...pending,
         videoUrl: videoUrl(),
@@ -202,8 +205,11 @@ export function useSession(api: ApiClient): { session: Session; commands: Sessio
           if (!(afterUpload && error instanceof ApiError && error.status === 503)) throw error
           quiet = true
         }
-        const [{ analysed, tracks }, review] = await Promise.all([api.getTracks(id), reviewOf(id)])
-        return { type: 'analysis_settled', analysed, tracks, quiet, ...review }
+        const [{ analysed, outdated, tracks }, review] = await Promise.all([
+          api.getTracks(id),
+          reviewOf(id),
+        ])
+        return { type: 'analysis_settled', analysed, outdated, tracks, quiet, ...review }
       })
 
     return {
@@ -287,6 +293,17 @@ export function useSession(api: ApiClient): { session: Session; commands: Sessio
           return { type: 'remove_settled', sync: { history, timeline, ...review, ...NOTHING_WAITING } }
         }),
       analyse: () => analyse(false),
+      async checkAnalysis() {
+        const id = projectId()
+        if (!id) return
+        try {
+          const { outdated } = await api.getTracks(id)
+          // Another project may have opened meanwhile: this answer is about the old one.
+          if (projectId() === id) dispatch({ type: 'analysis_checked', outdated: outdated === true })
+        } catch {
+          // Only a hint for the header: the next load or analysis reads it again.
+        }
+      },
       exportVideo: () =>
         run({ type: 'export_started' }, async (id) => ({
           type: 'export_settled',

@@ -94,14 +94,26 @@ class VisionAnalysis(Analysis):
         self.tracker_settings = settings
 
     @classmethod
-    def default(cls) -> Self:
+    def default(
+        cls,
+        face_threshold: float = config.DEFAULT_FACE_THRESHOLD,
+        face_grow: float = config.DEFAULT_FACE_GROW,
+        tracker_settings: dict[str, object] | None = None,
+    ) -> Self:
         """What the app runs (D-022): ``VIBE_VISION_DETECTORS`` every ``VIBE_VISION_EVERY`` frames,
         with fragments stitched, and head boxes for faces the face detector missed when a person
-        detector runs.
+        detector runs. The face and tracker settings come from the Settings page
+        (``vibe.settings.vision_analysis``); at their defaults the key is the same as before.
         """
-        specs = config.vision_detectors()
+        specs = config.vision_detectors(face_threshold, face_grow)
         people = any(finds_people(spec) for spec in specs)
-        return cls(specs, every=config.vision_every(), stitch={}, heads={} if people else None)
+        return cls(
+            specs,
+            every=config.vision_every(),
+            tracker_settings=tracker_settings,
+            stitch={},
+            heads={} if people else None,
+        )
 
     @property
     def name(self) -> str:

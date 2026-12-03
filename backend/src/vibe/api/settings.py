@@ -1,5 +1,6 @@
 """The Settings page's routes: the planner LLM, the description judge (F-13), the Ollama server,
-the cloud API keys (``vibe.settings``), and each project's cloud-model opt-in (D-017).
+the cloud API keys (``vibe.settings``), the vision thresholds, and each project's cloud-model
+opt-in (D-017).
 
 Keys are write-only: a reply says whether one is set, where from, and its last four characters,
 never the key. The API has no login, so the backend listens on 127.0.0.1 only by default; run it
@@ -26,7 +27,17 @@ from vibe import config, settings
 from vibe.agent.models import DEFAULT_OLLAMA_URL, KEY_ENV, MODELS, CloudProvider, ModelProvider
 from vibe.api.projects import StorageDep, _open
 from vibe.contract.common import Model
-from vibe.settings import Choice, Effective, PlannerUnavailable, SavedSettings, SettingsError
+from vibe.settings import (
+    VISION_DEFAULTS,
+    Choice,
+    Effective,
+    PlannerUnavailable,
+    SavedSettings,
+    SettingsError,
+    VisionSettings,
+    VisionValues,
+    vision_values,
+)
 from vibe.storage import Storage
 
 logger = logging.getLogger(__name__)
@@ -67,6 +78,22 @@ class KeyStatus(Model):
     source: Literal["settings", "environment"] | None = None
 
 
+class VisionNumbers(Model):
+    face_threshold: float = Field(description="YuNet's score threshold.")
+    face_grow: float = Field(description="How much each YuNet box is grown around its centre.")
+    min_conf: float = Field(description="The tracker drops people and objects below this.")
+    uncertain_below: float = Field(description="Boxes under this are kept as uncertain.")
+
+
+class VisionReply(Model):
+    values: VisionNumbers = Field(description="In use: saved here, else the defaults.")
+    defaults: VisionNumbers = Field(description="D-022's tested values.")
+    detectors_from_env: bool = Field(
+        description="VIBE_VISION_DETECTORS is set, so it names the detectors and the face "
+        "settings don't apply; the tracker settings still do."
+    )
+
+
 class SettingsReply(Model):
     planner: Setting = Field(description="Planner model id; null means templates only.")
     planner_options: list[ModelOption]
@@ -80,6 +107,10 @@ class SettingsReply(Model):
     model_backend: config.Backend = Field(
         description="VIBE_BACKEND: with 'stub' the judge is the colour stub, whatever is chosen."
     )
+    vision: VisionReply = Field(
+        description="The thresholds the next analysis runs with. Changing one means analysing "
+        "each video again (POST .../analysis); until then it keeps the boxes it has."
+    )
 
 
 class SettingsUpdate(Model):
@@ -90,6 +121,11 @@ class SettingsUpdate(Model):
         default_factory=dict,
         description="Keys to change: a key saves it, an empty string removes it, null or "
         "missing keeps it.",
+    )
+    vision: VisionSettings | None = Field(
+        None,
+        description="The vision thresholds: null or missing keeps them; a null field inside "
+        "goes back to its default.",
     )
 
 
@@ -145,6 +181,15 @@ def _judge_option(model: str) -> ModelOption:
     )
 
 
+def _numbers(values: VisionValues) -> VisionNumbers:
+    return VisionNumbers(
+        face_threshold=values.face_threshold,
+        face_grow=values.face_grow,
+        min_conf=values.min_conf,
+        uncertain_below=values.uncertain_below,
+    )
+
+
 def _effective(storage: Storage) -> Effective:
     try:
         return settings.effective(storage.root)
@@ -173,6 +218,16 @@ def _reply(storage: Storage) -> SettingsReply:
         local_models_error=error,
         keys={p: _key_status(current.keys[p]) for p in KEY_ENV},
         model_backend=config.model_backend(),
+        vision=_vision_reply(storage),
+    )
+
+
+def _vision_reply(storage: Storage) -> VisionReply:
+    values = vision_values(settings.load(storage.root).vision)  # _effective has read it already
+    return VisionReply(
+        values=_numbers(values),
+        defaults=_numbers(VISION_DEFAULTS),
+        detectors_from_env=values.detectors_from_env,
     )
 
 
@@ -255,6 +310,7 @@ def put_settings(update: SettingsUpdate, storage: StorageDep) -> SettingsReply:
         judge=judge if current.judge.source != "environment" else saved.judge,
         ollama_url=url if current.ollama_url.source != "environment" else saved.ollama_url,
         keys=keys,
+        vision=saved.vision if update.vision is None else update.vision,
     )
 
     candidate = settings.effective(storage.root, new)
@@ -268,7 +324,11 @@ def put_settings(update: SettingsUpdate, storage: StorageDep) -> SettingsReply:
 
     settings.save(storage.root, new)
     logger.info(
-        "settings saved: planner=%s judge=%s keys=%s", new.planner, new.judge, sorted(new.keys)
+        "settings saved: planner=%s judge=%s keys=%s vision=%s",
+        new.planner,
+        new.judge,
+        sorted(new.keys),
+        new.vision.model_dump(exclude_none=True),
     )
     return _reply(storage)
 

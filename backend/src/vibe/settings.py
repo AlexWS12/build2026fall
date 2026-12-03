@@ -1,5 +1,6 @@
-"""What the Settings page chooses: the planner LLM, the description judge, the Ollama server and
-the cloud API keys. Saved as ``<data dir>/settings.json`` (git-ignored, mode 600).
+"""What the Settings page chooses: the planner LLM, the description judge, the Ollama server,
+the cloud API keys, and the vision thresholds the app's analysis runs with. Saved as
+``<data dir>/settings.json`` (git-ignored, mode 600).
 
 **The environment wins.** A value the server started with (``.env`` or the shell:
 ``VIBE_PLANNER_LLM``, ``VIBE_VLM_MODEL``, ``OLLAMA_HOST``, ``VIBE_VLM_URL``, the API keys) is used
@@ -19,14 +20,17 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-from pydantic import Field, ValidationError
+from pydantic import Field, ValidationError, field_validator
 
+from vibe import config
 from vibe.agent.models import ALIASES, DEFAULT_OLLAMA_URL, KEY_ENV, MODELS, CloudProvider
 from vibe.contract.common import Model
+from vibe.modules.vision.tracking import TrackerSettings
 from vibe.storage.store import _atomic_write
 
 if TYPE_CHECKING:
     from vibe.agent.llm import SchemaPlanner
+    from vibe.modules.vision.analysis import VisionAnalysis
     from vibe.modules.vision.describe import Judge
     from vibe.storage import Project, Storage
 
@@ -46,6 +50,36 @@ class SettingsError(RuntimeError):
     switch models or keys silently."""
 
 
+VISION_DECIMALS = 2
+"""Vision values are rounded to this many decimals, so 0.6 and 0.6000001 make the same cache key."""
+
+
+class VisionSettings(Model):
+    """The thresholds the app's vision analysis runs with (D-022's defaults when unset).
+
+    Each one is part of the analysis's cache key, so changing one means analysing again: the
+    tracks made with the old values are never reused for the new ones.
+    """
+
+    face_threshold: float | None = Field(
+        None, ge=0.05, le=0.95, description="YuNet's score threshold: weaker faces are dropped."
+    )
+    face_grow: float | None = Field(
+        None, ge=1.0, le=4.0, description="How much each YuNet box is grown, to cover the head."
+    )
+    min_conf: float | None = Field(
+        None, ge=0, le=1, description="The tracker drops people and objects below this."
+    )
+    uncertain_below: float | None = Field(
+        None, ge=0, le=1, description="Boxes under this are kept as uncertain (padded, reviewed)."
+    )
+
+    @field_validator("*")
+    @classmethod
+    def _round(cls, value: float | None) -> float | None:
+        return None if value is None else round(value, VISION_DECIMALS)
+
+
 class SavedSettings(Model):
     """What ``settings.json`` holds. Every field is optional: unset means "not chosen here"."""
 
@@ -53,6 +87,7 @@ class SavedSettings(Model):
     judge: str | None = None
     ollama_url: str | None = None
     keys: dict[CloudProvider, str] = Field(default_factory=dict)
+    vision: VisionSettings = Field(default_factory=VisionSettings)
 
 
 def path(root: Path) -> Path:
@@ -118,6 +153,57 @@ def effective(root: Path, saved: SavedSettings | None = None) -> Effective:
         ollama_url=ollama,
         judge_url=judge_url,
         keys={p: _pick(env, saved.keys.get(p)) for p, env in KEY_ENV.items()},
+    )
+
+
+@dataclass(frozen=True)
+class VisionValues:
+    """The vision thresholds in use: Settings, else D-022's defaults."""
+
+    face_threshold: float
+    face_grow: float
+    min_conf: float
+    uncertain_below: float
+    detectors_from_env: bool
+    """``VIBE_VISION_DETECTORS`` is set: it names the detectors, and the face settings don't
+    apply (the tracker ones still do)."""
+
+
+VISION_DEFAULTS = VisionValues(
+    face_threshold=config.DEFAULT_FACE_THRESHOLD,
+    face_grow=config.DEFAULT_FACE_GROW,
+    min_conf=TrackerSettings().min_conf,
+    uncertain_below=TrackerSettings().uncertain_below,
+    detectors_from_env=False,
+)
+
+
+def vision_values(saved: VisionSettings) -> VisionValues:
+    d = VISION_DEFAULTS
+
+    def pick(mine: float | None, default: float) -> float:
+        return default if mine is None else mine
+
+    return VisionValues(
+        face_threshold=pick(saved.face_threshold, d.face_threshold),
+        face_grow=pick(saved.face_grow, d.face_grow),
+        min_conf=pick(saved.min_conf, d.min_conf),
+        uncertain_below=pick(saved.uncertain_below, d.uncertain_below),
+        detectors_from_env=config.vision_detectors_from_env(),
+    )
+
+
+def vision_analysis(root: Path) -> "VisionAnalysis":
+    """The analysis the app's Analyse button runs, with the thresholds saved in Settings. Raises
+    ``SettingsError`` for a broken ``settings.json`` and ``ValueError`` for a bad
+    ``VIBE_VISION_DETECTORS``."""
+    from vibe.modules.vision.analysis import VisionAnalysis
+
+    values = vision_values(load(root).vision)
+    return VisionAnalysis.default(
+        face_threshold=values.face_threshold,
+        face_grow=values.face_grow,
+        tracker_settings={"min_conf": values.min_conf, "uncertain_below": values.uncertain_below},
     )
 
 

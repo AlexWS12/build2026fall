@@ -68,14 +68,34 @@ DEFAULT_VISION_EVERY = 3
 labelled clips, at a third of the time (D-022)."""
 
 
-def vision_detectors() -> list[str]:
+DEFAULT_FACE_THRESHOLD = 0.6
+"""YuNet's score threshold in the app's default detectors (D-022)."""
+DEFAULT_FACE_GROW = 2.2
+"""How much the app's default YuNet boxes are grown around their centre (D-022)."""
+
+
+def vision_detectors_from_env() -> bool:
+    """``VIBE_VISION_DETECTORS`` is set, so the Settings page can't change the detectors."""
+    return bool(os.environ.get("VIBE_VISION_DETECTORS", "").strip())
+
+
+def vision_detectors(
+    face_threshold: float = DEFAULT_FACE_THRESHOLD, face_grow: float = DEFAULT_FACE_GROW
+) -> list[str]:
     """Detector specs the app's Analyse button runs (``VIBE_VISION_DETECTORS``, ``;``-separated).
 
     E.g. ``rfdetr-s;yunet:weights=@yunet``. See ``python -m vibe.modules.vision detectors``.
+    Without it, D-022's default with YuNet's threshold and grow as given (from Settings). At the
+    defaults the specs are exactly ``DEFAULT_VISION_DETECTORS``, so cache keys don't change.
     """
     value = os.environ.get("VIBE_VISION_DETECTORS", "")
     specs = [s.strip() for s in value.split(";") if s.strip()]
-    return specs or list(DEFAULT_VISION_DETECTORS)
+    if specs:
+        return specs
+    return [
+        DEFAULT_VISION_DETECTORS[0],
+        f"yunet:weights=@yunet,threshold={face_threshold:g},grow={face_grow:g}",
+    ]
 
 
 def vision_every() -> int:

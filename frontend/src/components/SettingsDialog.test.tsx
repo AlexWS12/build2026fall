@@ -6,6 +6,7 @@ import type { CloudReply, SettingsReply } from '../api/types'
 import { SettingsDialog } from './SettingsDialog'
 
 const unset = { value: null, source: null }
+const DEFAULTS = { face_threshold: 0.6, face_grow: 2.2, min_conf: 0.3, uncertain_below: 0.5 }
 
 const reply = (over: Partial<SettingsReply> = {}): SettingsReply => ({
   planner: unset,
@@ -30,6 +31,7 @@ const reply = (over: Partial<SettingsReply> = {}): SettingsReply => ({
     gemini: { set: false, hint: null, source: null },
   },
   model_backend: 'remote',
+  vision: { values: DEFAULTS, defaults: DEFAULTS, detectors_from_env: false },
   ...over,
 })
 
@@ -174,5 +176,117 @@ describe('SettingsDialog', () => {
     await screen.findByText('Saved, ending …ab12')
     fireEvent.keyDown(document, { key: 'Escape' })
     expect(onClose).toHaveBeenCalled()
+  })
+  describe('vision thresholds', () => {
+    const faceBox = () => screen.getByLabelText('Face box size') as HTMLInputElement
+
+    it('asks before saving a threshold change, and Cancel saves nothing', async () => {
+      const saveSettings = vi.fn<ApiClient['saveSettings']>(async () => reply())
+      render(<SettingsDialog api={api({ saveSettings })} projectId="p1" onClose={() => {}} />)
+      fireEvent.change(await screen.findByLabelText('Face box size'), { target: { value: '2.6' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+      const confirm = await screen.findByRole('alertdialog', {
+        name: 'Analyse again with the new thresholds?',
+      })
+      expect(confirm).toHaveTextContent('Face box size: 2.2 → 2.6')
+      expect(confirm).toHaveTextContent('can take as long as the first analysis')
+      expect(within(confirm).getByRole('button', { name: 'Cancel' })).toHaveFocus()
+      fireEvent.click(within(confirm).getByRole('button', { name: 'Cancel' }))
+
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+      expect(saveSettings).not.toHaveBeenCalled()
+      expect(faceBox().value).toBe('2.6') // the typed value stays, to save or change
+    })
+
+    it('saves after the confirmation, sends defaults as null, and tells the app', async () => {
+      const changed = reply({
+        vision: { values: { ...DEFAULTS, face_grow: 1.6 }, defaults: DEFAULTS, detectors_from_env: false },
+      })
+      const saveSettings = vi.fn<ApiClient['saveSettings']>(async () => changed)
+      const onVisionSaved = vi.fn()
+      render(
+        <SettingsDialog
+          api={api({ saveSettings })}
+          projectId="p1"
+          onClose={() => {}}
+          onVisionSaved={onVisionSaved}
+        />,
+      )
+      fireEvent.change(await screen.findByLabelText('Face box size'), { target: { value: '1.6' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+      const confirm = await screen.findByRole('alertdialog')
+      // Smaller than the tested default: masks less, so it says so.
+      expect(confirm).toHaveTextContent('Face box size masks less than the tested default')
+      fireEvent.click(within(confirm).getByRole('button', { name: 'Save thresholds' }))
+
+      await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1))
+      expect(saveSettings.mock.calls[0][0].vision).toEqual({
+        face_grow: 1.6,
+        face_threshold: null,
+        min_conf: null,
+        uncertain_below: null,
+      })
+      expect(await screen.findByRole('status')).toHaveTextContent('Analyse each video again')
+      expect(onVisionSaved).toHaveBeenCalledTimes(1)
+      expect(faceBox().value).toBe('1.6')
+    })
+
+    it('saves other settings without asking and without touching the thresholds', async () => {
+      const saveSettings = vi.fn<ApiClient['saveSettings']>(async () => reply())
+      const onVisionSaved = vi.fn()
+      render(
+        <SettingsDialog
+          api={api({ saveSettings })}
+          projectId="p1"
+          onClose={() => {}}
+          onVisionSaved={onVisionSaved}
+        />,
+      )
+      fireEvent.change(await screen.findByLabelText(/Ollama server/), {
+        target: { value: 'http://gpu:11434' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+      await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1))
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+      expect(saveSettings.mock.calls[0][0].vision).toBeUndefined()
+      expect(onVisionSaved).not.toHaveBeenCalled()
+    })
+
+    it('refuses a value out of range', async () => {
+      render(<SettingsDialog api={api()} projectId="p1" onClose={() => {}} />)
+      fireEvent.change(await screen.findByLabelText('Face box size'), { target: { value: '9' } })
+      expect(screen.getByText('Between 1 and 4.')).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
+    })
+
+    it('Escape closes the confirmation first, then Settings', async () => {
+      const onClose = vi.fn()
+      render(<SettingsDialog api={api()} projectId="p1" onClose={onClose} />)
+      fireEvent.change(await screen.findByLabelText('Uncertain below'), { target: { value: '0.7' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+      await screen.findByRole('alertdialog')
+
+      fireEvent.keyDown(document, { key: 'Escape' })
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+      expect(onClose).not.toHaveBeenCalled()
+      fireEvent.keyDown(document, { key: 'Escape' })
+      expect(onClose).toHaveBeenCalled()
+    })
+
+    it('locks the face settings when the server’s .env picks the detectors', async () => {
+      render(
+        <SettingsDialog
+          api={api({
+            settings: reply({ vision: { values: DEFAULTS, defaults: DEFAULTS, detectors_from_env: true } }),
+          })}
+          projectId="p1"
+          onClose={() => {}}
+        />,
+      )
+      expect(await screen.findByLabelText('Face box size')).toBeDisabled()
+      expect(screen.getByLabelText('Person confidence threshold')).toBeEnabled()
+    })
   })
 })

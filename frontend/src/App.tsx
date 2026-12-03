@@ -88,6 +88,7 @@ function App({ api = defaultClient }: { api?: ApiClient }) {
       api={api}
       projectId={project?.detail.info.project_id ?? null}
       onClose={() => setSettingsOpen(false)}
+      onVisionSaved={() => void commands.checkAnalysis()}
     />
   )
 
@@ -167,7 +168,18 @@ function App({ api = defaultClient }: { api?: ApiClient }) {
             </span>
           )}
           <StatusBadge api={api} />
-          {project.analysed ? (
+          {project.analysed && project.outdated ? (
+            <button
+              type="button"
+              className={styles.pill}
+              data-outdated
+              title="The vision thresholds changed in Settings. The boxes shown are from the old ones until you analyse again."
+              disabled={!canSend(session)}
+              onClick={commands.analyse}
+            >
+              <span className={styles.wide}>Old thresholds · </span>Analyse again
+            </button>
+          ) : project.analysed ? (
             <span className={styles.pill}>
               Analysed · {targets} {targets === 1 ? 'target' : 'targets'}
             </span>
