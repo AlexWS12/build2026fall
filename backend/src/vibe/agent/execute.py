@@ -325,10 +325,9 @@ def execute_request(
     can't be used counts as none, and a step that needed it says so.
     """
     from vibe.modules import ModuleError
-    from vibe.modules.topics import topic_judge
     from vibe.modules.transcribe import project_transcript
     from vibe.modules.vision import CacheError, project_describer, project_tracks
-    from vibe.settings import judge_for
+    from vibe.settings import judge_for, topic_judge_for
     from vibe.video import probe
 
     state = project.state()
@@ -366,8 +365,9 @@ def execute_request(
         # describes someone ("the person in red") fails, and says why.
         # The judge Settings chose, under the project's cloud opt-in (D-017).
         describer=project_describer(storage, project, make=lambda: judge_for(storage, project)),
-        # The topic judge for VIBE_BACKEND; building it contacts no server.
-        topics=topic_judge(),
+        # The planner model chosen in Settings, under the cloud opt-in, else VIBE_BACKEND's judge
+        # (D-031); building it contacts no server.
+        topics=topic_judge_for(storage, project),
         selection=pointed,
     )
     if not done.ok and unusable:
