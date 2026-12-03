@@ -7,6 +7,7 @@ from vibe.agent.planner import (
     LlmError,
     LlmPlanner,
     PlanError,
+    Turn,
     plan_request,
     plan_with_llm,
 )
@@ -23,6 +24,7 @@ __all__ = [
     "PlannerResult",
     "StepReport",
     "ToolCall",
+    "Turn",
     "execute_plan",
     "execute_request",
     "plan_request",

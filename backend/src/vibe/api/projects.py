@@ -61,6 +61,7 @@ from vibe.agent import (
     PlanError,
     StepReport,
     ToolCall,
+    Turn,
     execute_plan,
     execute_request,
     plan_request,
@@ -798,7 +799,8 @@ def _plan_and_run(
     """Plan ``text`` and run or propose the plan. ``selection``: the track ids the user pointed
     at (F-66), offered to the planner as ``selected_targets``."""
     try:
-        result = plan_request(text, llm=llm, selection=selection is not None)
+        history = _chat_turns(project) if llm is not None else ()
+        result = plan_request(text, llm=llm, selection=selection is not None, history=history)
         if unavailable and isinstance(result, Clarify) and result.reason == NO_TEMPLATE:
             result = Clarify(
                 question=f"I can't plan that without the planner model: {unavailable}.",
@@ -823,6 +825,13 @@ def _plan_and_run(
     if needs_preview(result):
         return _propose(storage, project, result, request_id, text, selection)
     return _run(storage, project, result, request_id, selection)
+
+
+def _chat_turns(project: Project) -> list[Turn]:
+    """The chat so far as the planner LLM reads it, oldest first: one turn per request, with
+    the reply it ended on (a proposal that was then applied reads as applied)."""
+    latest = {record.request_id: record for record in project.chat()}
+    return [Turn(request=record.text, reply=record.reply) for record in latest.values()]
 
 
 @router.get("/{project_id}/messages")

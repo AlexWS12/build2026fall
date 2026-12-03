@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from vibe.agent import Clarify, LlmError, Plan, plan_request, validate_plan
+from vibe.agent import Clarify, LlmError, Plan, Turn, plan_request, validate_plan
 from vibe.agent.llm import (
     _EXAMPLES,
     _UNSUPPORTED,
@@ -21,6 +21,7 @@ from vibe.agent.llm import (
     ref_schema,
     reply_schema,
     system_prompt,
+    user_message,
 )
 from vibe.agent.providers import Reply, Usage
 from vibe.toolbox import TOOLS
@@ -297,3 +298,20 @@ def test_a_one_value_literal_becomes_an_enum() -> None:
     count = call_variant("undo", reply_schema(TOOLS))["properties"]["args"]["properties"]["count"]
 
     assert {"type": "string", "enum": ["all"]} in count["anyOf"]
+
+
+def test_earlier_turns_go_before_the_request_on_every_attempt() -> None:
+    provider = FakeProvider(BAD, MUTE_ALL)
+    planner = SchemaPlanner(provider)
+    history = [Turn("blur faces", "Blurred 2 faces.")]
+
+    plan_request("kill the audio", llm=planner, history=history)
+
+    for user in provider.users:
+        assert user.startswith("Earlier in this chat, oldest first (already handled):\n")
+        assert "User: blur faces\nYou replied: Blurred 2 faces.\n\nRequest: kill the audio" in user
+    assert "explode" in provider.users[1]
+
+
+def test_without_history_the_message_is_just_the_request() -> None:
+    assert user_message("kill the audio", None, None, ()) == "Request: kill the audio"

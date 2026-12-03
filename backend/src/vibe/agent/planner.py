@@ -7,7 +7,8 @@ plan is retried once with the error, then the user is asked. It never guesses si
 
 import logging
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any, Protocol
 
 from pydantic import ValidationError
@@ -66,15 +67,33 @@ class LlmError(RuntimeError):
     errors in this, so the user is asked to retry. Any other exception is a bug and raises."""
 
 
+HISTORY_TURNS = 6
+"""How many earlier chat turns the planner LLM sees, newest kept. Enough for a follow-up ("do
+the same for the second half", an answer to its question), short enough to keep calls cheap."""
+
+
+@dataclass(frozen=True)
+class Turn:
+    """One earlier chat turn: what the user asked and what they were told."""
+
+    request: str
+    reply: str
+
+
 class LlmPlanner(Protocol):
     """Writes a whole plan as JSON in one call. ``error`` is set on the retry.
 
-    Returns ``{"calls": [...]}`` (a plan), or ``{"clarify": "<question>"}`` when the request
-    can't be planned without guessing. Raise ``LlmError`` for provider failures.
+    ``history`` is the chat before this request, oldest first, so a follow-up can be read in
+    context. Returns ``{"calls": [...]}`` (a plan), or ``{"clarify": "<question>"}`` when the
+    request can't be planned without guessing. Raise ``LlmError`` for provider failures.
     """
 
     def plan(
-        self, request: str, tools: Mapping[str, ToolSpec], error: str | None
+        self,
+        request: str,
+        tools: Mapping[str, ToolSpec],
+        error: str | None,
+        history: Sequence[Turn] = (),
     ) -> Mapping[str, Any]: ...
 
 
@@ -83,20 +102,30 @@ def plan_request(
     registry: Mapping[str, ToolSpec] = TOOLS,
     llm: LlmPlanner | None = None,
     selection: bool = False,
+    history: Sequence[Turn] = (),
 ) -> PlannerResult:
     """``selection``: the user pointed at something with this request (F-66). Then
     ``selected_targets`` is offered, and a plan that doesn't use it is asked about instead of
-    quietly ignoring what they pointed at. Without one, "blur this" is asked about."""
+    quietly ignoring what they pointed at. Without one, "blur this" is asked about.
+
+    ``history``: the chat before this request, oldest first. Only the LLM reads it (the last
+    ``HISTORY_TURNS``); the templates read each request on its own."""
+    history = tuple(history)[-HISTORY_TURNS:]
     if not selection:
-        return _plan(text, registry, llm, selection=False)
-    result = _plan(text, with_selection(registry), llm, selection=True)
+        return _plan(text, registry, llm, selection=False, history=history)
+    result = _plan(text, with_selection(registry), llm, selection=True, history=history)
     if isinstance(result, Plan) and not any(c.tool == "selected_targets" for c in result.calls):
         return Clarify(question=SELECTION_UNUSED_QUESTION, reason=SELECTION_UNUSED)
     return result
 
 
 def _plan(
-    text: str, registry: Mapping[str, ToolSpec], llm: LlmPlanner | None, *, selection: bool
+    text: str,
+    registry: Mapping[str, ToolSpec],
+    llm: LlmPlanner | None,
+    *,
+    selection: bool,
+    history: Sequence[Turn],
 ) -> PlannerResult:
     try:
         plan = parse(text, selected=selection)
@@ -118,7 +147,7 @@ def _plan(
         return Clarify(question=NEEDS_SELECTION_QUESTION, reason=NEEDS_SELECTION)
     if llm is None:
         return Clarify(question=_question_for(text), reason=NO_TEMPLATE)
-    return plan_with_llm(text, registry, llm)
+    return plan_with_llm(text, registry, llm, history=history)
 
 
 def plan_with_llm(
@@ -127,17 +156,21 @@ def plan_with_llm(
     llm: LlmPlanner,
     *,
     confirm_cuts: bool = True,
+    history: Sequence[Turn] = (),
 ) -> PlannerResult:
     """The LLM half of ``plan_request``, without the templates. An invalid plan is retried once
     with the errors; a question from the LLM is passed to the user as is.
 
     A valid plan that cuts or keeps at a time the user didn't give comes back as a question
-    instead, so nothing is cut on the LLM's guess. ``confirm_cuts=False`` turns that off, to
-    score the model's own plan (R-1b's benchmark)."""
+    instead, so nothing is cut on the LLM's guess. Times the user wrote in an earlier request
+    in ``history`` count as given (an answer like "yes, that part" to the LLM's question); times
+    only in the agent's own replies don't. ``confirm_cuts=False`` turns that off, to score the
+    model's own plan (R-1b's benchmark)."""
+    user_words = "\n".join([*(turn.request for turn in history), text])
     failures: list[str] = []
     for _ in range(LLM_ATTEMPTS):
         try:
-            raw = llm.plan(text, registry, failures[-1] if failures else None)
+            raw = llm.plan(text, registry, failures[-1] if failures else None, history=history)
         except LlmError:
             logger.exception("LLM planner failed on %r", text)
             return Clarify(
@@ -157,7 +190,7 @@ def plan_with_llm(
             continue
         errors = validate_plan(plan, registry)
         if not errors:
-            if confirm_cuts and (invented := invented_cuts(text, plan)):
+            if confirm_cuts and (invented := invented_cuts(user_words, plan)):
                 logger.info("LLM plan for %r cuts at times not given: %s", text, invented)
                 return Clarify(question=confirm_question(invented, plan), reason=INVENTED_CUT)
             return plan
