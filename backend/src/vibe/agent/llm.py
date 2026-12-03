@@ -11,11 +11,11 @@ nullable). Limits the schema can't express are checked afterwards by ``validate_
 
 import json
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from vibe.agent.plan import REF_KEY
-from vibe.agent.planner import LlmError
+from vibe.agent.planner import LlmError, Turn
 from vibe.agent.providers import Provider, Reply
 from vibe.toolbox import ToolSpec
 
@@ -148,7 +148,11 @@ keep_range. unmute brings back sound that a mute silenced. denoise reduces backg
 ("blur faces and mute 0:10 to 0:20"); "for the whole video" or "the whole time" settles it;
    - no tool can do what was asked (for example removing a person from the video). Say what you \
 can do instead.
-8. Several actions in one request go in one plan, in the order they were asked."""
+8. Several actions in one request go in one plan, in the order they were asked.
+9. The message may list earlier turns of the chat before the request. Use them to understand a \
+follow-up ("do the same for the second half", "now the plates too", an answer to your question), \
+but plan only what the new request asks: edits from earlier turns are already done, so never \
+repeat them unless the request asks again."""
 
 _EXAMPLES = (
     (
@@ -237,7 +241,7 @@ _EXAMPLES = (
 """Few-shot examples. None of them is in the benchmark's request set, so scores aren't inflated."""
 
 _POINTING_RULE = """\
-9. With this request the user pointed at something on screen (clicked it or drew a box \
+10. With this request the user pointed at something on screen (clicked it or drew a box \
 around it). "This", "that", "it", "him", "her" and "them" mean what they pointed at, so \
 "blur him" needs no question here: selected_targets gives those targets, passed on with \
 {"$ref": ...}, and add_mask gets "while_tracked": true. "The person in there" and "whoever's in \
@@ -269,12 +273,24 @@ def system_prompt(
     return _prompt(lines, ", ".join(labels), ref_key, pointing="selected_targets" in registry)
 
 
-def user_message(request: str, error: str | None, previous: str | None) -> str:
-    """The request, plus the rejected reply and why on the retry."""
+def user_message(
+    request: str,
+    error: str | None,
+    previous: str | None,
+    history: Sequence[Turn] = (),
+) -> str:
+    """The earlier turns (if any), the request, plus the rejected reply and why on the retry.
+
+    The turns go in the user message rather than as separate chat messages, so every provider
+    gets the same text and the system prompt stays the same bytes (cached)."""
+    head = ""
+    if history:
+        turns = "\n".join(f"User: {t.request}\nYou replied: {t.reply}" for t in history)
+        head = f"Earlier in this chat, oldest first (already handled):\n{turns}\n\n"
     if error is None:
-        return f"Request: {request}"
+        return f"{head}Request: {request}"
     return (
-        f"Request: {request}\n\nYour previous reply was:\n{previous}\n\n"
+        f"{head}Request: {request}\n\nYour previous reply was:\n{previous}\n\n"
         f"It was rejected: {error}\nReply again with a corrected plan, or ask the user."
     )
 
@@ -450,14 +466,19 @@ class SchemaPlanner:
         self.attempts: list[Reply] = []
 
     def plan(
-        self, request: str, tools: Mapping[str, ToolSpec], error: str | None
+        self,
+        request: str,
+        tools: Mapping[str, ToolSpec],
+        error: str | None,
+        history: Sequence[Turn] = (),
     ) -> Mapping[str, Any]:
         system = system_prompt(tools, self.ref_key, self.labels)
         schema = reply_schema(tools, self.ref_key, self.labels)
         if error is None:
             self.attempts = []
         previous = self.attempts[-1].text if error is not None and self.attempts else None
-        reply = self.provider.complete(system, user_message(request, error, previous), schema)
+        message = user_message(request, error, previous, history)
+        reply = self.provider.complete(system, message, schema)
         self.attempts.append(reply)
         if reply.stop_reason == "refusal":
             raise LlmError(f"{self.provider.name} refused the request")

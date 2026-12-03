@@ -2,13 +2,14 @@
 
 import json
 import socket
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from vibe.agent import Clarify, LlmError, Plan, PlanError, plan_request, validate_plan
+from vibe.agent import Clarify, LlmError, Plan, PlanError, Turn, plan_request, validate_plan
+from vibe.agent.planner import HISTORY_TURNS
 from vibe.toolbox import TOOLS, ToolSpec
 
 REQUEST_SET = json.loads((Path(__file__).parent / "requests_draft.json").read_text())["requests"]
@@ -109,11 +110,17 @@ class FakeLlm:
     def __init__(self, *replies: Mapping[str, Any]) -> None:
         self.replies = list(replies)
         self.errors_seen: list[str | None] = []
+        self.histories: list[tuple[Turn, ...]] = []
 
     def plan(
-        self, request: str, tools: Mapping[str, ToolSpec], error: str | None
+        self,
+        request: str,
+        tools: Mapping[str, ToolSpec],
+        error: str | None,
+        history: Sequence[Turn] = (),
     ) -> Mapping[str, Any]:
         self.errors_seen.append(error)
+        self.histories.append(tuple(history))
         return self.replies.pop(0)
 
 
@@ -172,9 +179,40 @@ def test_a_null_question_next_to_a_plan_is_ignored() -> None:
     assert isinstance(result, Plan)
 
 
+def test_the_llm_gets_the_latest_earlier_turns_oldest_first() -> None:
+    llm = FakeLlm(GOOD_PLAN)
+    turns = [Turn(request=f"request {i}", reply=f"reply {i}") for i in range(HISTORY_TURNS + 2)]
+
+    plan_request("make him quieter", llm=llm, history=turns)
+
+    assert llm.histories == [tuple(turns[-HISTORY_TURNS:])]
+
+
+def test_the_retry_gets_the_history_too() -> None:
+    llm = FakeLlm(BAD_PLAN, GOOD_PLAN)
+    turns = [Turn(request="blur faces", reply="Blurred 2 faces.")]
+
+    plan_request("make him quieter", llm=llm, history=turns)
+
+    assert llm.histories == [tuple(turns), tuple(turns)]
+
+
+def test_templates_ignore_the_history() -> None:
+    llm = FakeLlm()
+
+    result = plan_request("blur faces", llm=llm, history=[Turn("mute it", "Muted.")])
+
+    assert isinstance(result, Plan)
+    assert llm.histories == []
+
+
 class FailingLlm:
     def plan(
-        self, request: str, tools: Mapping[str, ToolSpec], error: str | None
+        self,
+        request: str,
+        tools: Mapping[str, ToolSpec],
+        error: str | None,
+        history: Sequence[Turn] = (),
     ) -> Mapping[str, Any]:
         raise LlmError("provider is down")
 
@@ -197,7 +235,11 @@ def test_clarify_reason_keeps_both_llm_failures() -> None:
 
 class BuggyLlm:
     def plan(
-        self, request: str, tools: Mapping[str, ToolSpec], error: str | None
+        self,
+        request: str,
+        tools: Mapping[str, ToolSpec],
+        error: str | None,
+        history: Sequence[Turn] = (),
     ) -> Mapping[str, Any]:
         raise KeyError("bug in the adapter")
 
