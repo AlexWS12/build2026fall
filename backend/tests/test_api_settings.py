@@ -259,6 +259,61 @@ def test_with_the_opt_in_the_cloud_planner_plans_and_the_plan_is_applied(
     assert get(client, project_id, "state")["mutes"]
 
 
+# --- vision thresholds ----------------------------------------------------------------------
+
+
+def test_vision_settings_start_at_the_tested_defaults(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("VIBE_VISION_DETECTORS", raising=False)
+    vision = client.get("/api/settings").json()["vision"]
+
+    assert vision["values"] == vision["defaults"]
+    assert vision["defaults"] == {
+        "face_threshold": 0.6,
+        "face_grow": 2.2,
+        "min_conf": 0.3,
+        "uncertain_below": 0.5,
+    }
+    assert vision["detectors_from_env"] is False
+
+
+def test_vision_settings_are_saved_rounded_and_kept_when_not_sent(
+    client: TestClient, storage: Storage
+) -> None:
+    reply = put(client, vision={"face_grow": 1.600001, "min_conf": 0.4})
+
+    assert reply.status_code == 200, reply.text
+    values = reply.json()["vision"]["values"]
+    assert (values["face_grow"], values["min_conf"]) == (1.6, 0.4)
+    assert values["face_threshold"] == 0.6  # unset: the default
+    assert settings.load(storage.root).vision.face_grow == 1.6
+    # A save without ``vision`` (an older page) keeps them.
+    assert put(client).json()["vision"]["values"]["face_grow"] == 1.6
+    # A null field goes back to its default.
+    reply = put(client, vision={"face_grow": None, "min_conf": 0.4})
+    assert reply.json()["vision"]["values"]["face_grow"] == 2.2
+
+
+@pytest.mark.parametrize(
+    "vision",
+    [{"face_grow": 0.5}, {"face_grow": 5}, {"face_threshold": 0}, {"min_conf": 1.5}, {"x": 1}],
+)
+def test_out_of_range_vision_settings_are_refused_and_nothing_is_saved(
+    client: TestClient, storage: Storage, vision: dict[str, object]
+) -> None:
+    assert put(client, vision=vision).status_code == 422
+    assert settings.load(storage.root).vision == settings.VisionSettings()
+
+
+def test_detectors_from_the_environment_are_flagged(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("VIBE_VISION_DETECTORS", "yunet:weights=@yunet,grow=2.6")
+
+    assert client.get("/api/settings").json()["vision"]["detectors_from_env"] is True
+
+
 def test_the_planner_sees_the_chat_so_far(
     client: TestClient,
     long_clip: Path,

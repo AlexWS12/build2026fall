@@ -145,7 +145,7 @@ export function createMockClient({ delayMs = 300 }: { delayMs?: number } = {}): 
     },
     async getTracks() {
       await wait(delayMs)
-      return { analysed: false, tracks: [] }
+      return { analysed: false, outdated: false, tracks: [] }
     },
     async getReview() {
       await wait(delayMs)
@@ -244,5 +244,8 @@ function mockSettings(): SettingsReply {
     local_models_error: 'demo data: no Ollama server',
     keys: { anthropic: noKey, openai: noKey, gemini: noKey },
     model_backend: 'stub',
+    vision: { values: VISION_DEFAULTS, defaults: VISION_DEFAULTS, detectors_from_env: false },
   }
 }
+
+const VISION_DEFAULTS = { face_threshold: 0.6, face_grow: 2.2, min_conf: 0.3, uncertain_below: 0.5 }

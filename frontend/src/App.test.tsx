@@ -431,6 +431,25 @@ describe('App wired to a backend', () => {
       expect(screen.getByText(/Analysed · 0 targets/)).toBeInTheDocument()
     })
 
+    test('an analysis made with old thresholds is offered again', async () => {
+      let outdated = true
+      const analyse = vi.fn(() => {
+        outdated = false
+        return Promise.resolve({ analysed: true, tracks: 0 })
+      })
+      const getTracks = () => Promise.resolve({ analysed: true, outdated, tracks: [] })
+      render(<App api={backend({ analyse, getTracks })} />)
+      upload()
+      await opened()
+      expect(analyse).not.toHaveBeenCalled() // analysed already: never re-run without asking
+
+      fireEvent.click(await screen.findByRole('button', { name: /Analyse again/ }))
+
+      expect(analyse).toHaveBeenCalledWith('prj_mock')
+      expect(await screen.findByText(/Analysed · 0 targets/)).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /Analyse again/ })).not.toBeInTheDocument()
+    })
+
     test("a server that can't analyse is not an error: the header still offers it", async () => {
       const analyse = vi.fn(() => Promise.reject(new ApiError(503, 'no detector here')))
       render(<App api={backend({ analyse })} />)

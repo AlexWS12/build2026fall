@@ -93,15 +93,13 @@ from vibe.modules import ModuleError, NoAnalysis, run_analysis
 from vibe.modules.denoise import cached_noise_profile
 from vibe.modules.transcribe import Transcript, project_transcript
 from vibe.modules.vision import (
-    AmbiguousAnalysis,
     CacheError,
     VisionAnalysis,
     detector_tracks,
-    load_tracks,
     set_default_tracks,
 )
 from vibe.modules.vision.analysis import VisionNotInstalled
-from vibe.modules.vision.cache import default_tracks_key
+from vibe.modules.vision.cache import default_tracks_key, track_keys
 from vibe.render import (
     NothingToRender,
     RenderError,
@@ -113,7 +111,7 @@ from vibe.render import (
     to_srt,
     to_vtt,
 )
-from vibe.settings import PlannerUnavailable, SettingsError, planner_for
+from vibe.settings import PlannerUnavailable, SettingsError, planner_for, vision_analysis
 from vibe.storage import (
     ChatRecord,
     ClipRef,
@@ -327,6 +325,11 @@ class HistoryReply(Model):
 
 class TracksReply(Model):
     analysed: bool
+    outdated: bool = Field(
+        False,
+        description="Analysed, but with other vision settings than the ones in Settings now "
+        "(or a model comparison's): POST .../analysis runs it again with the current ones.",
+    )
     tracks: list[Track] = Field(
         description="The cached analysis's tracks, then the project's hand-drawn ones."
     )
@@ -1009,8 +1012,11 @@ def remove_masks(project_id: str, body: RemoveMasksBody, storage: StorageDep) ->
 @router.get("/{project_id}/tracks")
 def get_tracks(project_id: str, storage: StorageDep) -> TracksReply:
     """Where the targets are over time, for drawing boxes over the preview."""
-    analysed, tracks = _tracks(storage, _open(storage, project_id))
-    return TracksReply(analysed=analysed, tracks=tracks)
+    project = _open(storage, project_id)
+    analysed, tracks = _tracks(storage, project)
+    return TracksReply(
+        analysed=analysed, outdated=analysed and _outdated(storage, project), tracks=tracks
+    )
 
 
 @router.get("/{project_id}/review")
@@ -1085,15 +1091,18 @@ def act_on_review_item(
 def analyse(project_id: str, storage: StorageDep) -> AnalysisReply:
     """Make sure the video has a vision analysis (F-10). 503 when this server can't provide one.
 
-    A cached analysis is answered as it is. Otherwise the detectors in ``VIBE_VISION_DETECTORS``
-    run through F-08's backend: ``stub`` only replays the cache, ``local`` runs them here and
-    ``remote`` on the model server. Running them can take a while; the project is busy (409)
-    until it's done. A video that can't be analysed is 503, never an empty result.
+    A video whose track set in use was made with the app's current settings (Settings'
+    vision thresholds, ``VIBE_VISION_DETECTORS``) is answered as it is. Otherwise the app's
+    analysis runs through F-08's backend: ``stub`` only replays the cache, ``local`` runs it
+    here and ``remote`` on the model server. Running it can take a while; the project is busy
+    (409) until it's done. A video that can't be analysed is 503, never an empty result.
 
-    When a model comparison left several track sets and none is the default, this runs (or
-    replays) the app's own detectors and makes that set the default, instead of guessing.
+    The set it makes (or replays) becomes the video's default, so after the settings change,
+    this is how a video gets analysed again. It also settles a model comparison that left
+    several sets and no default, instead of guessing.
     """
     project = _open(storage, project_id)
+    analysis = _app_analysis(storage)
     with _one_request_at_a_time(project.id):
         _refuse_while_waiting(project, "before analysing")
         clips = project.state().clips
@@ -1107,28 +1116,71 @@ def analyse(project_id: str, storage: StorageDep) -> AnalysisReply:
                     raise HTTPException(
                         status_code=500, detail="couldn't read this project's clips"
                     ) from e
-                if _needs_vision(storage, video.sha256):
-                    _run_vision(storage, project, video)
-        elif _needs_vision(storage, project.info.video.sha256):
-            _run_vision(storage, project, project.info.video)
+                if _needs_vision(storage, video.sha256, analysis):
+                    _run_vision(storage, project, video, analysis)
+        elif _needs_vision(storage, project.info.video.sha256, analysis):
+            _run_vision(storage, project, project.info.video, analysis)
         analysed, tracks = _tracks(storage, project)
         return AnalysisReply(analysed=analysed, tracks=len(tracks))
 
 
-def _needs_vision(storage: Storage, sha: str) -> bool:
+def _app_analysis(storage: Storage) -> VisionAnalysis:
+    """The analysis the app runs now, with Settings' vision thresholds."""
     try:
-        return load_tracks(storage, sha) is None
-    except AmbiguousAnalysis:
-        return default_tracks_key(storage, sha) is None
-    except (CacheError, ValidationError):
-        return False  # unreadable, or a default pointing at nothing: _tracks says so
+        return vision_analysis(storage.root)
+    except SettingsError as e:
+        logger.error("%s", e)
+        raise HTTPException(500, "settings.json in the data folder can't be read") from e
+    except ValueError as e:  # a bad VIBE_VISION_DETECTORS spec
+        logger.warning("the app's vision analysis can't be built: %s", e)
+        raise HTTPException(status_code=503, detail=_VISION_FAILED) from e
 
 
-def _run_vision(storage: Storage, project: Project, video: VideoRef) -> None:
-    """Detect and track ``video`` (the project's, or a clip's segment), cache it and make it
-    the video's default."""
+def _tracks_in_use(storage: Storage, sha: str) -> str | None:
+    """The key of the track set the app reads for this video (``load_tracks``): the default,
+    else the only one. ``None`` when there's none, or several and no default."""
+    key = default_tracks_key(storage, sha)
+    if key is not None:
+        return key
+    keys = track_keys(storage, sha)
+    return keys[0] if len(keys) == 1 else None
+
+
+def _needs_vision(storage: Storage, sha: str, analysis: VisionAnalysis) -> bool:
+    """Whether ``analysis`` should run (or be replayed) for this video: no set is in use, or
+    the one in use was made with other settings. The stub backend only replays, so there a
+    video that has a set keeps it unless ``analysis``'s own is cached."""
     try:
-        analysis = VisionAnalysis.default()
+        in_use = _tracks_in_use(storage, sha)
+    except CacheError:
+        return False  # a broken default marker: _tracks says so
+    if in_use == analysis.key:
+        return False
+    if in_use is not None and config.model_backend() == "stub":
+        return storage.cache_path(sha, analysis.kind, analysis.key).exists()
+    return True
+
+
+def _outdated(storage: Storage, project: Project) -> bool:
+    """The project is analysed, but not with the app's current settings, so the UI offers to
+    analyse it again. False when the settings can't be read: the other routes say why."""
+    try:
+        analysis = vision_analysis(storage.root)
+    except (SettingsError, ValueError):
+        return False
+    clips = project.state().clips
+    if not clips:
+        return _needs_vision(storage, project.info.video.sha256, analysis)
+    segments = [project.info.clip(span.clip_id).segment for span in clips]
+    return any(_needs_vision(storage, s.sha256, analysis) for s in segments if s is not None)
+
+
+def _run_vision(
+    storage: Storage, project: Project, video: VideoRef, analysis: VisionAnalysis
+) -> None:
+    """Detect and track ``video`` (the project's, or a clip's segment) with ``analysis``, cache
+    it and make it the video's default."""
+    try:
         result = run_analysis(storage, video, analysis)
     except NoAnalysis as e:  # stub, nothing cached: never "no targets"
         raise HTTPException(status_code=503, detail=_NO_ANALYSIS) from e
@@ -1141,9 +1193,9 @@ def _run_vision(storage: Storage, project: Project, video: VideoRef) -> None:
     except (VideoError, OSError) as e:
         logger.exception("reading the video of %s for analysis failed", project.id)
         raise HTTPException(status_code=500, detail="couldn't read this project's video") from e
-    if default_tracks_key(storage, video.sha256) is None:
-        # So a model comparison (CLI, bake-off) never leaves the app with unmarked sets to pick.
-        set_default_tracks(storage, video.sha256, result.key)
+    # The app reads the default: without this it would keep the old settings' set, and a model
+    # comparison (CLI, bake-off) would leave it unmarked sets to pick from.
+    set_default_tracks(storage, video.sha256, result.key)
 
 
 @router.post("/{project_id}/exports")

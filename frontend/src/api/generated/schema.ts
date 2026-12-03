@@ -409,13 +409,15 @@ export interface paths {
          * Analyse
          * @description Make sure the video has a vision analysis (F-10). 503 when this server can't provide one.
          *
-         *     A cached analysis is answered as it is. Otherwise the detectors in ``VIBE_VISION_DETECTORS``
-         *     run through F-08's backend: ``stub`` only replays the cache, ``local`` runs them here and
-         *     ``remote`` on the model server. Running them can take a while; the project is busy (409)
-         *     until it's done. A video that can't be analysed is 503, never an empty result.
+         *     A video whose track set in use was made with the app's current settings (Settings'
+         *     vision thresholds, ``VIBE_VISION_DETECTORS``) is answered as it is. Otherwise the app's
+         *     analysis runs through F-08's backend: ``stub`` only replays the cache, ``local`` runs it
+         *     here and ``remote`` on the model server. Running it can take a while; the project is busy
+         *     (409) until it's done. A video that can't be analysed is 503, never an empty result.
          *
-         *     When a model comparison left several track sets and none is the default, this runs (or
-         *     replays) the app's own detectors and makes that set the default, instead of guessing.
+         *     The set it makes (or replays) becomes the video's default, so after the settings change,
+         *     this is how a video gets analysed again. It also settles a model comparison that left
+         *     several sets and no default, instead of guessing.
          */
         post: operations["analyse_api_projects__project_id__analysis_post"];
         delete?: never;
@@ -1294,6 +1296,8 @@ export interface components {
              * @enum {string}
              */
             model_backend: "stub" | "local" | "remote";
+            /** @description The thresholds the next analysis runs with. Changing one means analysing each video again (POST .../analysis); until then it keeps the boxes it has. */
+            vision: components["schemas"]["VisionReply"];
         };
         /** SettingsUpdate */
         SettingsUpdate: {
@@ -1319,6 +1323,8 @@ export interface components {
             keys?: {
                 [key: string]: string | null;
             };
+            /** @description The vision thresholds: null or missing keeps them; a null field inside goes back to its default. */
+            vision?: components["schemas"]["VisionSettings"] | null;
         };
         /** Span */
         Span: {
@@ -1527,6 +1533,12 @@ export interface components {
             /** Analysed */
             analysed: boolean;
             /**
+             * Outdated
+             * @description Analysed, but with other vision settings than the ones in Settings now (or a model comparison's): POST .../analysis runs it again with the current ones.
+             * @default false
+             */
+            outdated: boolean;
+            /**
              * Tracks
              * @description The cached analysis's tracks, then the project's hand-drawn ones.
              */
@@ -1597,6 +1609,70 @@ export interface components {
             fps: number;
             /** Has Audio */
             has_audio: boolean;
+        };
+        /** VisionNumbers */
+        VisionNumbers: {
+            /**
+             * Face Threshold
+             * @description YuNet's score threshold.
+             */
+            face_threshold: number;
+            /**
+             * Face Grow
+             * @description How much each YuNet box is grown around its centre.
+             */
+            face_grow: number;
+            /**
+             * Min Conf
+             * @description The tracker drops people and objects below this.
+             */
+            min_conf: number;
+            /**
+             * Uncertain Below
+             * @description Boxes under this are kept as uncertain.
+             */
+            uncertain_below: number;
+        };
+        /** VisionReply */
+        VisionReply: {
+            /** @description In use: saved here, else the defaults. */
+            values: components["schemas"]["VisionNumbers"];
+            /** @description D-022's tested values. */
+            defaults: components["schemas"]["VisionNumbers"];
+            /**
+             * Detectors From Env
+             * @description VIBE_VISION_DETECTORS is set, so it names the detectors and the face settings don't apply; the tracker settings still do.
+             */
+            detectors_from_env: boolean;
+        };
+        /**
+         * VisionSettings
+         * @description The thresholds the app's vision analysis runs with (D-022's defaults when unset).
+         *
+         *     Each one is part of the analysis's cache key, so changing one means analysing again: the
+         *     tracks made with the old values are never reused for the new ones.
+         */
+        VisionSettings: {
+            /**
+             * Face Threshold
+             * @description YuNet's score threshold: weaker faces are dropped.
+             */
+            face_threshold?: number | null;
+            /**
+             * Face Grow
+             * @description How much each YuNet box is grown, to cover the head.
+             */
+            face_grow?: number | null;
+            /**
+             * Min Conf
+             * @description The tracker drops people and objects below this.
+             */
+            min_conf?: number | null;
+            /**
+             * Uncertain Below
+             * @description Boxes under this are kept as uncertain (padded, reviewed).
+             */
+            uncertain_below?: number | null;
         };
         /** Word */
         Word: {

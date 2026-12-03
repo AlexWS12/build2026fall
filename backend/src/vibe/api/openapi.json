@@ -992,7 +992,7 @@
           "projects"
         ],
         "summary": "Analyse",
-        "description": "Make sure the video has a vision analysis (F-10). 503 when this server can't provide one.\n\nA cached analysis is answered as it is. Otherwise the detectors in ``VIBE_VISION_DETECTORS``\nrun through F-08's backend: ``stub`` only replays the cache, ``local`` runs them here and\n``remote`` on the model server. Running them can take a while; the project is busy (409)\nuntil it's done. A video that can't be analysed is 503, never an empty result.\n\nWhen a model comparison left several track sets and none is the default, this runs (or\nreplays) the app's own detectors and makes that set the default, instead of guessing.",
+        "description": "Make sure the video has a vision analysis (F-10). 503 when this server can't provide one.\n\nA video whose track set in use was made with the app's current settings (Settings'\nvision thresholds, ``VIBE_VISION_DETECTORS``) is answered as it is. Otherwise the app's\nanalysis runs through F-08's backend: ``stub`` only replays the cache, ``local`` runs it\nhere and ``remote`` on the model server. Running it can take a while; the project is busy\n(409) until it's done. A video that can't be analysed is 503, never an empty result.\n\nThe set it makes (or replays) becomes the video's default, so after the settings change,\nthis is how a video gets analysed again. It also settles a model comparison that left\nseveral sets and no default, instead of guessing.",
         "operationId": "analyse_api_projects__project_id__analysis_post",
         "parameters": [
           {
@@ -2954,6 +2954,10 @@
             ],
             "title": "Model Backend",
             "description": "VIBE_BACKEND: with 'stub' the judge is the colour stub, whatever is chosen."
+          },
+          "vision": {
+            "$ref": "#/components/schemas/VisionReply",
+            "description": "The thresholds the next analysis runs with. Changing one means analysing each video again (POST .../analysis); until then it keeps the boxes it has."
           }
         },
         "additionalProperties": false,
@@ -2965,7 +2969,8 @@
           "judge_options",
           "ollama_url",
           "keys",
-          "model_backend"
+          "model_backend",
+          "vision"
         ],
         "title": "SettingsReply"
       },
@@ -3028,6 +3033,17 @@
             "type": "object",
             "title": "Keys",
             "description": "Keys to change: a key saves it, an empty string removes it, null or missing keeps it."
+          },
+          "vision": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VisionSettings"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The vision thresholds: null or missing keeps them; a null field inside goes back to its default."
           }
         },
         "additionalProperties": false,
@@ -3443,6 +3459,12 @@
             "type": "boolean",
             "title": "Analysed"
           },
+          "outdated": {
+            "type": "boolean",
+            "title": "Outdated",
+            "description": "Analysed, but with other vision settings than the ones in Settings now (or a model comparison's): POST .../analysis runs it again with the current ones.",
+            "default": false
+          },
           "tracks": {
             "items": {
               "$ref": "#/components/schemas/Track"
@@ -3619,6 +3641,128 @@
           "has_audio"
         ],
         "title": "VideoSummary"
+      },
+      "VisionNumbers": {
+        "properties": {
+          "face_threshold": {
+            "type": "number",
+            "title": "Face Threshold",
+            "description": "YuNet's score threshold."
+          },
+          "face_grow": {
+            "type": "number",
+            "title": "Face Grow",
+            "description": "How much each YuNet box is grown around its centre."
+          },
+          "min_conf": {
+            "type": "number",
+            "title": "Min Conf",
+            "description": "The tracker drops people and objects below this."
+          },
+          "uncertain_below": {
+            "type": "number",
+            "title": "Uncertain Below",
+            "description": "Boxes under this are kept as uncertain."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "face_threshold",
+          "face_grow",
+          "min_conf",
+          "uncertain_below"
+        ],
+        "title": "VisionNumbers"
+      },
+      "VisionReply": {
+        "properties": {
+          "values": {
+            "$ref": "#/components/schemas/VisionNumbers",
+            "description": "In use: saved here, else the defaults."
+          },
+          "defaults": {
+            "$ref": "#/components/schemas/VisionNumbers",
+            "description": "D-022's tested values."
+          },
+          "detectors_from_env": {
+            "type": "boolean",
+            "title": "Detectors From Env",
+            "description": "VIBE_VISION_DETECTORS is set, so it names the detectors and the face settings don't apply; the tracker settings still do."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "values",
+          "defaults",
+          "detectors_from_env"
+        ],
+        "title": "VisionReply"
+      },
+      "VisionSettings": {
+        "properties": {
+          "face_threshold": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 0.95,
+                "minimum": 0.05
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Face Threshold",
+            "description": "YuNet's score threshold: weaker faces are dropped."
+          },
+          "face_grow": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 4.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Face Grow",
+            "description": "How much each YuNet box is grown, to cover the head."
+          },
+          "min_conf": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min Conf",
+            "description": "The tracker drops people and objects below this."
+          },
+          "uncertain_below": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uncertain Below",
+            "description": "Boxes under this are kept as uncertain (padded, reviewed)."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "VisionSettings",
+        "description": "The thresholds the app's vision analysis runs with (D-022's defaults when unset).\n\nEach one is part of the analysis's cache key, so changing one means analysing again: the\ntracks made with the old values are never reused for the new ones."
       },
       "Word": {
         "properties": {

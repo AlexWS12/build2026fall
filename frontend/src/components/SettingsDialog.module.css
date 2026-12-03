@@ -12,6 +12,7 @@
 }
 
 .dialog {
+  position: relative;
   display: flex;
   flex-direction: column;
   width: min(560px, 100%);
@@ -217,7 +218,8 @@
   font-size: 0.86rem;
 }
 
-.field > span:first-child {
+.field > span:first-child,
+.fieldLabel {
   color: var(--text);
 }
 
@@ -304,4 +306,93 @@
 .secondary:hover {
   border-color: var(--border-strong);
   background: var(--sunken);
+}
+
+/* Detection: the section's heading row, with "Reset to defaults" on the right. */
+.sectionHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.link {
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: 0.8rem;
+  color: var(--accent-text);
+  cursor: pointer;
+}
+
+.link:hover {
+  text-decoration: underline;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 14px 16px;
+}
+
+.field input[aria-invalid='true'] {
+  border-color: var(--warn);
+}
+
+/* "Analyse again?": a small card over the Settings dialog, which stays visible behind it. */
+.confirmBackdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgb(4 4 6 / 0.55);
+  animation: fade-in var(--dur-base) var(--ease-out);
+}
+
+.confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(440px, 100%);
+  padding: 18px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-3);
+  font-size: 0.86rem;
+  line-height: 1.5;
+  animation: rise-in var(--dur-base) var(--ease-out);
+}
+
+.confirm h3 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 0.98rem;
+  font-weight: 650;
+}
+
+.confirm p {
+  margin: 0 0 8px;
+  color: var(--muted);
+}
+
+.changes {
+  margin: 0 0 8px;
+  padding-left: 18px;
+}
+
+.risk {
+  padding: 8px 10px;
+  border: 1px solid rgb(246 180 68 / 0.4);
+  border-radius: var(--radius-md);
+  background: rgb(246 180 68 / 0.08);
+  color: var(--warn) !important;
+}
+
+.confirmFoot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }

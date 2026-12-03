@@ -291,6 +291,62 @@ def test_the_old_claude_setting_still_names_a_model(
     assert (current.planner.value, current.planner.source) == ("opus-5-5", "environment")
 
 
+# --- vision thresholds ----------------------------------------------------------------------
+
+
+def test_default_vision_settings_keep_the_cache_key(
+    storage: Storage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Tracks analysed before the Settings page had vision settings are still the ones used."""
+    from vibe import config
+    from vibe.modules.vision.analysis import VisionAnalysis
+
+    monkeypatch.delenv("VIBE_VISION_DETECTORS", raising=False)
+    analysis = settings.vision_analysis(storage.root)
+
+    assert analysis.detectors == list(config.DEFAULT_VISION_DETECTORS)
+    assert (
+        analysis.key
+        == VisionAnalysis(
+            list(config.DEFAULT_VISION_DETECTORS), every=config.vision_every(), stitch={}, heads={}
+        ).key
+    )
+
+
+def test_saved_vision_settings_reach_the_analysis_and_change_its_key(
+    storage: Storage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("VIBE_VISION_DETECTORS", raising=False)
+    before = settings.vision_analysis(storage.root).key
+    settings.save(
+        storage.root,
+        settings.SavedSettings(
+            vision=settings.VisionSettings(face_threshold=0.5, face_grow=1.8, min_conf=0.25)
+        ),
+    )
+
+    analysis = settings.vision_analysis(storage.root)
+
+    assert analysis.detectors[1] == "yunet:weights=@yunet,threshold=0.5,grow=1.8"
+    assert analysis.tracker_settings.min_conf == 0.25
+    assert analysis.key != before
+
+
+def test_detectors_from_the_environment_ignore_the_face_settings(
+    storage: Storage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("VIBE_VISION_DETECTORS", "stub:color=red,label=face")
+    settings.save(
+        storage.root,
+        settings.SavedSettings(vision=settings.VisionSettings(face_grow=1.8, uncertain_below=0.7)),
+    )
+
+    analysis = settings.vision_analysis(storage.root)
+
+    assert analysis.detectors == ["stub:color=red,label=face"]
+    assert analysis.tracker_settings.uncertain_below == 0.7  # the tracker ones still apply
+
+
 # --- the topic judge follows the planner (D-031) --------------------------------------------
 
 

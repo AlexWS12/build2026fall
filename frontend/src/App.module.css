@@ -101,6 +101,19 @@ button.pill:hover:not(:disabled) {
   background: rgb(139 123 255 / 0.2);
 }
 
+/* Analysed with thresholds Settings no longer has: amber, since the boxes shown are stale. */
+button.pill[data-outdated] {
+  border-color: rgb(246 180 68 / 0.5);
+  background: rgb(246 180 68 / 0.1);
+  color: var(--warn);
+  box-shadow: none;
+}
+
+button.pill[data-outdated]:hover:not(:disabled) {
+  border-color: var(--warn);
+  background: rgb(246 180 68 / 0.18);
+}
+
 button.pill:disabled {
   cursor: default;
   opacity: 0.5;

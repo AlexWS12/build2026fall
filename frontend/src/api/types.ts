@@ -39,6 +39,10 @@ export type SettingsUpdate = Schemas['SettingsUpdate']
 export type ModelOption = Schemas['ModelOption']
 export type KeyStatus = Schemas['KeyStatus']
 export type Setting = Schemas['Setting']
+/** The vision thresholds (`SettingsReply.vision`): in use, defaults, and whether the server's
+ * .env picks the detectors. */
+export type VisionReply = Schemas['VisionReply']
+export type VisionNumbers = Schemas['VisionNumbers']
 /** A project's opt-in to cloud models (D-017, D-031): `GET/PUT /api/projects/{id}/cloud`. */
 export type CloudReply = Schemas['CloudReply']
 /** Body of `POST /api/projects/{id}/targets` (F-14): a click (`point`) or a drawn `box`. The
@@ -74,6 +78,9 @@ export interface Track {
 
 export interface TracksReply {
   analysed: boolean
+  /** Analysed with other vision settings than the ones in Settings now: analysing again uses
+   * the current ones. Missing from servers older than the vision settings. */
+  outdated?: boolean
   tracks: Track[]
 }
 

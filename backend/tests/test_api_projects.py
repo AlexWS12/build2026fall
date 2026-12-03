@@ -831,7 +831,7 @@ def test_tracks_of_a_video_nobody_analysed(
     client: TestClient, storage: Storage, long_clip: Path
 ) -> None:
     project_id = upload(client, long_clip)["project_id"]
-    assert get(client, project_id, "tracks") == {"analysed": False, "tracks": []}
+    assert get(client, project_id, "tracks") == {"analysed": False, "outdated": False, "tracks": []}
 
     drawn = face("usr_1", source="user")
     storage.open_project(project_id).save_user_tracks([drawn])
@@ -1511,6 +1511,54 @@ def test_analysis_after_a_model_comparison_runs_the_apps_detectors_and_makes_the
     assert response.json() == {"analysed": True, "tracks": 1}
     assert default_tracks_key(storage, sha) not in (None, "k-aaaa1111", "k-bbbb2222")
     assert get(client, project_id, "tracks")["analysed"] is True
+
+
+def test_changed_vision_settings_mark_the_analysis_outdated_until_it_runs_again(
+    client: TestClient,
+    storage: Storage,
+    red_square_clip: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("VIBE_BACKEND", "local")
+    monkeypatch.setenv("VIBE_VISION_DETECTORS", "stub:color=red,label=face")
+    project_id = upload(client, red_square_clip)["project_id"]
+    sha = storage.open_project(project_id).info.video.sha256
+    assert client.post(f"/api/projects/{project_id}/analysis").status_code == 200
+    first = default_tracks_key(storage, sha)
+    assert get(client, project_id, "tracks")["outdated"] is False
+
+    saved = client.put("/api/settings", json={"vision": {"uncertain_below": 0.9}})
+    assert saved.status_code == 200, saved.text
+
+    # The old boxes stay in use until the video is analysed again.
+    tracks = get(client, project_id, "tracks")
+    assert (tracks["analysed"], tracks["outdated"]) == (True, True)
+    assert default_tracks_key(storage, sha) == first
+    assert client.post(f"/api/projects/{project_id}/analysis").status_code == 200
+    second = default_tracks_key(storage, sha)
+    assert second not in (None, first)
+    assert get(client, project_id, "tracks")["outdated"] is False
+
+    # Back to the defaults: the stub backend can replay the first set, so it's offered again.
+    monkeypatch.setenv("VIBE_BACKEND", "stub")
+    client.put("/api/settings", json={"vision": {}})
+    assert get(client, project_id, "tracks")["outdated"] is True
+    assert client.post(f"/api/projects/{project_id}/analysis").status_code == 200
+    assert default_tracks_key(storage, sha) == first
+    assert projects._busy == set()
+
+
+def test_on_the_stub_backend_a_set_it_cant_make_is_not_outdated(
+    client: TestClient, storage: Storage, long_clip: Path
+) -> None:
+    project_id = upload(client, long_clip)["project_id"]
+    analysed(storage, project_id)
+    client.put("/api/settings", json={"vision": {"min_conf": 0.2}})
+
+    tracks = get(client, project_id, "tracks")
+
+    # Stub only replays the cache: offering to analyse again would only end in a 503.
+    assert (tracks["analysed"], tracks["outdated"]) == (True, False)
 
 
 # --- POST /api/projects/{id}/masks/remove (F-42) -------------------------------------------
