@@ -228,3 +228,70 @@ def test_the_model_and_server_come_from_the_environment(clean_env) -> None:
 
     assert isinstance(judge, LlmTopicJudge)
     assert (judge.model, judge.url) == ("qwen3:4b", "http://gpu-box:11434")
+
+
+# --- the planner's provider (D-031) -------------------------------------------------------
+
+
+class TopicProvider:
+    """Answers with ``replies`` in turn and records what it was asked."""
+
+    name, model, settings = "fake:topics", "topics", {}
+
+    def __init__(self, *replies: str) -> None:
+        self.replies = list(replies)
+        self.asked: list[tuple[str, str, object]] = []
+
+    def complete(self, system: str, user: str, schema: object):  # noqa: ANN201
+        from vibe.agent.providers import Reply, Usage
+
+        self.asked.append((system, user, schema))
+        return Reply(self.replies.pop(0), Usage(), 0.1, "end_turn")
+
+
+def test_a_provider_judge_uses_the_same_prompt_and_reply() -> None:
+    from vibe.modules.topics import REPLY_SCHEMA, ProviderTopicJudge
+
+    provider = TopicProvider('{"about": [2], "unsure": [3]}')
+    judge = ProviderTopicJudge(lambda: provider, "Fake")
+
+    passages = ["Hi there.", "Hundreds of emails!", "And stuff."]
+    assert judge.judge(passages, "the emails") == ["no", "yes", "unsure"]
+    ((system, user, schema),) = provider.asked
+    assert user == prompt(passages, "the emails")
+    assert schema == REPLY_SCHEMA and "JSON" in system
+
+
+def test_a_provider_judge_batches_long_transcripts() -> None:
+    from vibe.modules.topics import ProviderTopicJudge
+
+    provider = TopicProvider('{"about": [1], "unsure": []}', '{"about": [], "unsure": []}')
+    judge = ProviderTopicJudge(lambda: provider, "Fake", max_words=3)
+
+    assert judge.judge(["one two three", "four five"], "x") == ["yes", "no"]
+    assert len(provider.asked) == 2
+
+
+def test_a_provider_that_fails_or_answers_nonsense_is_an_error_not_a_no() -> None:
+    from vibe.agent.planner import LlmError
+    from vibe.modules.topics import ProviderTopicJudge
+
+    class Down(TopicProvider):
+        def complete(self, system: str, user: str, schema: object):  # noqa: ANN201
+            raise LlmError("anthropic:claude: 529 overloaded")
+
+    with pytest.raises(TopicJudgeError, match="Fake didn't answer.*overloaded"):
+        ProviderTopicJudge(lambda: Down(), "Fake").judge(["a"], "x")
+    with pytest.raises(TopicJudgeError, match="isn't JSON"):
+        ProviderTopicJudge(lambda: TopicProvider("sure!"), "Fake").judge(["a"], "x")
+
+
+def test_a_provider_judge_builds_its_provider_only_when_asked() -> None:
+    from vibe.modules.topics import ProviderTopicJudge
+
+    def no_sdk() -> TopicProvider:
+        raise TopicJudgeError("needs the llm extra")
+
+    judge = ProviderTopicJudge(no_sdk, "Fake")  # a request that never looks for a topic is fine
+    with pytest.raises(TopicJudgeError, match="llm extra"):
+        judge.judge(["a"], "x")

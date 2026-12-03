@@ -14,7 +14,7 @@ only in a project whose ``cloud.json`` says so; anywhere else the request stops 
 import functools
 import logging
 import os
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -29,6 +29,7 @@ if TYPE_CHECKING:
     from vibe.agent.llm import SchemaPlanner
     from vibe.modules.vision.describe import Judge
     from vibe.storage import Project, Storage
+    from vibe.toolbox.context import TopicJudge, Verdict
 
 logger = logging.getLogger(__name__)
 
@@ -214,3 +215,65 @@ def judge_for(storage: "Storage", project: "Project") -> "Judge":
         keys={p: c.value for p, c in settings.keys.items() if c.value},
         allow_cloud=project.cloud_allowed(),
     )
+
+
+def topic_judge_for(storage: "Storage", project: "Project") -> "TopicJudge":
+    """The F-21 topic judge for ``project``. ``VIBE_BACKEND=stub`` keeps keywords and a
+    ``VIBE_TOPIC_MODEL`` the server started with wins, like every environment value here.
+    Otherwise it's the planner model chosen in Settings, through the planner's provider: a cloud
+    model only when the project allows cloud models (it gets the transcript's text). With no
+    planner chosen, or a cloud one the project doesn't allow, it's ``VIBE_BACKEND``'s judge, so
+    nothing leaves this machine without the opt-in. Building it talks to no server."""
+    from vibe import config
+    from vibe.modules.topics import ProviderTopicJudge, topic_judge
+
+    backend = config.model_backend()
+    if backend == "stub" or os.environ.get("VIBE_TOPIC_MODEL", "").strip():
+        return topic_judge(backend)
+    current = effective(storage.root)
+    model = MODELS.get(current.planner.value or "")
+    if model is None:
+        return topic_judge(backend)
+    if model.cloud and not project.cloud_allowed():
+        return _Hinted(
+            topic_judge(backend),
+            f"The planner is {model.label}, but this project hasn't allowed cloud models, so "
+            "topics are looked for on this machine. Allow cloud models in Settings to use "
+            f"{model.label} for this too.",
+        )
+    url = current.ollama_url.value or DEFAULT_OLLAMA_URL
+    return ProviderTopicJudge(lambda: _topic_provider(model.id, current, url), model.label)
+
+
+@dataclass(frozen=True)
+class _Hinted:
+    """A topic judge whose failures also say why the chosen cloud model wasn't asked."""
+
+    judge_: "TopicJudge"
+    hint: str
+
+    def judge(self, passages: Sequence[str], topic: str) -> "Sequence[Verdict]":
+        from vibe.toolbox.context import TopicJudgeError
+
+        try:
+            return self.judge_.judge(passages, topic)
+        except TopicJudgeError as e:
+            raise TopicJudgeError(f"{e} {self.hint}") from e
+
+
+def _topic_provider(model_id: str, current: Effective, url: str):  # noqa: ANN202 (Provider)
+    from vibe.toolbox.context import TopicJudgeError
+
+    model = MODELS[model_id]
+    key: str | None = None
+    if model.cloud:
+        key = current.key(model.provider)  # type: ignore[arg-type]  # cloud: not "local"
+        if not key:
+            raise TopicJudgeError(
+                f"looking for a topic uses {model.label}, which needs an API key for "
+                f"{PROVIDER_NAMES[model.provider]}: add it in Settings"  # type: ignore[index]
+            )
+    try:
+        return _provider(model_id, key, url)
+    except PlannerUnavailable as e:
+        raise TopicJudgeError(str(e)) from e
