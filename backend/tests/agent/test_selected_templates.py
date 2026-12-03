@@ -1,11 +1,11 @@
 """F-66: planning "blur this" when the user pointed at something. No GPU, no network."""
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import pytest
 
-from vibe.agent import Clarify, Plan, plan_request, validate_plan
+from vibe.agent import Clarify, Plan, Turn, plan_request, validate_plan
 from vibe.agent.llm import reply_schema, system_prompt
 from vibe.agent.planner import NEEDS_SELECTION, SELECTION_UNUSED
 from vibe.agent.templates import parse, points_at_something
@@ -26,7 +26,11 @@ class FakeLlm:
         self.reply, self.offered = reply, None
 
     def plan(
-        self, request: str, tools: Mapping[str, ToolSpec], error: str | None
+        self,
+        request: str,
+        tools: Mapping[str, ToolSpec],
+        error: str | None,
+        history: Sequence[Turn] = (),
     ) -> Mapping[str, Any]:
         self.offered = set(tools)
         return self.reply

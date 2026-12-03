@@ -345,3 +345,115 @@ def test_detectors_from_the_environment_ignore_the_face_settings(
 
     assert analysis.detectors == ["stub:color=red,label=face"]
     assert analysis.tracker_settings.uncertain_below == 0.7  # the tracker ones still apply
+
+
+# --- the topic judge follows the planner (D-031) --------------------------------------------
+
+
+class TopicReply:
+    name, model, settings = "fake:topics", "topics", {}
+
+    def complete(self, system: str, user: str, schema: object) -> Reply:
+        return Reply('{"about": [1], "unsure": []}', Usage(input=1, output=1), 0.1, "end_turn")
+
+
+@pytest.fixture
+def topic_models(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str | None, str]]:
+    """A cloud and a local planner model that answer topic questions and record how they were
+    built; the backend is ``local`` with no ``VIBE_TOPIC_MODEL``."""
+    built: list[tuple[str | None, str]] = []
+
+    def build(key: str | None, url: str) -> TopicReply:
+        built.append((key, url))
+        return TopicReply()
+
+    monkeypatch.setitem(
+        MODELS, "fake-cloud", PlannerModel("fake-cloud", "Fake", "anthropic", build)
+    )  # type: ignore[index]
+    monkeypatch.setitem(MODELS, "fake-local", PlannerModel("fake-local", "Local", "local", build))  # type: ignore[index]
+    monkeypatch.setenv("VIBE_BACKEND", "local")
+    monkeypatch.delenv("VIBE_TOPIC_MODEL", raising=False)
+    return built
+
+
+def test_a_cloud_planner_judges_topics_in_a_project_that_allows_it(
+    storage: Storage, project: Project, topic_models: list[tuple[str | None, str]]
+) -> None:
+    from vibe.modules.topics import ProviderTopicJudge
+
+    settings.save(storage.root, SavedSettings(planner="fake-cloud", keys={"anthropic": "sk-a"}))
+    project.set_cloud_allowed(True)
+
+    judge = settings.topic_judge_for(storage, project)
+
+    assert isinstance(judge, ProviderTopicJudge)
+    assert topic_models == []  # built on first use, not before
+    assert judge.judge(["the emails", "the game"], "emails") == ["yes", "no"]
+    assert topic_models == [("sk-a", "http://localhost:11434")]
+
+
+def test_a_cloud_planner_never_gets_the_transcript_without_the_opt_in(
+    storage: Storage,
+    project: Project,
+    topic_models: list[tuple[str | None, str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from vibe.toolbox import TopicJudgeError
+
+    monkeypatch.setenv("VIBE_TOPIC_URL", "http://127.0.0.1:9")  # this machine, nothing listening
+    settings.save(storage.root, SavedSettings(planner="fake-cloud", keys={"anthropic": "sk-a"}))
+
+    judge = settings.topic_judge_for(storage, project)
+
+    with pytest.raises(TopicJudgeError, match="hasn't allowed cloud models.*Allow cloud models"):
+        judge.judge(["a"], "x")
+    assert topic_models == []  # the cloud model was never built
+
+
+def test_a_cloud_planner_with_no_key_says_so_when_asked(
+    storage: Storage, project: Project, topic_models: list[tuple[str | None, str]]
+) -> None:
+    from vibe.toolbox import TopicJudgeError
+
+    settings.save(storage.root, SavedSettings(planner="fake-cloud"))
+    project.set_cloud_allowed(True)
+
+    with pytest.raises(TopicJudgeError, match="needs an API key for Anthropic"):
+        settings.topic_judge_for(storage, project).judge(["a"], "x")
+
+
+def test_a_local_planner_judges_topics_on_the_saved_server(
+    storage: Storage, project: Project, topic_models: list[tuple[str | None, str]]
+) -> None:
+    settings.save(storage.root, SavedSettings(planner="fake-local", ollama_url="http://box:1"))
+
+    assert settings.topic_judge_for(storage, project).judge(["a"], "x") == ["yes"]
+    assert topic_models == [(None, "http://box:1")]
+
+
+@pytest.mark.parametrize("env", [{"VIBE_BACKEND": "stub"}, {"VIBE_TOPIC_MODEL": "qwen3:4b"}])
+def test_stub_and_an_env_topic_model_win_over_settings(
+    storage: Storage,
+    project: Project,
+    topic_models: list[tuple[str | None, str]],
+    monkeypatch: pytest.MonkeyPatch,
+    env: dict[str, str],
+) -> None:
+    from vibe.modules.topics import KeywordJudge, LlmTopicJudge
+
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    settings.save(storage.root, SavedSettings(planner="fake-cloud", keys={"anthropic": "sk-a"}))
+    project.set_cloud_allowed(True)
+
+    judge = settings.topic_judge_for(storage, project)
+
+    assert isinstance(judge, KeywordJudge if "VIBE_BACKEND" in env else LlmTopicJudge)
+
+
+def test_no_planner_keeps_the_backends_judge(
+    storage: Storage, project: Project, topic_models: list[tuple[str | None, str]]
+) -> None:
+    from vibe.modules.topics import LlmTopicJudge
+
+    assert isinstance(settings.topic_judge_for(storage, project), LlmTopicJudge)

@@ -11,10 +11,15 @@ Backends (``VIBE_BACKEND``, docs/ARCHITECTURE.md "Compute"):
   OpenAI chat API (Ollama by default), using only the standard library like the F-13 VLM judge.
   The model is ``VIBE_TOPIC_MODEL`` (default ``gemma4:e4b``, D-023's planner LLM) and the
   server ``VIBE_TOPIC_URL`` (default this machine's Ollama).
+- In the app, the planner model chosen in Settings (D-031) when ``VIBE_TOPIC_MODEL`` isn't set:
+  :class:`ProviderTopicJudge`, through the planner's provider (Claude, OpenAI, Gemini or a model
+  on Ollama). A cloud model is used only in a project that allows cloud models.
+  ``vibe.settings.topic_judge_for`` picks.
 
 What it sends (D-017): the topic and transcript text, which are text and metadata, never audio
 or frames. The default server is this machine. Pointing ``VIBE_TOPIC_URL`` at a hosted model
-sends the transcript there, which is that person's opt-in (D-023 keeps hosted models opt-in).
+sends the transcript there, which is that person's opt-in (D-023 keeps hosted models opt-in);
+a cloud planner model gets it only under the project's opt-in (D-031).
 
 Fail safe: a server that can't answer, or a reply that isn't the JSON asked for, raises
 ``TopicJudgeError``, so the edit stops and says why. It never counts as "not about it".
@@ -28,12 +33,16 @@ import re
 import unicodedata
 import urllib.error
 import urllib.request
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 from vibe import config
 from vibe.config import Backend
 from vibe.toolbox.context import TopicJudge, TopicJudgeError, Verdict
+
+if TYPE_CHECKING:
+    from vibe.agent.providers import Provider
 
 PROMPT_VERSION = 1
 """Bump when the prompt changes, so results from different prompts can be told apart."""
@@ -217,6 +226,45 @@ class LlmTopicJudge:
         except (KeyError, IndexError, TypeError) as e:
             raise TopicJudgeError(f"unexpected reply from the topic model at {self.url}") from e
         return text if isinstance(text, str) else ""
+
+
+REPLY_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "about": {"type": "array", "items": {"type": "integer"}},
+        "unsure": {"type": "array", "items": {"type": "integer"}},
+    },
+    "required": ["about", "unsure"],
+    "additionalProperties": False,
+}
+"""The reply :func:`parse_reply` reads, for providers that take a JSON Schema."""
+
+
+class ProviderTopicJudge:
+    """Asks the planner's provider (``vibe.agent.providers``) which passages are about the
+    topic, with the same prompt, batches and reply as :class:`LlmTopicJudge`.
+
+    ``make`` builds the provider. It's called on the first ``judge``, not before, so a request
+    that never looks for a topic never needs the SDK or the key; it raises
+    ``TopicJudgeError`` when the provider can't be built."""
+
+    def __init__(
+        self, make: "Callable[[], Provider]", label: str, max_words: int = MAX_WORDS
+    ) -> None:
+        self.make, self.label, self.max_words = make, label, max_words
+
+    def judge(self, passages: Sequence[str], topic: str) -> list[Verdict]:
+        from vibe.agent.planner import LlmError  # the agent imports the toolbox, not the reverse
+
+        provider = self.make()
+        verdicts: list[Verdict] = []
+        for batch in batches(passages, self.max_words):
+            try:
+                reply = provider.complete(_SYSTEM, prompt(batch, topic), REPLY_SCHEMA)
+            except LlmError as e:
+                raise TopicJudgeError(f"the topic model {self.label} didn't answer: {e}") from e
+            verdicts += parse_reply(reply.text, len(batch))
+        return verdicts
 
 
 def _detail(error: urllib.error.HTTPError) -> str:

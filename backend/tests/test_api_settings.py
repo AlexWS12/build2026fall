@@ -312,3 +312,27 @@ def test_detectors_from_the_environment_are_flagged(
     monkeypatch.setenv("VIBE_VISION_DETECTORS", "yunet:weights=@yunet,grow=2.6")
 
     assert client.get("/api/settings").json()["vision"]["detectors_from_env"] is True
+
+
+def test_the_planner_sees_the_chat_so_far(
+    client: TestClient,
+    long_clip: Path,
+    fake_cloud: FakeProvider,
+) -> None:
+    """A follow-up ("now the second half too") only makes sense with the earlier turns."""
+    put(client, planner="fake-cloud", keys={"anthropic": "sk-k"})
+    project_id = upload(client, long_clip)["project_id"]
+    client.put(f"/api/projects/{project_id}/cloud", json={"allowed": True})
+    url = f"/api/projects/{project_id}/requests"
+
+    first = client.post(url, json={"text": "mute 0:01 to 0:02"}).json()  # a template: no LLM
+    client.post(url, json={"text": "make it silent please"})
+    client.post(url, json={"text": "do that again for the music"})
+
+    assert fake_cloud.users[0].endswith("Request: make it silent please")
+    assert "Earlier in this chat" in fake_cloud.users[0]
+    assert "User: mute 0:01 to 0:02" in fake_cloud.users[0]
+    assert f"You replied: {first['reply']}" in fake_cloud.users[0]
+    later = fake_cloud.users[1]
+    assert later.index("User: mute 0:01 to 0:02") < later.index("User: make it silent please")
+    assert later.endswith("Request: do that again for the music")

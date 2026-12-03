@@ -1,12 +1,12 @@
 """The guard on LLM cuts: a cut or keep at a time the user didn't give is asked about first."""
 
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import pytest
 
-from vibe.agent import Clarify, Plan, plan_request
+from vibe.agent import Clarify, Plan, Turn, plan_request
 from vibe.agent.grounding import InventedCut, clock, confirm_question, invented_cuts, written_times
 from vibe.agent.plan import ref
 from vibe.agent.planner import INVENTED_CUT, plan_with_llm
@@ -151,7 +151,11 @@ class Writes:
         self.planned = planned
 
     def plan(
-        self, request: str, tools: Mapping[str, ToolSpec], error: str | None
+        self,
+        request: str,
+        tools: Mapping[str, ToolSpec],
+        error: str | None,
+        history: Sequence[Turn] = (),
     ) -> Mapping[str, Any]:
         return self.planned.model_dump()
 
@@ -171,6 +175,24 @@ def test_the_benchmark_can_score_the_plan_itself() -> None:
 
 def test_plan_request_goes_through_the_guard_too() -> None:
     result = plan_request("cut out the boring part", llm=Writes(cut(30, 50)))
+
+    assert isinstance(result, Clarify)
+    assert result.reason == INVENTED_CUT
+
+
+def test_a_time_from_an_earlier_request_counts_as_given() -> None:
+    """The user gave the time a turn ago and now answers the LLM's question about it."""
+    history = [Turn("cut 0:30 to 0:50 and blur faces", "Should the blur cover the whole video?")]
+
+    result = plan_with_llm("just the cut", TOOLS, Writes(cut(30, 50)), history=history)
+
+    assert result == cut(30, 50)
+
+
+def test_a_time_only_the_agent_said_is_still_invented() -> None:
+    history = [Turn("cut the boring part", "Did you mean 0:30 to 0:50?")]
+
+    result = plan_with_llm("yes", TOOLS, Writes(cut(30, 50)), history=history)
 
     assert isinstance(result, Clarify)
     assert result.reason == INVENTED_CUT
