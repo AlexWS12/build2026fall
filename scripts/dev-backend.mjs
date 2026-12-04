@@ -12,7 +12,11 @@ const envFile = fileURLToPath(new URL('../.env', import.meta.url))
 const args = ['run', '--directory', 'backend']
 if (existsSync(envFile)) args.push('--env-file', envFile)
 const port = process.env.VIBE_API_PORT || '8000'
-args.push('uvicorn', 'vibe.api.app:app', '--reload', '--port', port, ...process.argv.slice(2))
+// Reload on source changes only. Watching all of backend/ includes .venv, so a `uv sync` or
+// `uv run` while the server runs set off a reload storm that could stop the server.
+const src = fileURLToPath(new URL('../backend/src', import.meta.url))
+args.push('uvicorn', 'vibe.api.app:app', '--reload', '--reload-dir', src, '--port', port)
+args.push(...process.argv.slice(2))
 
 console.log(existsSync(envFile) ? 'backend: using .env' : 'backend: no .env, using defaults')
 console.log(`backend: port ${port}`)
