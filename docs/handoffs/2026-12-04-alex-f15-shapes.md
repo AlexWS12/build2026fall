@@ -82,7 +82,9 @@ cd ../frontend
 npm run gen:api && git diff --exit-code src/api/generated
 npm run lint && npm run typecheck && npm test && npm run build
 ```
-Results on this branch (Windows 11, no GPU used): see the PR description for the exact counts.
+Results on this branch (Windows 11, no GPU used, 2026-12-04): ruff check and format clean;
+backend 3820 passed, 10 skipped; generated types clean, lint and typecheck clean, frontend
+331 passed (21 files), build OK.
 
 To try shapes by hand, with the stub segmenter (an ellipse inside each box, no model):
 ```bash
