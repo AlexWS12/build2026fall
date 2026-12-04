@@ -16,8 +16,8 @@ Backends (``VIBE_BACKEND``, docs/ARCHITECTURE.md "Compute"):
   3. a high-pass below ``HIGH_PASS_HZ``, under any voice (rumble, desk thumps).
   It doesn't tell voices from other voices, so voices in the background stay; that's phase B
   (F-32's speakers plus target-speaker extraction). Music with a steady beat partly stays too.
-- ``local`` / ``remote``: a speech enhancement model (still open). They raise until one lands,
-  rather than quietly handing back the noisy audio.
+- ``local`` / ``remote``: the same numpy isolation (D-039) until a speech enhancement model is
+  chosen. Before D-039 they raised, which stopped every export with it on a real-model server.
 
 The renderer streams it like ``denoise``: pass 1 is the same cached ``NoiseProfile``, pass 2 is
 ``VoiceIsolator``, which has ``NoiseGate``'s ``push`` / ``finish`` shape. The click gate needs to
@@ -66,12 +66,13 @@ class IsolateVoiceError(Exception):
 
 
 def check_backend(backend: Backend | None = None) -> None:
-    """Raise ``IsolateVoiceError`` unless ``backend`` (default ``VIBE_BACKEND``) can isolate."""
+    """Raise ``IsolateVoiceError`` unless ``backend`` (default ``VIBE_BACKEND``) can isolate.
+
+    Every backend runs the numpy isolation on this machine for now (D-039): ``local`` and
+    ``remote`` have no model of their own yet, and it needs no GPU or network."""
     backend = backend or model_backend()
-    if backend != "stub":
-        raise IsolateVoiceError(
-            f"the {backend!r} voice isolation backend isn't built yet (F-34); set VIBE_BACKEND=stub"
-        )
+    if backend not in ("stub", "local", "remote"):
+        raise IsolateVoiceError(f"unknown voice isolation backend {backend!r}")
 
 
 class VoiceIsolator:

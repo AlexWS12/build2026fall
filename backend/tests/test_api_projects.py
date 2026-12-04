@@ -1148,22 +1148,22 @@ def test_noise_then_voices_over_one_phrase_writes_only_isolate_voice(
 
 
 @pytest.mark.parametrize("backend", ["local", "remote"])
-def test_isolate_voice_export_on_a_backend_without_it_is_422_naming_it(
+def test_isolate_voice_export_works_on_a_real_model_server(
     client: TestClient,
     storage: Storage,
     long_clip: Path,
     monkeypatch: pytest.MonkeyPatch,
     backend: str,
 ) -> None:
+    # D-039: was a 422 on local / remote, found in the first real-model demo run.
     project_id = upload(client, long_clip)["project_id"]
     assert ask(client, project_id, "keep only the voices")["status"] == "applied"
     monkeypatch.setenv("VIBE_BACKEND", backend)
 
     response = client.post(f"/api/projects/{project_id}/exports")
 
-    assert response.status_code == 422
-    assert "can't apply the audio filters" in response.json()["detail"]
-    assert list(storage.open_project(project_id).exports_dir.iterdir()) == []
+    assert response.status_code == 200, response.text
+    assert len(list(storage.open_project(project_id).exports_dir.glob("*.mp4"))) == 1
 
 
 def standing_rule(category: str = "face") -> AddRule:
@@ -1226,22 +1226,22 @@ def test_export_the_renderer_refuses_is_422_with_the_reason_and_no_file(
 
 
 @pytest.mark.parametrize("backend", ["local", "remote"])
-def test_denoise_export_on_a_backend_without_denoise_is_422_naming_it(
+def test_denoise_export_works_on_a_real_model_server(
     client: TestClient,
     storage: Storage,
     long_clip: Path,
     monkeypatch: pytest.MonkeyPatch,
     backend: str,
 ) -> None:
+    # D-039: was a 422 on local / remote, found in the first real-model demo run.
     project_id = upload(client, long_clip)["project_id"]
     assert ask(client, project_id, "reduce the noise")["status"] == "applied"
     monkeypatch.setenv("VIBE_BACKEND", backend)
 
     response = client.post(f"/api/projects/{project_id}/exports")
 
-    assert response.status_code == 422
-    assert "can't apply the audio filters" in response.json()["detail"]
-    assert list(storage.open_project(project_id).exports_dir.iterdir()) == []
+    assert response.status_code == 200, response.text
+    assert len(list(storage.open_project(project_id).exports_dir.glob("*.mp4"))) == 1
 
 
 def test_a_render_that_breaks_is_a_500_with_a_fixed_message(

@@ -144,11 +144,17 @@ def test_bad_arguments_are_rejected(bad: dict) -> None:
 
 
 @pytest.mark.parametrize("backend", ["local", "remote"])
-def test_backends_that_arent_built_raise_instead_of_passing_noise_through(backend: str) -> None:
-    with pytest.raises(IsolateVoiceError, match="isn't built yet"):
-        isolate_voice(recording()["mixed"], RATE, backend=backend)  # type: ignore[arg-type]
-    with pytest.raises(IsolateVoiceError):
-        check_backend(backend)  # type: ignore[arg-type]
+def test_local_and_remote_run_the_same_isolation_as_stub(backend: str) -> None:
+    # D-039: no model of their own yet, so a real-model server still isolates voices.
+    mixed = recording()["mixed"]
+    out = isolate_voice(mixed, RATE, backend=backend)  # type: ignore[arg-type]
+    assert np.array_equal(out, isolate_voice(mixed, RATE, backend="stub"))
+    check_backend(backend)  # type: ignore[arg-type]
+
+
+def test_an_unknown_backend_is_refused() -> None:
+    with pytest.raises(IsolateVoiceError, match="unknown"):
+        check_backend("gpu-farm")  # type: ignore[arg-type]
 
 
 def test_click_gain_only_touches_bins_much_more_broadband_than_lasting() -> None:

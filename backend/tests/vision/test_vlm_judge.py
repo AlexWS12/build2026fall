@@ -231,8 +231,9 @@ def test_a_server_that_is_down_is_an_error() -> None:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
 
-    with pytest.raises(DescribeError, match="can't get an answer"):
+    with pytest.raises(DescribeError, match="isn't running; start Ollama") as raised:
         VlmJudge("m", f"http://127.0.0.1:{port}", timeout=5).judge(crops(), "person", "in red")
+    assert "urlopen" not in str(raised.value)  # shown in the chat as is
 
 
 def test_a_reply_with_no_text_is_unsure(server) -> None:

@@ -5,8 +5,9 @@ Backends (``VIBE_BACKEND``, docs/ARCHITECTURE.md "Compute"):
 - ``stub``: a spectral gate in numpy. No model and no GPU, deterministic, so CI and CPU laptops
   get real (if modest) noise reduction. It suits steady noise (hiss, hum, fans) and leaves
   speech mostly alone.
-- ``local`` / ``remote``: the chosen model (still open; DeepFilterNet is the lead candidate).
-  They raise until they land, rather than quietly handing back the noisy audio.
+- ``local`` / ``remote``: the same spectral gate (D-039) until a model is chosen (DeepFilterNet
+  is the lead candidate). Before D-039 they raised, which stopped every export with noise
+  reduction on a real-model server.
 
 The stub works in two passes, so it can stream:
 1. ``learn_noise`` reads the audio once, a chunk at a time, and keeps one noise profile per
@@ -65,12 +66,13 @@ def frame_size(sample_rate: int) -> int:
 
 
 def check_backend(backend: Backend | None = None) -> None:
-    """Raise ``DenoiseError`` unless ``backend`` (default ``VIBE_BACKEND``) can denoise."""
+    """Raise ``DenoiseError`` unless ``backend`` (default ``VIBE_BACKEND``) can denoise.
+
+    Every backend runs the spectral gate on this machine for now (D-039): ``local`` and
+    ``remote`` have no model of their own yet, and the gate needs no GPU or network."""
     backend = backend or model_backend()
-    if backend != "stub":
-        raise DenoiseError(
-            f"the {backend!r} denoise backend isn't built yet (F-33); set VIBE_BACKEND=stub"
-        )
+    if backend not in ("stub", "local", "remote"):
+        raise DenoiseError(f"unknown denoise backend {backend!r}")
 
 
 # --- Pass 1: the noise profile -------------------------------------------------------------

@@ -14,7 +14,7 @@ import pytest
 from vibe.contract import AddAudioFilter, Cut, Op, OpLog, TimelineState, TimeRange
 from vibe.modules.cache import cached_keys
 from vibe.modules.denoise import NoiseProfile, learn_noise_from_file
-from vibe.render import RenderError, UnsupportedEdit, export
+from vibe.render import RenderError, export
 from vibe.render.__main__ import main
 from vibe.storage import Storage
 from vibe.video import extract_audio
@@ -139,14 +139,16 @@ def test_a_profile_for_another_format_is_refused(noisy_clip: Path, tmp_path: Pat
 
 
 @pytest.mark.parametrize("backend", ["local", "remote"])
-def test_a_backend_that_cant_denoise_fails_before_writing(
+def test_a_real_model_server_exports_denoise_like_stub(
     noisy_clip: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, backend: str
 ) -> None:
+    # D-039: found in the first real-model run on 2026-12-04, where this export was refused.
+    stub = sound_of(export(noisy_clip, state_of(denoise()), [], tmp_path / "stub.mp4").path)
     monkeypatch.setenv("VIBE_BACKEND", backend)
 
-    with pytest.raises(UnsupportedEdit, match="isn't built yet"):
-        export(noisy_clip, state_of(denoise()), [], tmp_path / "out.mp4")
-    assert not list(tmp_path.iterdir())
+    real = sound_of(export(noisy_clip, state_of(denoise()), [], tmp_path / "real.mp4").path)
+
+    assert np.array_equal(real, stub)
 
 
 def test_project_export_caches_the_noise_profile(
@@ -194,11 +196,12 @@ def test_export_isolates_the_voice_inside_the_span_and_keeps_the_length(
 
 
 @pytest.mark.parametrize("backend", ["local", "remote"])
-def test_a_backend_that_cant_isolate_fails_before_writing(
+def test_a_real_model_server_exports_isolate_voice_like_stub(
     noisy_clip: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, backend: str
 ) -> None:
+    stub = sound_of(export(noisy_clip, state_of(isolate()), [], tmp_path / "stub.mp4").path)
     monkeypatch.setenv("VIBE_BACKEND", backend)
 
-    with pytest.raises(RenderError, match="F-34"):
-        export(noisy_clip, state_of(isolate()), [], tmp_path / "out.mp4")
-    assert not list(tmp_path.iterdir())
+    real = sound_of(export(noisy_clip, state_of(isolate()), [], tmp_path / "real.mp4").path)
+
+    assert np.array_equal(real, stub)
