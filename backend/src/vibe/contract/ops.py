@@ -8,9 +8,10 @@ from collections.abc import Iterable
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import Field, TypeAdapter
+from pydantic import Field, TypeAdapter, model_validator
 
 from vibe.contract.common import (
+    REMOVE_EFFECTS,
     AudioFilterType,
     BackgroundEffect,
     Effect,
@@ -145,6 +146,17 @@ class Rule(Model):
     effect: Effect
     time_range: TimeRange | None = None
 
+    @model_validator(mode="after")
+    def _no_remove(self) -> "Rule":
+        # F-16: removing fills a target's place from frames where it isn't there, worked out
+        # ahead of time for the tracks a timeline names; a rule matches whatever the detectors
+        # find frame by frame (and live), so there's nothing to work it out from.
+        if self.effect.type in REMOVE_EFFECTS:
+            raise ValueError(
+                "a standing rule can't remove what it finds; use blur, pixelate or box"
+            )
+        return self
+
 
 class AddRule(OpBase):
     kind: Literal["add_rule"] = "add_rule"
@@ -244,13 +256,35 @@ V3_KINDS = frozenset({"set_background"})
 
 
 def version_needed(kinds: Iterable[str]) -> int:
-    """The lowest ``schema_version`` a log holding ops of these kinds can be."""
+    """The lowest ``schema_version`` a log holding ops of these kinds can be. Kinds only: an
+    op's fields can need a newer one too (``op_version``)."""
     kinds = set(kinds)
     if kinds & V3_KINDS:
         return 3
     if kinds & V2_KINDS:
         return 2
     return 1
+
+
+def op_version(op: "Op") -> int:
+    """The lowest ``schema_version`` that can hold ``op``: its kind's (``version_needed``), or 4
+    for a mask or effect change with the ``remove`` effect (F-16, D-038)."""
+    effect = getattr(op, "effect", None)
+    if isinstance(effect, Effect) and effect.type in REMOVE_EFFECTS:
+        return 4
+    return version_needed([op.kind])
+
+
+def ops_version_needed(ops: Iterable["Op"]) -> int:
+    """The lowest ``schema_version`` a log holding ``ops`` can be (1 for none)."""
+    return max((op_version(op) for op in ops), default=1)
+
+
+def needs_newer(op: "Op") -> str:
+    """What makes ``op`` need its version, for an error: its kind, or ``add_mask (remove)``."""
+    if op_version(op) > version_needed([op.kind]):
+        return f"{op.kind} ({op.effect.type})"  # type: ignore[union-attr]
+    return op.kind
 
 
 # --- History ------------------------------------------------------------------------------

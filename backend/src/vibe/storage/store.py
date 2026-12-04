@@ -43,7 +43,7 @@ from vibe.contract import (
     new_id,
 )
 from vibe.contract.common import Model
-from vibe.contract.ops import version_needed
+from vibe.contract.ops import ops_version_needed
 
 log = logging.getLogger(__name__)
 
@@ -324,12 +324,13 @@ class Project:
         after it, which glues the two into one unreadable line.
 
         A timeline keeps its version (D-035, D-037), so older code still opens it, until an op
-        only a newer version has is written (``apply_look``: 2, ``set_background``: 3): then the
+        only a newer version has is written (``apply_look``: 2, ``set_background``: 3, a ``remove``
+        effect: 4): then the
         whole file is rewritten, at once, with the newer header, instead of appended to.
         """
         timeline = self.log()
         batch = timeline.append_many(ops)  # validates; raises before anything is written
-        if version_needed(op.kind for op in batch) > timeline.version:
+        if ops_version_needed(batch) > timeline.version:
             _atomic_write(self.timeline_path, timeline.to_jsonl())
             return batch
         text = "".join(OP_ADAPTER.dump_json(op, exclude_none=True).decode() + "\n" for op in batch)

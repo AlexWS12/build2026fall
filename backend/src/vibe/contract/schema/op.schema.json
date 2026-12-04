@@ -533,7 +533,8 @@
           "enum": [
             "blur",
             "pixelate",
-            "box"
+            "box",
+            "remove"
           ],
           "title": "Type",
           "type": "string"
