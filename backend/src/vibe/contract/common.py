@@ -5,8 +5,14 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-SCHEMA_VERSION = 1
-"""Version of the contract. Bump it on any change that breaks a reader or writer."""
+SCHEMA_VERSION = 2
+"""Version of the contract this code writes. Bump it on any change that breaks a reader or writer.
+
+2 (D-035): the ``apply_look`` op kind and ``TimelineState.looks`` (F-65 phase 3). A version-1
+log is still read; its header is rewritten as version 2 the first time storage writes to it."""
+
+READABLE_VERSIONS = (1, 2)
+"""Op log versions this code reads. Version 1 is version 2 without ``apply_look``."""
 
 
 class ContractError(ValueError):

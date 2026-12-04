@@ -40,6 +40,13 @@ class AudioFilterSpan(Span):
     strength: float | None = None
 
 
+class LookSpan(Span):
+    """Where one ``apply_look`` is in effect (F-65): the generated code to run and what it is."""
+
+    code_sha256: str
+    description: str
+
+
 class ClipSpan(Model):
     """Where one clip of a multi-clip project plays in project time (F-62), end excluded."""
 
@@ -78,6 +85,13 @@ class TimelineState(Model):
         default_factory=dict,
         description="Per active rule id: the op and request that added it.",
     )
+    looks: list[LookSpan] = Field(
+        default_factory=list,
+        description=(
+            "Generated whole-frame looks (F-65, schema_version 2), in the order they run: log "
+            "order, then by start. Each runs on the result of the ones before it."
+        ),
+    )
     clips: list[ClipSpan] = Field(
         default_factory=list,
         description=(
@@ -104,6 +118,10 @@ class TimelineState(Model):
 
     def rules_at(self, t: float) -> list[Rule]:
         return [r for r in self.rules if r.time_range is None or _in_range(r.time_range, t)]
+
+    def looks_at(self, t: float) -> list[LookSpan]:
+        """The looks in effect at source time ``t``, in the order they run."""
+        return [span for span in self.looks if span.contains(t)]
 
     def is_cut(self, t: float) -> bool:
         return any(_in_range(c, t) for c in self.cuts)

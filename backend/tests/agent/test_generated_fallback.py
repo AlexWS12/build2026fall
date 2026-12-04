@@ -119,8 +119,8 @@ def test_with_codegen_on_a_look_becomes_apply_generated(text: str) -> None:
 
 
 def test_apply_generated_is_not_offered_to_the_planner_llm() -> None:
-    assert APPLY_GENERATED not in TOOLS
-    assert set(GENERATED_TOOLS) == {APPLY_GENERATED}
+    assert APPLY_GENERATED not in TOOLS and "apply_look" not in TOOLS
+    assert set(GENERATED_TOOLS) == {APPLY_GENERATED, "apply_look"}
 
 
 @pytest.mark.parametrize(

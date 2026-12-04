@@ -160,14 +160,14 @@ def test_the_header_carries_the_clips() -> None:
     log = OpLog(clips=CLIPS)
     log.append(MoveClip(request_id="r1", source="user", clip_id="c", index=0))
     text = log.to_jsonl()
-    assert text.splitlines()[0].startswith('{"schema_version": 1, "clips": [')
+    assert text.splitlines()[0].startswith('{"schema_version": 2, "clips": [')
     again = OpLog.from_jsonl(text)
     assert again.clips == tuple(CLIPS)
     assert again.state() == log.state()
 
 
-def test_a_single_video_header_is_unchanged() -> None:
-    assert OpLog().to_jsonl() == '{"schema_version": 1}\n'
+def test_a_single_video_header_lists_no_clips() -> None:
+    assert OpLog().to_jsonl() == '{"schema_version": 2}\n'
 
 
 def test_duplicate_clip_ids_in_the_header_are_refused() -> None:

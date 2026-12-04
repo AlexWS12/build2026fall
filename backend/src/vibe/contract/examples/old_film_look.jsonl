@@ -1,0 +1,6 @@
+{"schema_version": 2}
+{"kind": "add_mask", "op_id": "op_1", "request_id": "r_1", "source": "agent", "targets": ["trk_1"], "effect": {"type": "blur"}}
+{"kind": "apply_look", "op_id": "op_2", "request_id": "r_2", "source": "agent", "code_sha256": "0d3c6a7ad11934c65f10e5e6624fa79d7dc32537928c31cc3811b43ee6f2faaf", "description": "make it look like old film"}
+{"kind": "apply_look", "op_id": "op_3", "request_id": "r_3", "source": "user", "code_sha256": "0d3c6a7ad11934c65f10e5e6624fa79d7dc32537928c31cc3811b43ee6f2faaf", "description": "sepia for the intro", "time_range": {"start": 0, "end": 5}}
+{"kind": "apply_look", "op_id": "op_4", "request_id": "r_4", "source": "user", "code_sha256": "0d3c6a7ad11934c65f10e5e6624fa79d7dc32537928c31cc3811b43ee6f2faaf", "description": "sepia again, undone", "time_range": {"start": 5, "end": 10}}
+{"kind": "undo", "op_id": "op_5", "request_id": "r_5", "source": "user", "undo_request_id": "r_4"}

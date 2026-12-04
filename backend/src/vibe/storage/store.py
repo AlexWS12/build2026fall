@@ -34,6 +34,7 @@ from pydantic import Field, TypeAdapter, ValidationError
 from vibe import config
 from vibe.contract import (
     OP_ADAPTER,
+    SCHEMA_VERSION,
     ClipLength,
     History,
     Op,
@@ -43,6 +44,7 @@ from vibe.contract import (
     new_id,
 )
 from vibe.contract.common import Model
+from vibe.contract.ops import V2_KINDS
 
 log = logging.getLogger(__name__)
 
@@ -198,6 +200,13 @@ class PendingPreview(Model):
             "plan the same targets. None: nothing was pointed at (or a file saved before this)."
         ),
     )
+    look_preview: str | None = Field(
+        default=None,
+        description=(
+            "A generated look's preview (F-65): the file's name in the project's exports/. "
+            "None for every other edit."
+        ),
+    )
 
 
 def _safe(name: str, what: str) -> str:
@@ -314,8 +323,16 @@ class Project:
         together or not at all. Known gap (R-2, open): a crash during a write can leave a
         partial last line. ``log`` drops it when reading, but the next append writes right
         after it, which glues the two into one unreadable line.
+
+        A version-1 timeline (D-035) stays version 1, so older code still opens it, until an op
+        only version 2 has (``apply_look``) is written: then the whole file is rewritten, at
+        once, with a version-2 header, instead of appended to.
         """
-        batch = self.log().append_many(ops)  # validates; raises before anything is written
+        timeline = self.log()
+        batch = timeline.append_many(ops)  # validates; raises before anything is written
+        if timeline.version < SCHEMA_VERSION and any(op.kind in V2_KINDS for op in batch):
+            _atomic_write(self.timeline_path, timeline.to_jsonl())
+            return batch
         text = "".join(OP_ADAPTER.dump_json(op, exclude_none=True).decode() + "\n" for op in batch)
         with self.timeline_path.open("a", encoding="utf-8", newline="\n") as f:
             f.write(text)
