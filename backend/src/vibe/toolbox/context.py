@@ -70,6 +70,20 @@ class TopicJudge(Protocol):
     def judge(self, passages: Sequence[str], topic: str) -> Sequence[Verdict]: ...
 
 
+class LoudnessError(Exception):
+    """The video's sound couldn't be measured (no audio track, an unreadable file). The tool
+    turns it into a ``ToolError``, so "couldn't listen" never becomes "it's all silence"."""
+
+
+class Loudness(Protocol):
+    """How loud the video is over time, so ``find_silences`` needs no media code: ``hop`` seconds
+    per value, and one level in dBFS per hop from time 0 (``-inf`` is digital silence). Measured
+    when first asked for, so a request that never needs it never decodes audio.
+    ``vibe.video.loudness.ProjectLoudness`` fits. Raises :class:`LoudnessError` if it can't."""
+
+    def levels(self) -> tuple[float, Sequence[float]]: ...
+
+
 @dataclass(frozen=True)
 class ToolContext:
     request_id: str
@@ -101,3 +115,6 @@ class ToolContext:
     matched track, or a box followed just now. Kept as tracks, not ids, so ``add_mask`` knows
     them even on a video never analysed (``tracks`` is then ``None``). ``None`` means nothing was
     pointed at, so "blur this" fails instead of guessing."""
+    loudness: Loudness | None = None
+    """The video's sound level over time, for ``find_silences`` ("cut the silences"). ``None``
+    means nothing here can listen to the video, so that request fails instead of guessing."""

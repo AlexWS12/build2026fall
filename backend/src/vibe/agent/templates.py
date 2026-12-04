@@ -741,6 +741,50 @@ def _cut(match: re.Match[str], steps: _Steps) -> Matched:
     return "timed"
 
 
+# --- "cut the silences" (F-23) -----------------------------------------------------------
+
+_QUIET_THING = r"(?:parts?|bits?|sections?|moments?|stretch(?:es)?|spots?|gaps?|pauses?)"
+_SILENCE_NUMBER = r"(\d+(?:\.\d+)?|half an?|an?|one|two|three|four|five|six|seven|eight|nine|ten)"
+_SILENCE_SECONDS = rf"{_SILENCE_NUMBER}\s*(?:seconds?|secs?|s)\b"
+_SILENCE = re.compile(
+    r"(?:cut|remove|delete|trim|get rid of|take out|skip|drop)(?:\s+out)?\s+"
+    r"(?:(?:all|every)\s+(?:of\s+)?)?(?:the\s+)?"
+    r"(?:(?:(?:long|awkward|empty)\s+)?(?:silences?|pauses?|dead\s+(?:air|space)"
+    rf"|(?:silent|quiet)\s+{_QUIET_THING})"
+    r"|gaps\s+in\s+the\s+(?:audio|speech|conversation|talking)"
+    r"|(?:(?:parts?|bits?|moments?)\s+)?(?:where|wherever|when)\s+(?:nobody|no\s+one)\s+(?:is\s+)?"
+    r"(?:talk(?:s|ing)|speak(?:s|ing)|says\s+anything|saying\s+anything))"
+    r"(?:\s+(?:that\s+are\s+|which\s+are\s+|that\s+last\s+)?(?:longer\s+than|over|more\s+than"
+    rf"|above|at\s+least|of\s+(?:more\s+than|over|at\s+least))\s+{_SILENCE_SECONDS}(?:\s+long)?"
+    rf"|\s+(?:of\s+)?{_SILENCE_SECONDS}\s+or\s+(?:longer|more))?"
+    r"(.*)"
+)
+"""Cuts where nobody is heard: "cut the silences", "remove the dead air", "cut the pauses longer
+than 2 seconds", "trim the silent parts in the first half". ``find_silences`` then ``cut_ranges``,
+so it is always previewed. "trim" is fine here: trimming silence only ever means cutting it.
+Bare "gaps" isn't taken ("remove the gaps between clips" is about something else)."""
+_SILENCE_WORDS = {"half a": 0.5, "half an": 0.5, "a": 1, "an": 1, "one": 1, "two": 2, "three": 3}
+_SILENCE_WORDS |= {"four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10}
+
+
+def _silences(match: re.Match[str], steps: _Steps) -> Matched:
+    said = match.group(1) or match.group(2)
+    args: dict[str, Any] = {}
+    if said is not None:
+        seconds = float(_SILENCE_WORDS.get(said, 0) or said)
+        if not 0.2 <= seconds <= 600:  # find_silences' bounds: asked about, never clamped
+            return None
+        args["min_seconds"] = seconds
+    when = _time(match.group(3))
+    if when is None:
+        return None
+    args |= _time_args(when, steps)
+    find = steps.add("find_silences", args)
+    steps.add("cut_ranges", {"time_ranges": ref(find)})
+    # Untimed like "blur faces": "cut the silences and blur faces" needs no time question.
+    return _scope(when)
+
+
 def _keep(match: re.Match[str], steps: _Steps) -> Matched:
     when = _time(match.group(1))
     if when is None or when is _NO_TIME or when == WHOLE_CLIP:  # never guess what to keep
@@ -768,6 +812,7 @@ _TEMPLATES: tuple[tuple[re.Pattern[str], Callable[[re.Match[str], _Steps], Match
     (_SOUNDS, _sounds),
     (_ISOLATE, _isolate),
     (_DENOISE, _denoise),
+    (_SILENCE, _silences),
     (_CUT, _cut),
     (_KEEP, _keep),
     (_HISTORY, _history),
