@@ -248,7 +248,7 @@ function Message({
     >
       <div className={styles.line}>
         {STATUS_ICON[entry.status]}
-        <span className={styles.text}>{entry.text}</span>
+        <span className={styles.text}>{withLinks(entry.text)}</span>
       </div>
       {note && <span className={styles.status}>{note}</span>}
       {entry.steps.length > 0 && (
@@ -274,6 +274,25 @@ function describeStep(step: StepReport): string {
   const call = `${step.tool}(${JSON.stringify(step.args)})`
   if (!step.ok) return `${call} → refused`
   return step.result ? `${call} → ${JSON.stringify(step.result)}` : call
+}
+
+/** A project file the server names in a reply: a generated look's preview (F-65). */
+const EXPORT_PATH = /(\/api\/projects\/[\w-]+\/exports\/[\w.-]+?\.mp4)/
+
+/** A reply with each preview path shown as a link that opens it, not a path to copy into the
+ * address bar (dry run 5, bug 3). Everything else stays plain text. */
+function withLinks(text: string): ReactNode {
+  const parts = text.split(EXPORT_PATH)
+  if (parts.length === 1) return text
+  return parts.map((part, i) =>
+    i % 2 === 1 ? (
+      <a key={i} href={part} target="_blank" rel="noopener noreferrer">
+        open the preview
+      </a>
+    ) : (
+      part
+    ),
+  )
 }
 
 /** End a server message with a full stop before the next sentence follows it. */

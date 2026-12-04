@@ -112,3 +112,23 @@ def test_a_dry_run_writes_nothing() -> None:
     assert done.ok
     assert len(done.ops) == 1
     assert log.ops == ()
+
+
+def test_one_pause_split_by_an_earlier_cut_is_one_silent_part_in_the_reply() -> None:
+    # Dry run 5: the pause at 10-17 has a cut at 12-15 inside it. Two source pieces are cut
+    # (10.15-12 and 15-16.85), but on screen they touch at 0:12: one pause, said as one.
+    log = OpLog()
+    log.append(Cut(request_id="r_0", source="agent", time_range=TimeRange(start=12, end=15)))
+
+    plan, done, _ = run("cut the silences", Levels(20, [(2, 4), (10, 17)]), log=log)
+
+    assert done.ok, done.error
+    assert describe(plan, done) == (
+        "Cut 2 silent parts, pauses of 1 s or more (0:02.2–0:03.8, 0:10.2–0:13.8)."
+    )
+    # The ranges written are still the source pieces.
+    assert done.steps[0].result["time_ranges"] == [
+        {"start": 2.15, "end": 3.85},
+        {"start": 10.15, "end": 12.0},
+        {"start": 15.0, "end": 16.85},
+    ]

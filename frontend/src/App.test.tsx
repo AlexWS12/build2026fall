@@ -922,9 +922,10 @@ describe('multi-clip projects (F-62)', () => {
       })
       return { ...noEdits, clips }
     }
+    // The joined video is as long as its clips, as the server's is.
     const detail = async () => ({
       info,
-      video: { duration: 10, width: 640, height: 360, fps: 30, has_audio: true },
+      video: { duration: timeline().clips!.at(-1)!.end, width: 640, height: 360, fps: 30, has_audio: true },
       analysed: true,
     })
     const createProject = vi.fn(async (_files: File[]) => info)
@@ -949,7 +950,12 @@ describe('multi-clip projects (F-62)', () => {
       addClip,
       getProject: detail,
       getState: async () => timeline(),
-      getHistory: async () => ({ requests: [], can_undo: false, can_redo: false }),
+      getHistory: async () => ({ requests: [], can_undo: order.includes('clip_c'), can_redo: false }),
+      // Undo takes an added clip out again (the only clip change these tests undo).
+      undo: async () => {
+        order = order.filter((id) => id !== 'clip_c')
+        return { requests: [], can_undo: false, can_redo: true }
+      },
       getTracks: async () => ({ analysed: true, tracks: [] }),
       videoUrl: (id) => `/api/projects/${id}/video`,
       ...overrides,
@@ -1065,6 +1071,25 @@ describe('multi-clip projects (F-62)', () => {
     })
     await waitFor(() => expect(addClip).toHaveBeenCalledTimes(1))
     expect(await screen.findByText('beach + 2 more', { selector: 'strong' })).toBeInTheDocument()
+  })
+
+  test('the header length follows the clips after undoing an added clip (dry run 5)', async () => {
+    const { api, addClip } = joining()
+    render(<App api={api} />)
+    pick('beach.mp4', 'party.mp4')
+    fireEvent.click(screen.getByRole('button', { name: 'Join 2 clips' }))
+    await screen.findByText('beach + 1 more', { selector: 'strong' })
+    expect(screen.getByText('0:10 · 640×360')).toBeInTheDocument()
+
+    fireEvent.change(screen.getByLabelText('Add a clip'), {
+      target: { files: [new File(['x'], 'sunset.mp4', { type: 'video/mp4' })] },
+    })
+    await waitFor(() => expect(addClip).toHaveBeenCalledTimes(1))
+    expect(await screen.findByText('0:12 · 640×360')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    expect(await screen.findByText('beach + 1 more', { selector: 'strong' })).toBeInTheDocument()
+    expect(await screen.findByText('0:10 · 640×360')).toBeInTheDocument()
   })
 
   test('a name the user gave stays as it is when clips change', async () => {

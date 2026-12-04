@@ -921,9 +921,13 @@ def _generated_look(storage: Storage, project: Project, plan: Plan, request_id: 
     if frames == 0:
         return refused("The start of the video is all cut, so there's nothing to preview.")
     url = f"/api/projects/{project.id}/exports/{name}"
+    # How long it really is: the cap, or less when a trim or cut takes part of the start away
+    # (dry run 5: 3.7 s after a trim from 1.3 s, not "the first 5").
+    shown = min(LOOK_PREVIEW_SECONDS, round(frames / float(_probe(storage, project).fps), 1))
+    length = "1 second" if shown == 1 else f"{shown:g} seconds"
     return refused(
-        f"Here's a preview of a generated look for that (the first {LOOK_PREVIEW_SECONDS:g} "
-        f"seconds, silent, with your masks): {url}. Generated looks can't be added to "
+        f"Here's a preview of a generated look for that (the first {length}, "
+        f"silent, with your masks): {url}. Generated looks can't be added to "
         f"the timeline yet, so it isn't applied (code {stored.sha256[:12]}, {generated.backend})."
     )
 
