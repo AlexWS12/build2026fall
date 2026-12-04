@@ -121,9 +121,34 @@ def _parts(verb: str, plan: Plan, step: StepReport, steps: dict[str, StepReport]
     return f"{verb} {part}{where} ({listed}).{left_out}"
 
 
+_TOUCH_S = 0.1
+"""On-screen pieces of a silence closer than this are one pause split by an earlier cut (they
+are a hop or so apart at most). Two real pauses are further apart: speech between them, and
+quiet kept beside it on both sides (``SILENCE_PAD_S``)."""
+
+
+def _pauses(ranges: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """``ranges`` (on-screen, in order) with pieces that touch on screen joined: one pause the
+    user sees, though an earlier cut splits it into two pieces of source time (dry run 5)."""
+    joined: list[dict[str, Any]] = []
+    for r in ranges:
+        last = joined[-1] if joined else None
+        if (
+            last is not None
+            and last.get("end") is not None
+            and r["start"] - last["end"] <= _TOUCH_S
+        ):
+            joined[-1] = {"start": last["start"], "end": r.get("end")}
+        else:
+            joined.append(dict(r))
+    return joined
+
+
 def _silences(verb: str, ranges: list[dict[str, Any]], found: StepReport) -> str:
     """ "Cut 4 silent parts, pauses of 1 s or more (0:03–0:05, ...)." The listed times are what
-    was cut: a little quiet stays beside the words, so each is a bit shorter than its pause."""
+    was cut: a little quiet stays beside the words, so each is a bit shorter than its pause.
+    Counted and listed as the user sees them: pieces touching on screen are one pause."""
+    ranges = _pauses(ranges)
     part = "the silent part" if len(ranges) == 1 else f"{len(ranges)} silent parts"
     least = float((found.result or {}).get("min_seconds", 0))
     pauses = f", pauses of {least:g} s or more" if least else ""
