@@ -26,7 +26,7 @@ from vibe.agent.planner import GENERIC_QUESTION
 from vibe.api import projects
 from vibe.modules.codegen import Generated, store
 from vibe.storage import Storage
-from vibe.video import VideoReader
+from vibe.video import VideoReader, probe
 
 
 def ask(client: TestClient, project_id: str, text: str) -> dict:
@@ -109,6 +109,28 @@ def test_a_look_is_kept_and_previewed_but_never_applied(
     # The chat keeps the reply like any other.
     messages = get_list(client, project_id, "messages")
     assert messages[-1]["status"] == "not_applied"
+
+
+@pytest.mark.usefixtures("codegen_on")
+def test_the_reply_says_how_long_the_preview_really_is(
+    client: TestClient, storage: Storage, project_id: str
+) -> None:
+    """Dry run 5, bug 3: after a trim from 1.3 s the preview is 3.7 s, not "the first 5"."""
+    assert (
+        "(the first 5 seconds, silent"
+        in ask(client, project_id, "make it black and white")["reply"]
+    )
+    trim = client.post(f"/api/projects/{project_id}/trim", json={"start": 1.3, "end": 9})
+    assert trim.status_code == 200, trim.text
+
+    reply = ask(client, project_id, "make it black and white")["reply"]
+
+    # Source 0-5 minus the trimmed 0-1.3, give or take the frame at the trim point (10 fps).
+    said = float(reply.split("(the first ", 1)[1].split(" seconds, silent", 1)[0])
+    assert said == pytest.approx(3.7, abs=0.11)
+    name = reply.split("/exports/", 1)[1].split(".mp4", 1)[0] + ".mp4"
+    path = storage.open_project(project_id).exports_dir / name
+    assert probe(path).duration == pytest.approx(said, abs=0.051)  # what the file really is
 
 
 def get_list(client: TestClient, project_id: str, what: str) -> list:

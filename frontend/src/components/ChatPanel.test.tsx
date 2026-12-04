@@ -44,3 +44,34 @@ test('after cuts the pointed-at time reads on screen, as the player clock does (
   })
   expect(screen.getByRole('status')).toHaveTextContent('Pointing at what you clicked at 0:05')
 })
+
+test("a generated look's preview path is a real link (dry run 5, bug 3)", () => {
+  const url = '/api/projects/prj_1/exports/export_ab12.mp4'
+  panel({
+    entries: [
+      {
+        kind: 'agent',
+        id: 'a1',
+        requestId: 'r1',
+        status: 'not_applied',
+        text:
+          "Here's a preview of a generated look for that (the first 3.7 seconds, silent, with your " +
+          `masks): ${url}. Generated looks can't be added to the timeline yet, so it isn't applied ` +
+          '(code abc, stub). Nothing was changed.',
+        steps: [],
+      },
+    ],
+  })
+  const link = screen.getByRole('link', { name: 'open the preview' })
+  expect(link).toHaveAttribute('href', url)
+  expect(link).toHaveAttribute('target', '_blank')
+  expect(link.closest('li')).toHaveTextContent('with your masks): open the preview. Generated looks')
+})
+
+test('a reply without a preview path stays plain text', () => {
+  panel({
+    entries: [{ kind: 'agent', id: 'a1', requestId: 'r1', status: 'applied', text: 'Muted 0:00–0:05.', steps: [] }],
+  })
+  expect(screen.queryByRole('link')).toBeNull()
+  expect(screen.getByText('Muted 0:00–0:05.')).toBeInTheDocument()
+})
