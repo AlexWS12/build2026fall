@@ -4,7 +4,7 @@ date: 2026-12-04
 branch: alex/f32-diarization
 features: [F-32]
 base: v0.6.0 @ 00fa022
-head: HEAD_PLACEHOLDER
+head: 67e5755
 status: ready for review
 ---
 
