@@ -158,7 +158,8 @@ export type SessionEvent =
   | { type: 'closed' }
   | { type: 'request_started'; text: string }
   /** `tracks`: read again when the request carried a selection, since a drawn box it followed
-   * is a new hand-drawn track the player needs to draw its mask. */
+   * is a new hand-drawn track the player needs to draw its mask, and when it moved, removed or
+   * brought back clips (F-62), since each clip's tracks move with it. */
   | { type: 'request_settled'; reply: ChatReply; sync: Sync; tracks?: Track[] }
   /** The user pointed at something to talk about (F-66), or took it back (`null`). */
   | { type: 'selection_set'; selection: Selection | null }
@@ -204,8 +205,9 @@ export type SessionEvent =
   | { type: 'trim_settled'; sync: Sync; start: number; end: number }
   | { type: 'accept_started' }
   | { type: 'reject_started' }
-  /** The waiting edit was applied or discarded; `reply` says which, in the chat's words. */
-  | { type: 'preview_settled'; reply: ChatReply; sync: Sync }
+  /** The waiting edit was applied or discarded; `reply` says which, in the chat's words.
+   * `tracks`: read again when an accepted clip removal moved the clips after it (F-62). */
+  | { type: 'preview_settled'; reply: ChatReply; sync: Sync; tracks?: Track[] }
   | { type: 'review_started' }
   | { type: 'review_settled'; sync: Sync; gone: boolean }
   | { type: 'target_started' }
@@ -459,7 +461,10 @@ function projectTransition(project: OpenProject, event: ProjectEvent): OpenProje
         index < 0
           ? [...project.chat, { ...settled, id: nextId(project) }]
           : project.chat.map((entry, i) => (i === index ? { ...settled, id: entry.id } : entry))
-      return synced({ ...project, activity: IDLE, chat }, event.sync)
+      return synced(
+        { ...project, activity: IDLE, chat, ...(event.tracks && { tracks: event.tracks }) },
+        event.sync,
+      )
     }
     case 'review_started':
       if (!idle || waiting(project)) return project

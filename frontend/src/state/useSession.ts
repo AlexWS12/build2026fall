@@ -10,6 +10,8 @@ import type {
   ReviewReply,
   Selection,
   TargetRequest,
+  TimelineState,
+  Track,
 } from '../api/types'
 import {
   initialSession,
@@ -41,6 +43,10 @@ function projectInHash(hash: string): string | null {
     return null // a malformed escape: not a project anyone can open
   }
 }
+
+/** A multi-clip project's clip order (F-62), to tell whether a request moved its clips. */
+const clipOrder = (timeline: TimelineState | null) =>
+  (timeline?.clips ?? []).map((clip) => clip.clip_id).join(',')
 
 /** After an edit the server only allows while nothing waits (it answers 409 otherwise). */
 const NOTHING_WAITING: PendingData = { pending: null, pendingError: null }
@@ -195,6 +201,22 @@ export function useSession(api: ApiClient): { session: Session; commands: Sessio
       if (!loaded.analysed) await analyse(true)
     }
 
+    /** The open project's timeline as it is now, before a request changes it. */
+    const timelineNow = () =>
+      current.current.status === 'open' ? current.current.project.timeline : null
+
+    /**
+     * The tracks again when a chat request (or its accepted preview) moved, removed or brought
+     * back clips (F-62): each clip's tracks move with it, so the old ones would be drawn on the
+     * wrong footage. Undefined when the clip order didn't change: the tracks stay as they are.
+     */
+    const tracksIfClipsMoved = async (
+      id: string,
+      before: TimelineState | null,
+      after: TimelineState,
+    ): Promise<Track[] | undefined> =>
+      clipOrder(before) === clipOrder(after) ? undefined : (await api.getTracks(id)).tracks
+
     /** Undo or redo: the timeline and history, and the tracks when the clips may have moved. */
     const afterHistory = async (id: string, history: HistoryReply): Promise<SessionEvent> => {
       const [timeline, review] = await Promise.all([api.getState(id), reviewOf(id)])
@@ -301,8 +323,13 @@ export function useSession(api: ApiClient): { session: Session; commands: Sessio
         const selection = now.status === 'open' ? now.project.selection : null
         return run({ type: 'request_started', text }, async (id) => {
           if (!selection) {
+            const before = timelineNow()
             const reply = await api.sendRequest(id, text)
-            return { type: 'request_settled', reply, sync: await sync(id) }
+            const synced = await sync(id)
+            // "move clip 3 to the start" (F-62): the player's address follows the new order
+            // (App), and the tracks are read again so the masks stay on their clips.
+            const tracks = await tracksIfClipsMoved(id, before, synced.timeline)
+            return { type: 'request_settled', reply, sync: synced, tracks }
           }
           const reply = await api.sendRequest(id, text, selection)
           // A box followed for this request is a new hand-drawn track: the player needs it to
@@ -401,8 +428,12 @@ export function useSession(api: ApiClient): { session: Session; commands: Sessio
         }),
       accept: () =>
         run({ type: 'accept_started' }, async (id) => {
+          const before = timelineNow()
           const reply = await api.acceptPreview(id)
-          return { type: 'preview_settled', reply, sync: await sync(id) }
+          const synced = await sync(id)
+          // An accepted "remove the second clip" (F-62) moves every clip after it.
+          const tracks = await tracksIfClipsMoved(id, before, synced.timeline)
+          return { type: 'preview_settled', reply, sync: synced, tracks }
         }),
       reject: () =>
         run({ type: 'reject_started' }, async (id) => {
