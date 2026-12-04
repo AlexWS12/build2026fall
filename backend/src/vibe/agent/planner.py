@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from pydantic import ValidationError
 
 from vibe.agent.grounding import confirm_question, invented_cuts
+from vibe.agent.identity import keep_me_visible
 from vibe.agent.looks import generated_fallback
 from vibe.agent.plan import Clarify, Plan, PlannerResult
 from vibe.agent.speakers import KeepSpeaker, keep_speaker_request, plan_keep_speaker
@@ -112,6 +113,17 @@ CLIPS_MIXED = "clip change mixed with other edits"
 
 INVENTED_CUT = "LLM-invented cut range"
 """The clarify reason when an LLM plan cuts at a time the user didn't give (``grounding``)."""
+
+
+KEEP_ME_QUESTION = (
+    "To keep you visible and hide everyone else, say it as one request, like 'blur everyone "
+    "except me', 'pixelate faces except mine' or 'only I am visible, blur everyone else', with "
+    "a time if you like ('... for the first half'). It needs your face enrolled on this machine "
+    "(`uv run python -m vibe.modules.identity enroll <your video> --id id_me` in backend/). "
+    "I can also hide everyone except a person I can describe ('blur everyone except the person "
+    "in red')."
+)
+"""The reply to an "except me" request the planner couldn't read whole (F-52)."""
 
 
 class PlanError(RuntimeError):
@@ -230,7 +242,8 @@ def _plan(
     if keep is not None:
         return keep
     try:
-        plan = parse(text, selected=selection)
+        # "Blur everyone except me" (F-52) first: the templates decline it.
+        plan = keep_me_visible(text) or parse(text, selected=selection)
     except MixedTimeError as exc:
         return Clarify(question=str(exc), reason="only part of the request has a time")
     except SeparateClipChange as exc:
@@ -381,7 +394,8 @@ _KEEP_ME_VISIBLE = re.compile(
     r"\b(?:except|but|other than|apart from)\s+(?:for\s+)?(?:me|mine|myself|my face)\b"
     r"|\bonly\s+(?:i|me)\b"
 )
-"""The user asking to stay visible themselves: that's identity (F-52), not a description."""
+"""The user asking to stay visible themselves, in words ``keep_me_visible`` couldn't read whole:
+that's identity (F-52), not a description."""
 
 
 _NOT_NOISE_VERBS = frozenset("blur pixelate hide box mask cover mute silence unmute".split())
@@ -455,12 +469,7 @@ def _question_for(text: str) -> str:
             "'undo the last 3 edits' or 'undo everything'. To bring them back, say 'redo'."
         )
     if _KEEP_ME_VISIBLE.search(" ".join(words)):
-        return (
-            "Keeping you visible by who you are (identity enrollment, F-52) works only in live "
-            "mode for now. In the editor I can't tell you apart from anyone else, so I can hide "
-            "everyone ('always blur everyone'), or everyone except a person I can describe "
-            "('blur everyone except the person in red')."
-        )
+        return KEEP_ME_QUESTION
     if verb in ("blur", "pixelate", "hide"):
         return (
             "Who or what should I hide? Right now I can do faces, people or license plates, "

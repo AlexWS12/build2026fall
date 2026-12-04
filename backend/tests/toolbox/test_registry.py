@@ -12,6 +12,7 @@ def test_the_registry_has_the_planners_tools() -> None:
     assert set(TOOLS) == {
         "find_objects",
         "find_by_description",
+        "tracks_not_matching_identity",
         "resolve_time",
         "find_speech",
         "find_topic",

@@ -7,6 +7,8 @@ in the same op log and undo works the same way (docs/ARCHITECTURE.md, "Toolbox")
 from vibe.toolbox.context import (
     Describer,
     DescriberError,
+    IdentityError,
+    IdentityMatcher,
     Loudness,
     LoudnessError,
     OpSink,
@@ -32,6 +34,8 @@ __all__ = [
     "UI_TOOLS",
     "Describer",
     "DescriberError",
+    "IdentityError",
+    "IdentityMatcher",
     "Loudness",
     "LoudnessError",
     "OpSink",

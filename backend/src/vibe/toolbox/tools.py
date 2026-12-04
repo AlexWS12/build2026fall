@@ -37,7 +37,7 @@ from vibe.contract import (
 )
 from vibe.contract.common import HEX_COLOR, BackgroundEffect, Effect, Model
 from vibe.contract.state import Span
-from vibe.toolbox.context import DescriberError, ToolContext, TopicJudgeError
+from vibe.toolbox.context import DescriberError, IdentityError, ToolContext, TopicJudgeError
 from vibe.toolbox.spec import ToolError
 from vibe.toolbox.time_range import TimeRangeError, check_range, resolve_range
 
@@ -171,6 +171,94 @@ def find_by_description(args: FindByDescriptionArgs, ctx: ToolContext) -> FindBy
         )
     return FindByDescriptionResult(
         track_ids=ids, count=len(ids), unsure=unsure, left_out=len(candidates) - len(ids)
+    )
+
+
+# --- tracks_not_matching_identity ---------------------------------------------------------
+
+DEFAULT_IDENTITY = "id_me"
+"""The id ``python -m vibe.modules.identity enroll ... --id id_me`` stores and ``vibe.live
+--identity id_me`` checks: "me" in a chat request."""
+
+IDENTITY_ID_PATTERN = r"^id_[a-z0-9_]{1,40}$"
+"""Same as ``vibe.modules.identity.template.ID_PATTERN``: a tag, never a person's name."""
+
+
+class TracksNotMatchingIdentityArgs(Model):
+    labels: list[str] = Field(
+        default_factory=lambda: ["person", "face"],
+        min_length=1,
+        description='Detector labels to choose among: ["person", "face"] for "everyone except '
+        'me", ["face"] for "faces except mine".',
+    )
+    identity: str = Field(
+        default=DEFAULT_IDENTITY,
+        pattern=IDENTITY_ID_PATTERN,
+        description='The enrolled identity to leave visible: "id_me" for "me". A tag, never a '
+        "name.",
+    )
+
+
+class TracksNotMatchingIdentityResult(Model):
+    track_ids: list[str] = Field(description="Every track with the labels that isn't surely them.")
+    count: int
+    kept: list[str] = Field(description="The tracks that surely are them: left out, so visible.")
+    unsure: list[str] = Field(
+        description="The tracks the check was unsure about. In track_ids: unsure means masked."
+    )
+    masked_by_label: dict[str, int] = Field(description="How many of track_ids have each label.")
+    kept_by_label: dict[str, int] = Field(description="How many of kept have each label.")
+
+
+def tracks_not_matching_identity(
+    args: TracksNotMatchingIdentityArgs, ctx: ToolContext
+) -> TracksNotMatchingIdentityResult:
+    """Every track with one of ``labels`` except the ones that surely are the enrolled person
+    (F-52 outside live mode): "blur everyone except me", "only I am visible".
+
+    Privacy fails closed: a track the matcher is unsure about (too few face checks, a face it
+    can't use, a borderline score) is returned, so it gets masked, and so is one it says
+    nothing about. Not analysed, nothing to check with, or no face enrolled is an error, never
+    "everyone is someone else" (which would hide the user too) or "nobody is" (which would
+    hide no one).
+    """
+    name = "tracks_not_matching_identity"
+    labels = list(dict.fromkeys(args.labels))
+    if ctx.tracks is None:
+        raise ToolError(
+            f"{name}: no analysis for this video, so I can't tell where any {labels[0]!r} is"
+        )
+    if ctx.identity is None:
+        raise ToolError(f"{name}: nothing here can check faces against an enrolled one")
+    candidates = [t for t in ctx.tracks if t.label in labels]
+    try:
+        verdicts = ctx.identity.match(candidates, args.identity, ctx.tracks)
+    except IdentityError as exc:
+        raise ToolError(f"{name}: {exc}") from None
+    ids, kept, unsure = [], [], []
+    masked_by_label: dict[str, int] = {}
+    kept_by_label: dict[str, int] = {}
+    for track in candidates:
+        verdict = verdicts.get(track.track_id, "unsure")
+        if verdict == "yes":
+            kept.append(track.track_id)
+            kept_by_label[track.label] = kept_by_label.get(track.label, 0) + 1
+            continue
+        if verdict != "no":
+            unsure.append(track.track_id)
+        ids.append(track.track_id)
+        masked_by_label[track.label] = masked_by_label.get(track.label, 0) + 1
+    if candidates and not ids:
+        raise ToolError(
+            f"{name}: everyone I found is you ({args.identity}), so there's nobody else to hide"
+        )
+    return TracksNotMatchingIdentityResult(
+        track_ids=ids,
+        count=len(ids),
+        kept=kept,
+        unsure=unsure,
+        masked_by_label=masked_by_label,
+        kept_by_label=kept_by_label,
     )
 
 
