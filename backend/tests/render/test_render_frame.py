@@ -7,17 +7,15 @@ import pytest
 
 from vibe.contract import (
     AddMask,
-    AddRule,
     Effect,
     Keyframe,
     Op,
     OpLog,
-    Rule,
     TimelineState,
     TimeRange,
     Track,
 )
-from vibe.render import FrameRenderer, UnsupportedEdit, render_frame
+from vibe.render import FrameRenderer, render_frame
 
 W, H = 320, 240
 
@@ -231,13 +229,6 @@ def test_tracks_sharing_an_id_are_all_masked() -> None:
     out = render_frame(noise(), 1.0, state_of(mask(["trk_1"])), tracks)
     assert not out[:60, :80].any()
     assert not out[180:, 240:].any()
-
-
-def test_standing_rules_are_refused() -> None:
-    rule = Rule(rule_id="rule_1", category="person", effect=Effect(type="blur"))
-    state = state_of(AddRule(request_id="r_1", source="agent", rule=rule))
-    with pytest.raises(UnsupportedEdit, match="F-51"):
-        FrameRenderer(state, [])
 
 
 def test_input_frame_is_not_changed() -> None:

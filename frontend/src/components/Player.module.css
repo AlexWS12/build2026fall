@@ -5,13 +5,22 @@
   height: 100%;
 }
 
+/* The bars under the video (selection, Target, clock) never shrink: on a short window the
+   video gets smaller instead, so Remove blur and Done stay reachable. */
+.player > :not(.well) {
+  flex: none;
+}
+
 .well {
   flex: 1;
   display: grid;
   place-items: center;
-  min-height: 240px;
-  border-radius: 10px;
-  background: #0d0b11;
+  min-height: 120px;
+  border-radius: var(--radius-lg);
+  background:
+    radial-gradient(60% 50% at 50% 50%, rgb(124 107 255 / 0.06), transparent 70%),
+    #050507;
+  box-shadow: inset 0 0 0 1px var(--hairline), inset 0 10px 40px rgb(0 0 0 / 0.6);
   container-type: size;
 }
 
@@ -22,8 +31,9 @@
   width: min(100cqw, calc(100cqh * var(--ratio)));
   aspect-ratio: var(--ratio);
   overflow: hidden;
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   background: #000;
+  box-shadow: 0 20px 60px -20px rgb(0 0 0 / 0.9);
 }
 
 .video {
@@ -40,8 +50,9 @@
 
 .mask {
   position: absolute;
-  border: 1px solid rgb(167 155 250 / 0.7);
-  border-radius: 8px;
+  border: 1px solid rgb(180 169 255 / 0.65);
+  border-radius: 6px;
+  transition: border-color var(--dur-fast), box-shadow var(--dur-fast);
 }
 
 .blur {
@@ -67,6 +78,142 @@
   background: #000;
 }
 
+/* F-42: masks a viewer can click to select (and then remove). The overlay itself lets clicks
+   through to the video's controls; only the boxes catch them. */
+.pickable {
+  padding: 0;
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.pickable:hover {
+  border-color: var(--accent-text);
+  box-shadow: 0 0 0 3px rgb(139 123 255 / 0.25), 0 0 20px rgb(139 123 255 / 0.4);
+}
+
+.selected,
+.selected:hover {
+  border: 2px solid var(--warn);
+  box-shadow: 0 0 0 4px rgb(246 180 68 / 0.25), 0 0 24px rgb(246 180 68 / 0.35);
+}
+
+.selection {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 8px 10px 8px 14px;
+  border: 1px solid rgb(246 180 68 / 0.4);
+  border-radius: var(--radius-lg);
+  background: linear-gradient(180deg, rgb(246 180 68 / 0.08), var(--sunken));
+  font-size: 0.87rem;
+  animation: vibe-rise var(--dur-base) var(--ease-out);
+}
+
+.selection button {
+  height: 30px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: linear-gradient(180deg, #ffc861, #efa92e);
+  color: #1a1408;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.35);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.selection button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* F-42: the selected mask's effect, as a segmented control like the Target bar's. */
+.selection .effects {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: var(--radius-md);
+  background: var(--sunken);
+}
+
+.selection .effects button {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 7px;
+  background: none;
+  color: var(--muted);
+  box-shadow: none;
+  font-size: 0.83rem;
+  font-weight: 500;
+}
+
+.selection .effects button:hover:not(:disabled) {
+  color: var(--text);
+}
+
+.selection .effects button[aria-pressed='true'] {
+  background: var(--raised);
+  color: var(--text);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.07), 0 1px 3px rgb(0 0 0 / 0.5);
+}
+
+.selection .quiet {
+  background: var(--raised);
+  color: var(--text);
+  font-weight: 500;
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+
+.hint {
+  margin-left: auto;
+  color: var(--faint);
+  font-size: 0.8rem;
+}
+
+/* The target hovered in the timeline or review list: drawn over the masks, never hiding anything. */
+.outline {
+  position: absolute;
+  border: 2px solid var(--warn);
+  border-radius: 6px;
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.5), 0 0 22px rgb(246 180 68 / 0.45);
+  animation: outline-in var(--dur-base) var(--ease-out);
+}
+
+@keyframes outline-in {
+  from {
+    opacity: 0;
+    transform: scale(1.04);
+  }
+}
+
+/* Inside the box's top corner, so it stays visible for a target at the top edge of the frame. */
+.outlineName {
+  position: absolute;
+  top: 0;
+  left: 0;
+  padding: 1px 7px;
+  border-radius: 3px 0 5px;
+  background: var(--warn);
+  color: #1a1408;
+  font-size: 0.75rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.offscreen {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 4px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: rgb(18 18 25 / 0.82);
+  backdrop-filter: blur(10px);
+  color: var(--text);
+  font-size: 0.78rem;
+  pointer-events: none;
+}
+
 .bar {
   display: flex;
   flex-wrap: wrap;
@@ -76,7 +223,9 @@
 
 .clock {
   font-family: var(--font-mono);
-  font-size: 0.87rem;
+  font-size: 0.93rem;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
   color: var(--text);
 }
 
@@ -93,26 +242,61 @@
   margin-left: auto;
 }
 
+.actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.target {
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 0.83rem;
+  cursor: pointer;
+}
+
+.target:hover {
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
+.target[aria-pressed='true'] {
+  border-color: rgb(246 180 68 / 0.75);
+  background: rgb(246 180 68 / 0.12);
+  color: var(--text);
+}
+
 .modes {
   display: inline-flex;
   padding: 2px;
-  border-radius: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
   background: var(--well);
 }
 
 .modes button {
-  padding: 3px 12px;
+  height: 26px;
+  padding: 0 12px;
   border: 0;
-  border-radius: 6px;
+  border-radius: 7px;
   background: none;
   color: var(--muted);
   font-size: 0.83rem;
   cursor: pointer;
 }
 
-.modes button[aria-pressed='true'] {
-  background: var(--border);
+.modes button:hover {
   color: var(--text);
+}
+
+.modes button[aria-pressed='true'] {
+  background: var(--raised);
+  color: var(--text);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.07), 0 1px 3px rgb(0 0 0 / 0.5);
 }
 
 .empty {
@@ -121,7 +305,79 @@
   height: 100%;
   min-height: 160px;
   margin: 0;
-  border-radius: 10px;
-  background: var(--sunken);
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--well);
   color: var(--muted);
+}
+
+/* F-61: the subtitles toggle, styled like the mode buttons. */
+.cc {
+  margin-right: 8px;
+  padding: 3px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: none;
+  color: var(--muted);
+  font-size: 0.83rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.cc[aria-pressed='true'] {
+  background: var(--raised);
+  color: var(--text);
+}
+
+.unplayable {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--danger);
+  border-radius: 10px;
+  font-size: 0.87rem;
+  color: var(--text);
+}
+
+/* What the user pointed at for the next chat message (F-66), on its frame. */
+.pointed {
+  position: absolute;
+  border: 2px dashed #ffc861;
+  border-radius: 4px;
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.5);
+  pointer-events: none;
+}
+
+.pointedDot {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  margin: -7px 0 0 -7px;
+  border: 2px solid #ffc861;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.5);
+  pointer-events: none;
+}
+
+/* F-61 subtitles, drawn by the player above the masks (dry run 3, bug 2): the browser's own
+   caption sits inside the <video>, under the blur. Bottom-centred, above the native controls,
+   and clicks go through to whatever is under it. */
+.captions {
+  position: absolute;
+  left: 5%;
+  right: 5%;
+  bottom: max(9%, 44px);
+  text-align: center;
+  pointer-events: none;
+}
+
+.captions span {
+  padding: 0.12em 0.5em;
+  border-radius: 4px;
+  background: rgb(0 0 0 / 0.78);
+  color: #fff;
+  font-size: clamp(13px, 2.4cqw, 26px);
+  line-height: 1.45;
+  white-space: pre-line;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
 }

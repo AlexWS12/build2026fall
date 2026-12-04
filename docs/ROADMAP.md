@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Status (2026-11-17):** sprints are weekly, and **demo day is 2026-12-04**. **Sprints 1–4 closed as v0.1.0–v0.4.0** (v0.2.0 and v0.3.0 were tagged late, on 2026-11-17, at the last merge of their closing day). See [Sprints](#sprints).
+> **Status (2026-11-30):** sprints are weekly, and **demo day is 2026-12-04**. **Sprints 1–4 closed as v0.1.0–v0.4.0**; Sprints 5 and 6 closed as v0.5.0 (tagged late) and v0.6.0 on 2026-11-30; **Sprint 7, the demo sprint (feature freeze), runs 2026-12-01 → 12-03**. See [Sprints](#sprints).
 
 ## How this file works
 - **Backlog** lists every feature we know of, with an ID. IDs never change or get reused, so handoffs, branches and PRs can refer to them (`F-32`).
@@ -20,21 +20,21 @@ Status: `idea` → `planned` → `in progress` → `done` (or `dropped`, with a 
 | F-02 | Edit timeline contract v0 in code: op models, fold, undo, generated schema, example timelines | Must | – | done | ARCHITECTURE "The contract". Unblocks everyone |
 | F-03 | Video I/O: probe, decode frames, frame↔time, audio extraction | Must | F-01 | done | |
 | F-04 | Renderer: export path (ffmpeg) + per-frame path, shared effect code | Must | F-02, F-03 | done | The per-frame path is required for live later |
-| F-05 | Agent/planner: template parser + LLM JSON plan + validation + clarify | Must | F-02 | in progress | Cloud LLM allowed |
+| F-05 | Agent/planner: template parser + LLM JSON plan + validation + clarify | Must | F-02 | done | Templates (#15) + planner LLM with a Settings choice and per-project cloud opt-in (#98, D-031), chat history for follow-ups (#105). Clarifies when unsure; Ollama down gets a plain reply (#120) |
 | F-06 | Toolbox scaffolding: typed tool schemas, registry, stub implementations, CLI per tool | Must | F-02 | done | |
 | F-07 | Web UI shell: upload, chat, player, timeline view, export | Must | F-01 | done | |
 | F-08 | Compute setup: `stub`/`local`/`remote` model backends, shareable analysis cache, model download script, per-tier install notes (CPU / small GPU / RTX 5070; CUDA 12.8+ for the 5070) | Must | F-01 | done | ARCHITECTURE "Compute". Optional: model server on the 5070 |
-| F-09 | Benchmark harness: test clips + labels + request set + report script | Must | F-02 | in progress | Numbers only from here |
+| F-09 | Benchmark harness: test clips + labels + request set + report script | Must | F-02 | done | Harness (#18), licensed Pexels clips and labels (#35, #44). Numbers only from here, hardware stated |
 | F-64 | API routes: upload, request, timeline state | Must | F-06 | done | Shared file. Starts from the routes F-07's mock uses |
 
 ### Visual edits
 | ID | Feature | Priority | Depends on | Status | Notes |
 |---|---|---|---|---|---|
-| F-10 | Find and track people, faces, plates, named objects (cached per video) | Must | F-03, F-08 | in progress | Knight Hacks: EgoBlur + YOLOE; D-015 proposes RF-DETR + EgoBlur + ByteTrack (no AGPL). Pipeline, stub, cache and detector adapters on `luis/f10-detect-track`; model comparison next |
+| F-10 | Find and track people, faces, plates, named objects (cached per video) | Must | F-03, F-08 | done | Pipeline + cache (#22), Analyse runs vision detectors on stub / local / remote with stitching and head fallback (#44, D-022), analyse on upload (#55), thresholds in Settings (#107). GPU bake-off never run |
 | F-11 | Blur / pixelate / black-box targets | Must | F-04, F-10 | done | Mask audit: jonathan, `jonathan/f11-mask-effects`; cached tracks + export tests: christopher, `christopher/f11-track-loading` (merged into #29) |
 | F-12 | Time-bounded edits ("first half", "after 0:30") | Must | F-05 | done | `resolve_time` / `resolve_range` (jean/f12-time-bounded-edits) |
-| F-13 | Targeting by description ("the person in red", "everyone except me") | Must | F-10 | in progress | VLM yes/no per track |
-| F-14 | Click / draw a box to target, tracked through the clip | Should | F-10 | idea | |
+| F-13 | Targeting by description ("the person in red", "everyone except me") | Must | F-10 | done | Track picking by description (#33), VLM judge + first numbers (#46), cloud judges behind VIBE_VLM_ALLOW_CLOUD (#82). Unsure fragments: open question (#83) |
+| F-14 | Click / draw a box to target, tracked through the clip | Should | F-10 | done | christopher, `christopher/f14-draw-box-target`: Target mode in the player (click an outlined target, or drag a box), CPU box follower (`modules/vision/follow.py`, no model), `POST /api/projects/{id}/targets`, hand-only `mask_targets` tool. Ready for review (#50). Merged in #50. |
 | F-15 | Segmentation masks instead of boxes | Should | F-10 | idea | SAM 2 / SAM 3 |
 | F-16 | Remove a person or object with background fill (video inpainting) | Should | F-15 | idea | Heaviest compute; preview before applying |
 
@@ -42,44 +42,47 @@ Status: `idea` → `planned` → `in progress` → `done` (or `dropped`, with a 
 | ID | Feature | Priority | Depends on | Status | Notes |
 |---|---|---|---|---|---|
 | F-20 | Cut / keep a time range | Must | F-04 | done | Source→output time mapping in the derived state |
-| F-21 | Cut by transcript ("cut where she talks about X") | Should | F-31 | in progress | paul, `paul/f31-transcribe`: words only (`find_speech`, "cut / mute where he says X"); topics need the LLM. Applies once the plan executor exists |
-| F-22 | Cut by on-screen content ("cut the part with the dog") | Stretch | F-10 | idea | |
+| F-21 | Cut by transcript ("cut where she talks about X") | Should | F-31 | done | Words: paul, `find_speech` (#26). Topics: christopher, `find_topic` + `cut_ranges` / `mute_ranges` (#91 → #95), topic judge follows the Settings planner (#106). Gemma judge quality not measured |
+| F-22 | Cut by on-screen content ("cut the part with the dog") | Stretch | F-10 | done | paulallain, `find_on_screen` + `cut_ranges`, always previewed (#88, #90); nickolas: end-to-end test (#92) and described people, sure matches only (#93). Detector labels only |
+| F-23 | Cut the silences ("cut the dead air", "cut the pauses longer than 2 seconds") | Stretch | F-03, F-44 | done | alex, merged #111 (+ #117 fix): `find_silences` + `cut_ranges` (D-034, Proposed), from the sound's levels (cached per video), words in the transcript kept; always previewed. A new feature during the freeze: the lead's call |
 
 ### Audio
 | ID | Feature | Priority | Depends on | Status | Notes |
 |---|---|---|---|---|---|
 | F-30 | Mute a time range | Must | F-04 | done | eduardo, `eduardo/f30-mute` |
 | F-31 | Transcription with word timestamps | Should | F-03 | done | Whisper family. paul, `paul/f31-transcribe`: module (an F-08 `Analysis`, so stub / local / remote), CLI, `POST /api/projects/{id}/transcript` and the Transcript panel |
-| F-32 | Who spoke when (diarization) + mute a specific speaker | Should | F-31 | idea | Needs separation if speakers overlap |
-| F-33 | Background noise reduction | Must | F-03 | in progress | nickolas, `nickolas/f33-denoise` |
-| F-34 | Remove a specific sound ("the fan noise", "the music") | Stretch | F-33 | in progress | nickolas, `nickolas/f34-isolate-voice` (on F-33b): phase A `isolate_voice` keeps the voices and turns down taps, clicks and fans (stub). Phase B, keeping only the main speaker, needs F-32 |
+| F-32 | Who spoke when (diarization) + mute a specific speaker | Should | F-31 | done | jonathan, finished by alex (#108): "mute speaker 2" from chat to export, speaker names in the transcript. Stub fixture works; the local model under-splits real clips; overlapped speech is muted with the speaker |
+| F-33 | Background noise reduction | Must | F-03 | done | nickolas: denoise tool (#23), the renderer applies it (#40). Stub reducer; real model quality not measured |
+| F-34 | Remove a specific sound ("the fan noise", "the music") | Stretch | F-33 | done | nickolas: phase A `isolate_voice` (#41 → #42, nits #77). Phase B (keep only the main speaker) not built |
 
 ### Human in the loop
 | ID | Feature | Priority | Depends on | Status | Notes |
 |---|---|---|---|---|---|
 | F-40 | Agent reports what it did in plain words + raw tool calls | Must | F-05 | done | alex, `alex/demo-wiring-redesign` |
 | F-41 | Review queue for low-confidence results | Must | F-02, F-07 | done | paulallain, `paulallain/f41-review-queue`; Knight Hacks "Check" |
-| F-42 | Hand fixes: select, change effect, remove, drag/correct box | Must | F-07, F-11 | idea | Through the same toolbox |
+| F-42 | Hand fixes: select, change effect, remove, drag/correct box | Must | F-07, F-11 | done | Through the same toolbox. Remove a mask: eduardo, `eduardo/f10b-vision` (#44). Change effect and correct a box: alex, merged #109 (polish #118) (hand-only `set_mask_effect` and `correct_track`, `POST .../masks/effect` and `.../masks/correct`; [handoff](handoffs/2026-12-04-alex-f42-hand-fixes.md)) |
 | F-43 | Undo per request + version history | Must | F-02 | done | alex, `alex/demo-wiring-redesign`: undo/redo done. jonathan, `jonathan/f43-history-list`: history list in the UI, ready for review |
-| F-44 | Preview-before-apply for heavy edits (inpainting, cuts) | Should | F-04 | idea | |
+| F-44 | Preview-before-apply for heavy edits (inpainting, cuts) | Should | F-04 | done | pablo, `pablo/f44-preview-before-apply`: cut/keep preview, merged in #43. |
 
 ### Live mode (top-priority stretch)
 | ID | Feature | Priority | Depends on | Status | Notes |
 |---|---|---|---|---|---|
-| F-50 | **Live feasibility spike**: per-frame latency of the detector + tracker + identity check on the RTX 5070, 720p/1080p | Stretch★ | F-08 | idea | **Do early.** Its result decides whether live moves up |
-| F-51 | Standing rules in the contract and renderer (also usable offline) | Stretch★ | F-02, F-04 | idea | Contract v0 should already include rules |
-| F-52 | Identity enrollment + "only I am visible" (everyone else masked, unsure = masked) | Stretch★ | F-10 | idea | Embeddings stored locally |
-| F-53 | Live pipeline: capture → per-frame analysis → render → delay buffer | Stretch★ | F-50, F-51 | idea | |
-| F-54 | Virtual camera output for OBS / streaming apps | Stretch★ | F-53 | idea | |
-| F-55 | Set or change rules mid-stream from chat | Stretch★ | F-05, F-53 | idea | The LLM is never on the per-frame path |
+| F-50 | **Live feasibility spike**: per-frame latency of the detector + tracker + identity check on the RTX 5070, 720p/1080p | Stretch★ | F-08 | done | **Do early.** Its result decides whether live moves up. nickolas, `nickolas/f50-live-spike`: 30 fps at 720p on the RTX 5070 with detection every 2–3 frames, merged in #39. |
+| F-51 | Standing rules in the contract and renderer (also usable offline) | Stretch★ | F-02, F-04 | done | pablo (#67): rules render in preview and export, audited, add/remove from chat |
+| F-52 | Identity enrollment + "only I am visible" (everyone else masked, unsure = masked) | Stretch★ | F-10 | done | eduardo (#84 → #94): enrollment + live "only I am visible", unsure = masked. Face rule checked on a Mac webcam; false-accept rates not measured. Offline (non-live) identity: not built, the planner says so |
+| F-53 | Live pipeline: capture → per-frame analysis → render → delay buffer | Stretch★ | F-50, F-51 | done | paulallain (#69 → #78), macOS webcam fix (#79): `python -m vibe.live`, delay buffer, fail closed. Not run on the RTX 5070 |
+| F-54 | Virtual camera output for OBS / streaming apps | Stretch★ | F-53 | done | paulallain (#80): `--sink vcam` to OBS Virtual Camera, black when unsure (D-029). Run on Windows with a webcam |
+| F-55 | Set or change rules mid-stream from chat | Stretch★ | F-05, F-53 | done | alex, merged #110: `vibe.live ... --log rules.jsonl --watch` re-reads the file and swaps checked rules in between frames; `python -m vibe.live say "always blur faces"` / "stop blurring faces" / "undo" / "make sure only I am visible, blur everyone else" (with `--identity`) plans with the templates and toolbox and replaces the file in one step (D-033, Proposed). Fail closed: held frames keep the old rules merged with the new, a bad change is refused. The LLM is never on the per-frame path. Stub detector and generated clips only; not run on a webcam or OBS |
 
 ### Other stretches
 | ID | Feature | Priority | Depends on | Status | Notes |
 |---|---|---|---|---|---|
-| F-60 | Photos as one-frame videos | Stretch | F-11 | idea | Done before at Knight Hacks |
-| F-61 | Captions / subtitles from the transcript | Stretch | F-31 | idea | |
-| F-62 | Multi-clip projects (join, reorder) | Stretch | F-20 | idea | |
+| F-60 | Photos as one-frame videos | Stretch | F-11 | done | Done before at Knight Hacks. jean (#68): JPEG/PNG/WebP → one-frame MP4 on upload and CLI; plays right after upload (#121); cuts of a photo are refused with a reason (#120) |
+| F-61 | Captions / subtitles from the transcript | Stretch | F-31 | done | paulallain, `paulallain/f61-captions`: `.srt` / `.vtt` downloads and a CC toggle in the player, following cuts and mutes. Merged in #51. Burn-in (alex, `alex/burn-captions`, in review): optional "Burn in captions" export (`POST .../exports?captions=burn`, off by default, needs a transcript), same cues as the `.srt`, still derived, not an op (D-024). |
+| F-62 | Multi-clip projects (join, reorder, add, remove) | Stretch | F-20 | done | eduardo: phase 1 (#102) joins files on upload; phase 2 (#104, D-032) moves, adds and removes clips after edits, with undo. Not built: hand-drawn boxes moving with clips, clip changes from chat |
 | F-63 | Background replacement and other generative edits | Stretch | F-15 | idea | |
+| F-65 | **Generated tools**: for a request no tool covers, a model writes a per-frame function that is checked, run apart and previewed (Gemini free tier; Claude as a paid opt-in later) | Stretch | F-04, F-44 | in progress | alex: phase 1 merged (module, sandbox, stub + Gemini, CLI preview; off by default). Phase 2 merged (#116): planner fallback `apply_generated` for whole-frame looks, code kept by hash in `generated/`, a 5 s preview in the app with masks drawn before and after the look, `export(look=)` ready; **preview only, never applied** (off by default). Blocked on a team decision: an op kind for looks (a contract change) for Accept, undo and export. Then the UI, a Claude backend, real isolation. ARCHITECTURE "Generated tools", D-025 |
+| F-66 | **Point out for the agent**: click or draw a box in the player, then say what to do with it in the chat ("blur this until 0:30") | Should | F-14, F-05 | done | eduardo (#103): click or draw in the player, then say what to do in chat (masks only); asks instead of guessing |
 
 ## Notes for whoever plans the sprints
 - **There are 10 people and no sub-teams.** Each sprint assigns features (or parts of them) to individuals. Two people on one feature should split it by files, not share them.
@@ -222,11 +225,15 @@ Weekly sprints, Tuesday → Tuesday: each Tuesday closes one sprint and starts t
 | Export route + source-video route + Export button in the UI. Shared file (API routes) | alex | alex/demo-wiring-redesign | Upload → request → Export → the MP4 has the edit; route test in stub mode | done (#32) |
 | F-33b Renderer applies `audio_filters` (denoise) + pick the local/remote model | nickolas | nickolas/f33b-render-audio-filters | A test exports a clip with a denoise span, no GPU | in progress (renderer part); the model pick is a follow-up |
 | F-09b Consented clips + labels in `clips.json` / `labels/` | eduardo | eduardo/f09b-pexels-clips | `benchmark report` scores an F-10 run against real labels | in progress (#35: 9 clips, 5 labelled) |
-| F-10b Detector bake-off → decision row, then harden the winner (stitching, face↔person, fit under `run_analysis`) | _open_ | | Report table with hardware stated → decision row | planned |
+| F-10b (wiring) Vision as an F-08 analysis: the Analyse button runs `VIBE_VISION_DETECTORS` through stub / local / remote, YuNet weights by name (`@yunet`), `vision` extra | eduardo | eduardo/f10b-vision | Upload → Analyse → "blur faces" applied with real tracks (`VIBE_BACKEND=local`); stub tests pass with no GPU | in review (#44) |
+| F-10b (bake-off) `benchmark offline`: detector sets × strides, timed and cached for `report` → decision row | eduardo | eduardo/f10b-vision | Report tables with hardware stated → decision row (Proposed) | in review (#44): CPU numbers only (Apple M2, 8 GB); D-022 Proposed. GPU bake-off still to do |
+| F-10b (hardening) Stitch track fragments; head boxes for faces the face detector missed (fail closed) | eduardo | eduardo/f10b-vision | Fewer tracks per labelled target in `benchmark offline`, exposure not worse in `report` | in review (#44) |
+| F-09b (face labels) `label-frames` / `import-labels` helper, then face boxes on the clips that show faces | eduardo | eduardo/f10b-vision | `report` scores face tracks on the labelled clips | in review (#44): 3 clips labelled (trio-street-outfits, trio-sidewalk-totes, crowd-orange) |
 | F-13 Targeting by description ("the person in red", "everyone except me") | luis | luis/f13-targeting-by-description | A request picks the right tracks on a labeled clip; unsure = masked | first cut done (#33); VLM judge (D-020) → Sprint 5 |
 | F-40 Agent reports what it did in plain words + raw tool calls | alex | alex/demo-wiring-redesign | The chat shows a plain summary and the tool calls for each applied request | done (#32) |
 | F-41 Review queue for low-confidence results (uses `RenderResult.issues` and the mask audit) | paulallain | paulallain/f41-review-queue | Low-confidence stretches show in a queue; confirming or fixing one writes an op | done (#36) |
-| F-42 Hand fixes: select, change effect, remove, correct a box (through the toolbox) | _open_ | | A hand fix from the UI is an op in the timeline and can be undone | planned |
+| F-42 (remove a mask) Click a mask in the player and remove it: hand-only `remove_mask` tool, `POST .../masks/remove` | eduardo | eduardo/f10b-vision | A hand fix from the UI is an op in the timeline and can be undone | in review (#44) |
+| F-42 (change effect, correct a box) The rest of the hand fixes, through the same toolbox | _open_ | | A hand fix from the UI is an op in the timeline and can be undone | planned |
 | F-43 Undo per request + version history in the UI | alex, jonathan | alex/demo-wiring-redesign, jonathan/f43-history-list | Undo removes one whole request; history lists the requests | done (#32, #37) |
 
 **Risks / dependencies:**
@@ -237,6 +244,78 @@ Weekly sprints, Tuesday → Tuesday: each Tuesday closes one sprint and starts t
 - Team decisions pending: D-006, D-012 and D-015 are still Proposed, and the license posture (R-3) is open.
 
 **Closed (v0.4.0, 2026-11-17):** shipped the plan executor, the export route and the other new routes, F-40 plain-words replies, F-41 review queue, F-43 undo/redo and history list (#32, #36, #37), and the carried-over F-11, F-12, F-20 and F-31 (+ F-21 `find_speech`). F-13 first cut merged (#33) with the colour stub; D-020 proposes the VLM. F-09b has 9 clips, 5 labelled (#35). Moved to Sprint 5: the F-13 VLM judge, the rest of F-09b, F-10b, F-33b, F-42, R-1b and F-50. The F-50 live go/no-go didn't happen (no numbers yet).
+
+### Sprint 5: real vision and audio in the app   (2026-11-17 → 2026-11-24)  · version at close: v0.5.0 (tagged late)
+
+Recorded after the fact (2026-11-30) from merged PRs and handoffs; the sprint wasn't planned in this file at the time.
+
+**Goal:** the carry-overs from Sprint 4: real detectors behind Analyse (F-10b), the F-13 VLM judge, the renderer's audio filters (F-33b), F-42, R-1b and the F-50 live numbers.
+
+**Sprint lead:** Alex.
+
+| Card | Owner | Branch | Exit check | Status |
+|---|---|---|---|---|
+| F-33b Renderer applies denoise | nickolas | nickolas/f33b-render-audio-filters | Export is denoised where the op says | done (#40) |
+| F-34 isolate_voice (phase A) | nickolas | nickolas/f34-isolate-voice | Voices kept, taps/clicks/fans turned down (stub) | merged into the F-33b branch (#41); reached main in Sprint 6 (#42) |
+| F-10b Analyse runs vision detectors, D-022 default | eduardo | eduardo/f10b-vision | Analyse runs on stub/local/remote | carried → merged in Sprint 6 (#44) |
+| F-13 VLM description judge + measurement | luis | luis/f13-vlm-judge | First measured numbers | carried → merged in Sprint 6 (#46) |
+| F-50 Live feasibility spike (RTX 5070) | nickolas | nickolas/f50-live-spike | fps and latency per stage, hardware stated | carried → merged in Sprint 6 (#39) |
+| R-1b Free planner LLM options | paul | paul/r1b-research | Results write-up | carried → merged in Sprint 6 (#45) |
+| F-42 Hand fixes (remove a mask) | eduardo | eduardo/f10b-vision | Remove a mask in the player, undoable | carried → merged in Sprint 6 (#44) |
+
+**Closed (v0.5.0, 2026-11-24; tagged late on 2026-11-30 at #40):** shipped F-33b render denoise (#40). F-34 and everything else above moved to Sprint 6.
+
+### Sprint 6: everything into the app before the freeze   (2026-11-24 → 2026-12-01)  · version at close: v0.6.0
+
+Recorded on 2026-11-30 from merged PRs and handoffs.
+
+**Goal:** land the Sprint 5 carry-overs and the remaining Should/Stretch features before the 2026-12-01 feature freeze.
+
+**Sprint lead:** Alex.
+
+| Card | Owner | Branch | Exit check | Status |
+|---|---|---|---|---|
+| F-50 Live feasibility spike | nickolas | nickolas/f50-live-spike | fps per stage on the 5070 | done (#39) |
+| F-34 isolate_voice onto main | nickolas (merged by eduardo) | nickolas/f33b-render-audio-filters | | done (#42) |
+| F-13 VLM judge + measurement script | luis | luis/f13-vlm-judge | First measured numbers | done (#46); truth file still a draft |
+| F-20/F-42 Trim handles, draggable playhead | luis | luis/timeline-trim-handles | Trim from the timeline, undoable | done (#48) |
+| F-10b Analyse runs vision detectors; F-42 remove a mask; F-09b labels | eduardo | eduardo/f10b-vision | Analyse on stub/local/remote; remove a mask | done (#44) |
+| R-1b Free planner LLM options (D-023) | paul | paul/r1b-research | Results write-up | done (#45) |
+| F-44 Preview-before-apply (cut/keep) | pablo | pablo/f44-preview-before-apply | Cut shown before it's written | done (#43) |
+| F-61 Captions (.srt/.vtt, CC) | paulallain | paulallain/f61-captions | Downloads + CC follow cuts and mutes | done (#51) |
+| F-14 Click / draw a box to target | christopher | christopher/f14-draw-box-target | Drawn box followed and masked, undoable | done (#50); follow-up: user tracks must mask the whole clip (review on #50) |
+| F-10 Analyse on upload, ByteTrack one-frame copies fix | luis | luis/f10-analysis-on-upload | Analysis starts after upload | done (#47 via #55) |
+| Demo dry run, Windows fixes, demo-path bug fixes | alex | alex/demo-dry-run, alex/windows-fixes, alex/demo-fixes | Runbook + ranked bugs; bugs 1, 2, 5 fixed | done (#52, #53, #54) |
+| F-15 Segmentation masks (spike) | luis | luis/f15-shapes | | draft PR #49, after the demo |
+| F-32 Diarization + mute a speaker | jonathan, alex | jonathan/f32-diarization, alex/f32-diarization | "mute speaker 2" end to end | done later (#108) |
+| F-21 Cut by transcript (topics) | christopher | chris/f21-cut-transcript | | done later (#95) |
+| F-53 Live pipeline | paulallain | paulallain/f53-live-pipeline | `python -m vibe.live` masks a clip played as a camera, no GPU | done later (#78) |
+| F-60 Photos as one-frame videos | jean | jean/f60-photos-as-one-frame-videos | | done later (#68) |
+
+**Risks / dependencies:** the freeze starts 2026-12-01; anything not merged by then waits until after the demo unless it fixes a demo bug. On `local`, analysis on upload locks the UI until it finishes (#55 review): analyse the demo clip ahead of time.
+
+**Closed (v0.6.0, 2026-11-30, a day early for the freeze):** shipped F-50 (#39), F-34 (#42), F-13 VLM judge (#46), trim handles (#48), F-10b + F-42 remove a mask (#44), R-1b / D-023 (#45), F-44 (#43), F-61 (#51), F-14 (#50), F-10 analysis on upload (#55), F-65 phase 1 (#60), and the demo dry run with 9 of its 12 bugs fixed (#52–#54, #57–#59). Moved on: F-15 (draft #49), F-32, F-21, F-53, F-60 to after the demo; dry-run bugs 3, 4 and 6 and the F-14 privacy follow-up to Sprint 7.
+
+### Sprint 7: demo   (2026-12-01 → 2026-12-03)  · version at close: v0.7.0
+
+**Goal:** a rehearsed, reliable demo on Friday 2026-12-04. **Feature freeze:** bug fixes only.
+
+**Sprint lead:** Alex.
+
+| Card | Owner | Branch | Exit check | Status |
+|---|---|---|---|---|
+| Demo bugs 3, 4, 6–11 from [the dry run](handoffs/2026-11-30-alex-demo-dry-run.md) | _open_ | | Each bug's repro no longer reproduces | done: fixed or documented as known over dry runs 2–5 (handoffs/2026-12-04-alex-demo-dry-run-5.md) |
+| F-14 follow-up: hand-drawn user tracks mask the whole clip (privacy fails closed) | christopher | | Undo + redraw keeps the whole clip masked | done (2ddb085) |
+| Demo clip, cache filled the evening before, machine and window size (1920×1080) | _open_ | | Runbook steps all pass on the demo machine | done: dry run 5's runbook passed in stub mode at 1366×768; `demo-stable` is the fallback |
+| F-34 review nits from #41: sound words no longer get the noise question; filters over one time phrase merge | nickolas | nickolas/f34-review-nits | "mute the typing", "blur the ceiling fan" get the right question; tests in `tests/agent` | done (#77) |
+| Rehearsal: two full run-throughs with the runbook | everyone | | Timed run-through with no surprises | done: dry runs 3–5 (alex) |
+| F-43 follow-up: undo / redo N or all, from chat ("undo the last 3 edits", "undo everything"); backend and chat only. A feature during the freeze, approved by eduardo as sprint lead (2026-12-02) | eduardo | eduardo/f43-undo-many | `undo` / `redo` take `count`; the chat phrasings plan it; tests in `tests/toolbox`, `tests/agent`, `tests/test_api_projects.py` | done (#96) |
+| Planner LLM + Settings page (D-031, supersedes D-023): R-1b's adapters from `paul/r1b-planner-llm` and the Settings page from #86, on today's main; cloud models need the project's opt-in (D-017). Takes over both, which had stalled. A feature during the freeze, decided by eduardo (2026-12-02) | eduardo | eduardo/planner-llm-settings | A request no template reads is planned by the model chosen in Settings; a cloud model is refused without the project's opt-in; tests in `tests/test_settings.py`, `tests/test_api_settings.py`, `tests/agent`, `SettingsDialog.test.tsx` | done (#98, #100, #105) |
+| F-10 follow-up: vision thresholds in Settings (YuNet box size and threshold, tracker thresholds), a confirmation that analysis runs again, "Analyse again" when a video's tracks are out of date. A feature during the freeze: needs the sprint lead's go-ahead | eduardo | eduardo/vision-settings | A changed threshold asks first, then marks analysed videos outdated until analysed again; defaults keep today's cache keys; tests in `tests/test_settings.py`, `tests/test_api_settings.py`, `tests/test_api_projects.py`, `SettingsDialog.test.tsx`, `App.test.tsx` | done (#107) |
+| Topic judge follows the planner chosen in Settings (D-031): "mute where she talks about X" asks Claude (or any Settings model) in a project that allowed cloud models, instead of needing `gemma4:e4b` on Ollama. A feature during the freeze, decided by eduardo (2026-12-02) | eduardo | eduardo/topic-judge-settings | With Claude chosen and the opt-in on, a topic request works with no Ollama model; without the opt-in nothing leaves the machine; tests in `tests/test_settings.py`, `tests/modules/test_topics.py` | done (#106) |
+| F-42 rest of the hand fixes: change a selected mask's effect, move its box on one frame. A feature during the freeze, done in the demo-day pass alex asked for as sprint lead (2026-12-04) | alex | claude/f42-change-effect-correct-box-2b0e74 | Select a mask: Blur / Pixelate / Black box and Move box work, undo takes each back, both wait while a preview waits, the bar fits at 1366×768 and 1024×768 | done (#109) |
+
+**Closed:** (filled in at sprint close)
 
 ### Sprint template
 Copy this for each new sprint, above this template, so the newest sprint is last.

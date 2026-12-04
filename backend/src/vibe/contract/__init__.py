@@ -8,6 +8,7 @@ together with the ``Track``s from the analysis cache. Rules: docs/ARCHITECTURE.m
 from vibe.contract.common import (
     SCHEMA_VERSION,
     WHOLE_CLIP,
+    ClipLength,
     ContractError,
     Effect,
     TimeRange,
@@ -18,14 +19,17 @@ from vibe.contract.log import OpLog
 from vibe.contract.ops import (
     OP_ADAPTER,
     AddAudioFilter,
+    AddClip,
     AddMask,
     AddRule,
     ConfirmMask,
     Cut,
+    MoveClip,
     Mute,
     Op,
     Redo,
     RemoveAudioFilter,
+    RemoveClip,
     RemoveMask,
     RemoveRule,
     Rule,
@@ -34,7 +38,14 @@ from vibe.contract.ops import (
     Undo,
     Unmute,
 )
-from vibe.contract.state import AudioFilterSpan, MaskSpan, MuteSpan, TimelineState
+from vibe.contract.state import (
+    AudioFilterSpan,
+    ClipSpan,
+    MaskSpan,
+    MuteSpan,
+    RuleSource,
+    TimelineState,
+)
 from vibe.contract.tracks import Keyframe, Track
 
 __all__ = [
@@ -42,9 +53,12 @@ __all__ = [
     "SCHEMA_VERSION",
     "WHOLE_CLIP",
     "AddAudioFilter",
+    "AddClip",
     "AddMask",
     "AddRule",
     "AudioFilterSpan",
+    "ClipLength",
+    "ClipSpan",
     "ConfirmMask",
     "ContractError",
     "Cut",
@@ -52,12 +66,15 @@ __all__ = [
     "History",
     "Keyframe",
     "MaskSpan",
+    "MoveClip",
     "Mute",
     "MuteSpan",
+    "RuleSource",
     "Op",
     "OpLog",
     "Redo",
     "RemoveAudioFilter",
+    "RemoveClip",
     "RemoveMask",
     "RemoveRule",
     "Rule",

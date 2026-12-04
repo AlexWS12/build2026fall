@@ -3,19 +3,35 @@
 Plain requests go through the template parser (instant, offline). Anything else goes to the
 LLM slot, which R-1's chosen model fills; until then the planner asks the user. An invalid LLM
 plan is retried once with the error, then the user is asked. It never guesses silently.
+
+With ``codegen=True`` (F-65 phase 2, off by default), a request that would get the general "I
+couldn't turn that into an edit" reply and asks for a whole-frame look becomes
+``apply_generated(request)`` instead (``vibe.agent.looks``). Everything else plans as before.
 """
 
 import logging
-from collections.abc import Mapping
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any, Protocol
 
 from pydantic import ValidationError
 
+from vibe.agent.grounding import confirm_question, invented_cuts
+from vibe.agent.looks import generated_fallback
 from vibe.agent.plan import Clarify, Plan, PlannerResult
-from vibe.agent.templates import NOISE_WORDS, VOICE_WORDS, MixedTimeError, normalize, parse
+from vibe.agent.templates import (
+    NOISE_WORDS,
+    VOICE_WORDS,
+    MixedTimeError,
+    normalize,
+    parse,
+    points_at_something,
+    speakers_named,
+)
 from vibe.agent.timeparse import TimeParseError
 from vibe.agent.validate import validate_plan
-from vibe.toolbox import TOOLS, ToolSpec
+from vibe.toolbox import TOOLS, ToolSpec, with_selection
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +39,52 @@ LLM_ATTEMPTS = 2
 """The first plan plus one retry with the validation error."""
 
 EXAMPLES = "'blur faces', 'mute 0:10 to 0:20' or 'cut the first 5 seconds'"
+
+GENERIC_QUESTION = f"I couldn't turn that into an edit yet. Try something like {EXAMPLES}."
+"""The reply when no specific question fits. Only this one may give way to a generated look."""
+
+LLM_INVALID = "LLM plan invalid twice"
+
+NO_TEMPLATE = "no template matched"
+"""The clarify reason when no template reads the request and there's no planner LLM."""
+
+NEEDS_SELECTION = "nothing pointed at"
+"""The clarify reason for "blur this" when the request carries no selection (F-66)."""
+
+NEEDS_SELECTION_QUESTION = (
+    "Which one do you mean? Point at it first: turn on Target mode, choose 'Point out', click "
+    "it or drag a box around it, then send the request again."
+)
+
+SELECTION_UNUSED = "selection not used"
+"""The clarify reason when the user pointed at something but the plan doesn't use it (F-66)."""
+
+SELECTION_UNUSED_QUESTION = (
+    "You pointed at something, but I can't tell what to do with it from that request. Say "
+    "something like 'blur this' or 'pixelate him until 0:30', or remove the selection to send "
+    "the request on its own."
+)
+
+MUTES_A_PERSON = "mutes a person, not a speaker number"
+"""The clarify reason for "mute the man" / "mute him" (F-32): who is who isn't known."""
+
+MUTES_A_PERSON_QUESTION = (
+    "I can't tell whose voice is whose from a description: speakers are numbered in the order "
+    "they first talk. Say 'mute speaker 1' or 'mute speaker 2' (a time works too, like 'mute "
+    "speaker 2 for the first half'), or 'mute 0:10 to 0:20' to silence everyone then."
+)
+
+_MUTE_A_PERSON = re.compile(
+    r"\b(?:mute|silence)\s+(?:the\s+|that\s+|this\s+)?(?:[a-z]+\s+)?"
+    r"(?:him|her|man|woman|guy|girl|boy|lady|person|host|guest|interviewer|interviewee|"
+    r"narrator|kid|child|dude)\b"
+)
+"""Muting someone by description. The LLM never hears the voices, so its plan could only mute
+everyone (a plain ``mute``) or guess a speaker id (refused, ``_unnamed_speakers``): asked
+before any model runs. A request that also names a speaker number is planned as usual."""
+
+INVENTED_CUT = "LLM-invented cut range"
+"""The clarify reason when an LLM plan cuts at a time the user didn't give (``grounding``)."""
 
 
 class PlanError(RuntimeError):
@@ -34,14 +96,44 @@ class LlmError(RuntimeError):
     errors in this, so the user is asked to retry. Any other exception is a bug and raises."""
 
 
+class LlmUnreachable(LlmError):
+    """The model server didn't answer at all: nothing listening, or the connection timed out
+    (Ollama not started, on the local planner). The reply says so instead of "try again", since
+    retrying won't help until it's started. ``server`` names it for the user, e.g. "the local
+    model (Ollama)"."""
+
+    def __init__(self, message: str, server: str) -> None:
+        super().__init__(message)
+        self.server = server
+
+
+HISTORY_TURNS = 6
+"""How many earlier chat turns the planner LLM sees, newest kept. Enough for a follow-up ("do
+the same for the second half", an answer to its question), short enough to keep calls cheap."""
+
+
+@dataclass(frozen=True)
+class Turn:
+    """One earlier chat turn: what the user asked and what they were told."""
+
+    request: str
+    reply: str
+
+
 class LlmPlanner(Protocol):
     """Writes a whole plan as JSON in one call. ``error`` is set on the retry.
 
-    Raise ``LlmError`` for provider failures.
+    ``history`` is the chat before this request, oldest first, so a follow-up can be read in
+    context. Returns ``{"calls": [...]}`` (a plan), or ``{"clarify": "<question>"}`` when the
+    request can't be planned without guessing. Raise ``LlmError`` for provider failures.
     """
 
     def plan(
-        self, request: str, tools: Mapping[str, ToolSpec], error: str | None
+        self,
+        request: str,
+        tools: Mapping[str, ToolSpec],
+        error: str | None,
+        history: Sequence[Turn] = (),
     ) -> Mapping[str, Any]: ...
 
 
@@ -49,9 +141,42 @@ def plan_request(
     text: str,
     registry: Mapping[str, ToolSpec] = TOOLS,
     llm: LlmPlanner | None = None,
+    selection: bool = False,
+    history: Sequence[Turn] = (),
+    codegen: bool = False,
+) -> PlannerResult:
+    """``selection``: the user pointed at something with this request (F-66). Then
+    ``selected_targets`` is offered, and a plan that doesn't use it is asked about instead of
+    quietly ignoring what they pointed at. Without one, "blur this" is asked about.
+
+    ``history``: the chat before this request, oldest first. Only the LLM reads it (the last
+    ``HISTORY_TURNS``); the templates read each request on its own.
+
+    ``codegen``: generated tools are on (F-65, ``VIBE_CODEGEN``). Then a request answered only
+    with the general reply, that asks for a whole-frame look, is planned as ``apply_generated``.
+    Off (the default), nothing changes."""
+    history = tuple(history)[-HISTORY_TURNS:]
+    if not selection:
+        return _plan(text, registry, llm, selection=False, history=history, codegen=codegen)
+    result = _plan(
+        text, with_selection(registry), llm, selection=True, history=history, codegen=codegen
+    )
+    if isinstance(result, Plan) and not any(c.tool == "selected_targets" for c in result.calls):
+        return Clarify(question=SELECTION_UNUSED_QUESTION, reason=SELECTION_UNUSED)
+    return result
+
+
+def _plan(
+    text: str,
+    registry: Mapping[str, ToolSpec],
+    llm: LlmPlanner | None,
+    *,
+    selection: bool,
+    history: Sequence[Turn],
+    codegen: bool = False,
 ) -> PlannerResult:
     try:
-        plan = parse(text)
+        plan = parse(text, selected=selection)
     except MixedTimeError as exc:
         return Clarify(question=str(exc), reason="only part of the request has a time")
     except TimeParseError as exc:
@@ -60,20 +185,64 @@ def plan_request(
         errors = validate_plan(plan, registry)
         if not errors:
             return plan
-        if registry is TOOLS:  # the templates are written for it: a parser bug
+        if registry is TOOLS or selection:  # the templates are written for it: a parser bug
             raise PlanError(f"template plan for {text!r} is invalid: {errors}")
         # A different registry (a test's, or a future variant) may lack a tool the templates use.
         logger.error("template plan for %r rejected by the registry: %s", text, errors)
+    if not selection and points_at_something(text):
+        # Nothing on screen can stand for "him" without a selection: say how to point, before
+        # any model guesses from the words alone.
+        return Clarify(question=NEEDS_SELECTION_QUESTION, reason=NEEDS_SELECTION)
+    if _MUTE_A_PERSON.search(normalize(text)) and not speakers_named(text):
+        return Clarify(question=MUTES_A_PERSON_QUESTION, reason=MUTES_A_PERSON)
     if llm is None:
-        return Clarify(question=_question_for(text), reason="no template matched")
-    return _plan_with_llm(text, registry, llm)
+        result: PlannerResult = Clarify(question=_question_for(text), reason=NO_TEMPLATE)
+    else:
+        result = plan_with_llm(text, registry, llm, history=history)
+    if codegen and _general_reply(result):
+        return generated_fallback(text) or result
+    return result
 
 
-def _plan_with_llm(text: str, registry: Mapping[str, ToolSpec], llm: LlmPlanner) -> PlannerResult:
+def _general_reply(result: PlannerResult) -> bool:
+    """The planner had nothing specific to say: no template, and no planner LLM (or its plans
+    were invalid twice). A question from the LLM, or a specific one, is an answer."""
+    return (
+        isinstance(result, Clarify)
+        and result.question == GENERIC_QUESTION
+        and (result.reason == NO_TEMPLATE or result.reason.startswith(LLM_INVALID))
+    )
+
+
+def plan_with_llm(
+    text: str,
+    registry: Mapping[str, ToolSpec],
+    llm: LlmPlanner,
+    *,
+    confirm_cuts: bool = True,
+    history: Sequence[Turn] = (),
+) -> PlannerResult:
+    """The LLM half of ``plan_request``, without the templates. An invalid plan is retried once
+    with the errors; a question from the LLM is passed to the user as is.
+
+    A valid plan that cuts or keeps at a time the user didn't give comes back as a question
+    instead, so nothing is cut on the LLM's guess. Times the user wrote in an earlier request
+    in ``history`` count as given (an answer like "yes, that part" to the LLM's question); times
+    only in the agent's own replies don't. ``confirm_cuts=False`` turns that off, to score the
+    model's own plan (R-1b's benchmark)."""
+    user_words = "\n".join([*(turn.request for turn in history), text])
     failures: list[str] = []
     for _ in range(LLM_ATTEMPTS):
         try:
-            raw = llm.plan(text, registry, failures[-1] if failures else None)
+            raw = llm.plan(text, registry, failures[-1] if failures else None, history=history)
+        except LlmUnreachable as exc:
+            logger.warning("LLM planner unreachable on %r: %s", text, exc)
+            return Clarify(
+                question=f"{exc.server[:1].upper()}{exc.server[1:]} isn't answering, so I "
+                "couldn't plan that. Start it, or pick another planner in Settings. Meanwhile, "
+                f"try something like {EXAMPLES}.",
+                reason="LLM call failed",
+            )
         except LlmError:
             logger.exception("LLM planner failed on %r", text)
             return Clarify(
@@ -81,20 +250,46 @@ def _plan_with_llm(text: str, registry: Mapping[str, ToolSpec], llm: LlmPlanner)
                 f"{EXAMPLES}.",
                 reason="LLM call failed",
             )
+        if isinstance(raw, Mapping) and "clarify" in raw:
+            question = raw["clarify"]
+            if isinstance(question, str) and question.strip():
+                return Clarify(question=question.strip(), reason="LLM asked")
+            raw = {k: v for k, v in raw.items() if k != "clarify"}
         try:
             plan = Plan.model_validate(raw)
         except ValidationError as exc:
             failures.append(f"not a valid plan: {exc}")
             continue
-        errors = validate_plan(plan, registry)
+        errors = validate_plan(plan, registry) or _unnamed_speakers(plan, text)
         if not errors:
+            if confirm_cuts and (invented := invented_cuts(user_words, plan)):
+                logger.info("LLM plan for %r cuts at times not given: %s", text, invented)
+                return Clarify(question=confirm_question(invented, plan), reason=INVENTED_CUT)
             return plan
         failures.append("; ".join(errors))
     logger.warning("LLM plan for %r invalid twice: %s", text, failures)
     return Clarify(
         question=_question_for(text),
-        reason="LLM plan invalid twice: " + " | ".join(failures),
+        reason=f"{LLM_INVALID}: " + " | ".join(failures),
     )
+
+
+def _unnamed_speakers(plan: Plan, text: str) -> list[str]:
+    """Errors for speaker ids the user didn't name ("speaker 2" is ``S2``; F-32).
+
+    The LLM never sees who is who, so an id it picked for "mute the man" would be a guess, and
+    a guess that happens to exist mutes the wrong voice. Only ids from the user's own words
+    pass; the retry is told so, then the user is asked."""
+    named = speakers_named(text)
+    errors = []
+    for call in plan.calls:
+        speaker = call.args.get("speaker")
+        if speaker is not None and speaker not in named:
+            errors.append(
+                f"{call.step_id}: speaker {speaker!r} isn't named in the request; use a speaker "
+                'id only when the user says it ("speaker 2" is "S2"), else leave it null'
+            )
+    return errors
 
 
 _KEEP_NEGATIONS = frozenset({"except", "but", "not", "without", "apart", "don't", "dont"})
@@ -121,17 +316,32 @@ def _negated_keep(words: list[str], at: int) -> bool:
     return not _KEEP_NEGATIONS.isdisjoint(words[:at] + after)
 
 
+_KEEP_ME_VISIBLE = re.compile(
+    r"\b(?:except|but|other than|apart from)\s+(?:for\s+)?(?:me|mine|myself|my face)\b"
+    r"|\bonly\s+(?:i|me)\b"
+)
+"""The user asking to stay visible themselves: that's identity (F-52), not a description."""
+
+
+_NOT_NOISE_VERBS = frozenset("blur pixelate hide box mask cover mute silence unmute".split())
+"""Verbs that make a sound word mean something else: "blur the ceiling fan" is the object on
+screen, and "mute the typing" gets its own question (muting silences everything)."""
+
+
 def _question_for(text: str) -> str:
     """A question that tells the user what the planner needs to go ahead."""
     words = normalize(text).split()
     verb = words[0] if words else ""
-    noisy = not NOISE_WORDS.isdisjoint(words)
+    names_a_sound = not NOISE_WORDS.isdisjoint(words)
+    noisy = names_a_sound and verb not in _NOT_NOISE_VERBS
     if noisy and verb in ("cut", "delete"):
         return (
             "Should I reduce the noise in that part, or cut that part out? Say 'reduce the noise "
             "from 0:10 to 0:20' or 'cut 0:10 to 0:20'."
         )
-    if not VOICE_WORDS.isdisjoint(words) and verb in ("keep", "only", "just"):
+    # "keep" anywhere: "remove the noise ... and keep the voices for the first half" is unclear
+    # in its "keep" part, not its noise part.
+    if not VOICE_WORDS.isdisjoint(words) and (verb in ("only", "just") or "keep" in words):
         return (
             "Should I keep only the voices in that part, or keep only that part of the video? "
             "Say 'isolate the voices from 0:10 to 0:20' (or 'keep only the voices' for the "
@@ -160,6 +370,17 @@ def _question_for(text: str) -> str:
             "Which part should I keep? Give one time range like 0:10 to 0:20, and I'll cut "
             "everything around it."
         )
+    if verb in ("mute", "silence", "unmute") and not {"speaker", "speakers"}.isdisjoint(words):
+        return (
+            "Which speaker? Say it by number, like 'mute speaker 2' or 'mute speaker 2 from "
+            "0:10 to 0:20'."
+        )
+    if names_a_sound and verb in ("mute", "silence"):
+        return (
+            "Muting silences everything, voices too. To turn down a sound like typing or a fan "
+            "and keep the voices, say 'remove the typing' or 'remove the fan noise'. To silence "
+            "a part, say 'mute 0:10 to 0:20'."
+        )
     if verb in ("mute", "silence"):
         return "What should I mute? Give a time range like 0:10 to 0:20, or say 'mute the audio'."
     if verb == "unmute":  # "restore" alone may mean a cut, so it gets the general question
@@ -169,12 +390,19 @@ def _question_for(text: str) -> str:
         )
     if verb in ("undo", "redo"):
         return (
-            "I can only undo the latest edit, as a request of its own: say 'undo'. To bring it "
-            "back, say 'redo'."
+            "Undo goes back in order from the latest edit, as a request of its own: say 'undo', "
+            "'undo the last 3 edits' or 'undo everything'. To bring them back, say 'redo'."
+        )
+    if _KEEP_ME_VISIBLE.search(" ".join(words)):
+        return (
+            "Keeping you visible by who you are (identity enrollment, F-52) works only in live "
+            "mode for now. In the editor I can't tell you apart from anyone else, so I can hide "
+            "everyone ('always blur everyone'), or everyone except a person I can describe "
+            "('blur everyone except the person in red')."
         )
     if verb in ("blur", "pixelate", "hide"):
         return (
             "Who or what should I hide? Right now I can do faces, people or license plates, "
             "optionally with a time range like 0:10 to 0:20."
         )
-    return f"I couldn't turn that into an edit yet. Try something like {EXAMPLES}."
+    return GENERIC_QUESTION

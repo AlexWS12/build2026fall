@@ -67,11 +67,14 @@ def test_refs_are_filled_with_the_earlier_steps_results() -> None:
 
     done = run("blur people for the first half", log)
 
-    (op,) = log.ops
-    assert isinstance(op, AddMask)
-    assert op.targets == PEOPLE and len(PEOPLE) > 0
-    assert op.time_range == TimeRange(start=0, end=30)
-    assert done.ok and done.ops == (op,)
+    # "blur people" follows each track, inside the resolved first half (0-30 s).
+    assert done.ok and done.ops == tuple(log.ops)
+    assert all(isinstance(op, AddMask) for op in log.ops)
+    assert sorted(t for op in log.ops for t in op.targets) == sorted(PEOPLE) and PEOPLE
+    for op in log.ops:
+        assert op.time_range is not None
+        assert 0 <= op.time_range.start and op.time_range.end is not None
+        assert op.time_range.end <= 30
 
 
 def test_step_reports_show_the_resolved_arguments_and_compact_results() -> None:
@@ -85,6 +88,7 @@ def test_step_reports_show_the_resolved_arguments_and_compact_results() -> None:
         "targets": PEOPLE,
         "effect": {"type": "blur"},
         "time_range": {"start": 0.0, "end": 30.0},
+        "while_tracked": True,
     }
     assert mask.result == {"op_ids": [done.ops[0].op_id]}
 
@@ -235,8 +239,39 @@ def test_undo_runs_as_a_plan_of_its_own() -> None:
 
     (op,) = done.ops
     assert isinstance(op, Undo) and (op.undo_request_id, op.source) == ("r_1", "user")
-    assert done.steps[0].result == {"op_ids": [op.op_id], "undone_request_id": "r_1"}
+    assert done.steps[0].result == {
+        "op_ids": [op.op_id],
+        "undone_request_id": "r_1",
+        "undone_request_ids": ["r_1"],
+    }
     assert log.state().mutes == []
+
+
+def test_undo_with_a_count_is_one_request_that_redo_all_brings_back() -> None:
+    log = OpLog()
+    run("mute the audio", log, request_id="r_1")
+    run(plan(("s1", "cut_range", {"time_range": {"start": 1, "end": 2}})), log, request_id="r_2")
+    edited = log.state()
+
+    done = run(plan(("s1", "undo", {"count": 2})), log, request_id="r_3")
+
+    assert [op.request_id for op in done.ops] == ["r_3", "r_3"]
+    assert [op.undo_request_id for op in done.ops] == ["r_2", "r_1"]
+    assert log.state() == OpLog().state()
+
+    run(plan(("s1", "redo", {"count": "all"})), log, request_id="r_4")
+
+    assert log.state() == edited
+
+
+def test_undoing_more_than_there_is_writes_nothing() -> None:
+    log = OpLog()
+    run("mute the audio", log, request_id="r_1")
+
+    done = run(plan(("s1", "undo", {"count": 3})), log, request_id="r_2")
+
+    assert (done.ok, done.error) == (False, "undo: only 1 edit to undo, not 3")
+    assert len(log.state().mutes) == 1
 
 
 def test_nothing_to_undo_is_a_refusal() -> None:
@@ -400,12 +435,13 @@ def test_a_description_with_no_judge_on_this_backend_is_refused(
     storage: Storage, clip: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("VIBE_BACKEND", "local")
+    monkeypatch.delenv("VIBE_VLM_MODEL", raising=False)
     project = storage.create_project(clip)
     save_tracks(storage, project.info.video.sha256, "k-aaaa1111", [person("trk_1", (1.0, 1.2))])
 
     done = execute_request(storage, project, from_text("blur the person in grey"), "r_1")
 
-    assert not done.ok and "isn't built yet" in done.error
+    assert not done.ok and "VIBE_VLM_MODEL" in done.error
     assert len(project.log()) == 0
     # ... and edits that describe nobody still work there.
     assert execute_request(storage, project, from_text("mute the first half"), "r_2").ok
@@ -447,3 +483,232 @@ def test_a_missing_video_propagates(storage: Storage, clip: Path) -> None:
         execute_request(storage, project, from_text("mute the audio"), "r_1")
 
     assert len(project.log()) == 0
+
+
+# --- commit=False: the dry run behind a preview (F-44) ----------------------------------------
+
+
+def test_a_dry_run_reports_the_ops_and_writes_nothing() -> None:
+    timeline = RecordingTimeline()
+
+    done = run("cut 0:02 to 0:04", timeline, commit=False)
+
+    assert done.ok
+    assert [op.kind for op in done.ops] == ["cut"]
+    assert timeline.batches == []
+    assert len(timeline.stored) == 0
+
+
+def test_a_dry_run_then_the_real_run_write_the_same_ops() -> None:
+    timeline = RecordingTimeline()
+    dry = run("cut 0:02 to 0:04", timeline, request_id="r_9", commit=False)
+
+    real = run("cut 0:02 to 0:04", timeline, request_id="r_9")
+
+    assert [op.model_dump(exclude={"op_id"}) for op in dry.ops] == [
+        op.model_dump(exclude={"op_id"}) for op in real.ops
+    ]
+    assert len(timeline.stored) == len(real.ops)
+
+
+def test_a_dry_run_still_refuses_what_the_toolbox_refuses() -> None:
+    done = run("cut 1:10 to 1:20", RecordingTimeline(), duration=60.0, commit=False)
+
+    assert not done.ok
+    assert done.ops == ()
+
+
+# --- execute_request: the video's diarization (F-32) -------------------------------------------
+
+SPEAKER_TURNS = {
+    "model": "test",
+    "speakers": ["S1", "S2"],
+    "turns": [
+        {"start": 0.0, "end": 1.5, "speaker": "S1"},
+        {"start": 1.5, "end": 3.0, "speaker": "S2"},
+    ],
+}
+
+
+def _mute_s2() -> Plan:
+    return plan(("s1", "mute", {"speaker": "S2"}))
+
+
+def test_a_speaker_mute_uses_the_videos_cached_diarization(storage: Storage, clip: Path) -> None:
+    from vibe.modules import write_json
+    from vibe.modules.diarize import KIND
+
+    project = storage.create_project(clip)
+    write_json(storage, project.info.video.sha256, KIND, "test-00000000", SPEAKER_TURNS)
+
+    done = execute_request(storage, project, _mute_s2(), "r_1")
+
+    assert done.ok, done.error
+    assert [m.speaker for m in project.state().mutes] == ["S2"]
+
+
+def test_a_speaker_mute_on_a_video_never_diarized_is_refused(storage: Storage, clip: Path) -> None:
+    project = storage.create_project(clip)
+
+    done = execute_request(storage, project, _mute_s2(), "r_1")
+
+    assert not done.ok and "no speaker turns yet" in (done.error or "")
+    assert project.state().mutes == []
+
+
+def test_two_cached_diarizations_count_as_none(storage: Storage, clip: Path) -> None:
+    """One diarization per video: speaker ids from two runs can't be mixed, so neither is used."""
+    from vibe.modules import write_json
+    from vibe.modules.diarize import KIND
+
+    project = storage.create_project(clip)
+    for key in ("a-00000000", "b-11111111"):
+        write_json(storage, project.info.video.sha256, KIND, key, SPEAKER_TURNS)
+
+    done = execute_request(storage, project, _mute_s2(), "r_1")
+
+    assert not done.ok and project.state().mutes == []
+
+
+def test_a_spoken_range_is_reported_in_on_screen_time_after_a_cut() -> None:
+    # Demo dry run bug 3: after a cut, "mute where he says X" replied in source time.
+    from vibe.agent import plan_request
+    from vibe.agent.describe import describe
+    from vibe.contract import Cut, TimeRange
+    from vibe.modules.transcribe import Segment, Transcript, Word
+
+    said = Word(start=13.9, end=14.6, text="budget", probability=0.9)
+    transcript = Transcript(
+        model="test",
+        language="en",
+        segments=[Segment(start=13.9, end=14.6, text="budget", words=[said])],
+    )
+    log = OpLog()
+    log.append(Cut(request_id="r_0", source="agent", time_range=TimeRange(start=2, end=6)))
+    plan = plan_request("mute where he says budget")
+    done = execute_plan(plan, log, request_id="r_1", duration=20.0, transcript=transcript)
+    assert done.ok, done.error
+    [mute] = [op for op in done.ops if op.kind == "mute"]
+    assert mute.time_range.start < 13.9  # written in source time (padded around the word)
+    reply = describe(plan, done)
+    assert reply.startswith("Muted 0:09")  # on screen: 4 s were cut before it
+
+
+# --- find_on_screen -> cut_ranges (F-22) ----------------------------------------------------
+
+DOG_PLAN = plan(
+    ("s1", "find_on_screen", {"label": "dog"}),
+    ("s2", "cut_ranges", {"time_ranges": {"$ref": "s1"}}),
+)
+
+
+def dog(track_id: str, times: Sequence[float]) -> Track:
+    keyframes = [
+        {"t": t, "box": (0.1, 0.1, 0.3, 0.3), "conf": 0.9, "state": "detected"} for t in times
+    ]
+    return Track.model_validate(
+        {"track_id": track_id, "label": "dog", "source": "detector", "keyframes": keyframes}
+    )
+
+
+def stretch(start: float, end: float) -> list[float]:
+    """Keyframes every half second from ``start`` to ``end``, as a detector samples a moving dog."""
+    return [start + 0.5 * i for i in range(round((end - start) / 0.5) + 1)]
+
+
+def test_cut_ranges_cuts_where_the_detector_saw_the_label() -> None:
+    log = OpLog()
+    dogs = [dog("trk_d1", stretch(1.25, 2.75)), dog("trk_d2", stretch(6.25, 7.75))]
+
+    done = run(DOG_PLAN, log, duration=10.0, tracks=dogs)
+
+    # One find_on_screen padded to the grid: 1-3 s and 6-8 s, cut as two ops in one batch.
+    assert done.ok, done.error
+    assert [(op.kind, op.time_range) for op in log.ops] == [
+        ("cut", TimeRange(start=1, end=3)),
+        ("cut", TimeRange(start=6, end=8)),
+    ]
+    assert len({op.request_id for op in done.ops}) == 1
+
+
+def test_cut_ranges_from_find_on_screen_are_reported_in_on_screen_time_after_a_cut() -> None:
+    # The find is in source time (not converted); the reply shows the cut as the user sees it.
+    log = OpLog()
+    log.append(Cut(request_id="r_0", source="agent", time_range=TimeRange(start=2, end=6)))
+    dogs = [dog("trk_d1", stretch(10.25, 11.75))]
+
+    done = execute_plan(DOG_PLAN, log, request_id="r_1", duration=20.0, tracks=dogs)
+
+    assert done.ok, done.error
+    assert [(op.time_range.start, op.time_range.end) for op in done.ops] == [(10, 12)]
+    assert done.steps[0].result["time_ranges"] == [{"start": 10.0, "end": 12.0}]
+    assert done.steps[-1].args == {"time_ranges": [{"start": 6.0, "end": 8.0}]}
+
+
+def test_no_dog_on_screen_writes_nothing() -> None:
+    log = OpLog()
+
+    done = run(DOG_PLAN, log, tracks=[person("trk_1", (1.0, 2.0))])
+
+    assert (done.ok, done.failed_step, len(log)) == (False, "s1", 0)
+    assert "no dog was seen on screen" in done.error
+
+
+def test_an_ambiguous_analysis_fails_a_find_on_screen_with_its_own_reason(
+    storage: Storage, clip: Path
+) -> None:
+    project = storage.create_project(clip)
+    sha = project.info.video.sha256
+    save_tracks(storage, sha, "k-aaaa1111", [dog("trk_1", stretch(1.0, 2.0))])
+    save_tracks(storage, sha, "k-bbbb2222", [dog("trk_1", stretch(1.0, 2.0))])  # no default
+
+    done = execute_request(storage, project, DOG_PLAN, "r_1")
+
+    assert (done.ok, done.error) == (False, UNREADABLE_ANALYSIS)
+    assert len(project.log()) == 0
+
+
+def test_an_ambiguous_analysis_doesnt_take_over_a_topic_requests_reason(
+    storage: Storage, clip: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # find_topic returns time ranges too, but reads the transcript, not the tracks (F-21).
+    monkeypatch.setenv("VIBE_BACKEND", "stub")
+    project = storage.create_project(clip)
+    sha = project.info.video.sha256
+    save_tracks(storage, sha, "k-aaaa1111", [face()])
+    save_tracks(storage, sha, "k-bbbb2222", [face()])  # no default
+
+    done = execute_request(
+        storage, project, planned("cut where she talks about the weather"), "r_1"
+    )
+
+    assert not done.ok and "no transcript yet" in (done.error or "")
+    assert len(project.log()) == 0
+
+
+# --- What the user pointed at (F-66) ------------------------------------------------------
+
+SELECTED = plan(
+    ("s1", "selected_targets", {}),
+    ("s2", "add_mask", {"targets": {"$ref": "s1"}, "effect": {"type": "blur"}}),
+)
+
+
+def test_a_selection_is_passed_on_through_selected_targets() -> None:
+    log = OpLog()
+    done = run(SELECTED, log, selection=[t for t in TRACKS if t.track_id == PEOPLE[0]])
+    assert done.ok, done.error
+    assert list(log.state().masks) == [PEOPLE[0]]
+    assert done.steps[0].result == {"track_ids": [PEOPLE[0]], "count": 1}
+
+
+def test_selected_targets_is_not_a_tool_without_a_selection() -> None:
+    with pytest.raises(PlanError, match="unknown tool 'selected_targets'"):
+        run(SELECTED, OpLog())
+
+
+def test_an_empty_selection_masks_nothing() -> None:
+    log = OpLog()
+    done = run(SELECTED, log, selection=[])
+    assert not done.ok and "nothing is pointed at" in (done.error or "")
+    assert len(log) == 0

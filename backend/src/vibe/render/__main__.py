@@ -8,7 +8,9 @@ cached with the video, so the next export skips that pass. Prints what it wrote 
 
 ``--segmenter sam2`` (F-15) hides masked targets by their shape instead of their box: it first
 segments the keyframes of the tracks the timeline masks (only those, and only what the analysis
-cache doesn't have yet), then renders. If segmenting fails, it says why and renders with boxes.
+cache doesn't have yet), then renders. With ``--project`` the masks are made from the video that
+is rendered (a multi-clip project's clips joined in their current order) and cached under its
+sha256. If segmenting fails, it says why and renders with boxes.
 """
 
 import argparse
@@ -23,6 +25,7 @@ from pydantic import TypeAdapter, ValidationError
 from vibe.contract import OpLog, TimelineState, Track, new_id
 from vibe.modules.cache import ModuleError
 from vibe.modules.denoise import cached_noise_profile
+from vibe.modules.diarize import project_diarization
 from vibe.modules.vision import cache
 from vibe.modules.vision.detection import NotInstalled
 from vibe.modules.vision.masks import MaskSet, ensure_masks
@@ -85,7 +88,7 @@ def _load_tracks(path: Path) -> list[Track]:
         raise CliError(f"can't read tracks {path}: {exc}") from None
 
 
-def _cached_tracks(storage: Storage, project: Project, key: str | None) -> list[Track]:
+def _cached_tracks(storage: Storage, project: Project, key: str | None) -> list[Track] | None:
     """The detector tracks cached for the project's video (F-10): ``key``'s, or the default set.
 
     Read here, before the render starts, so the per-frame path never touches the cache. A video
@@ -98,12 +101,12 @@ def _cached_tracks(storage: Storage, project: Project, key: str | None) -> list[
     Raises ``cache.CacheError`` when the cache can't say which set to use: with no ``key``, several
     sets and no default it's ``AmbiguousAnalysis``, which names the keys to choose from.
     """
-    sha256 = project.info.video.sha256
-    tracks = cache.load_tracks(storage, sha256, key)
+    tracks = cache.detector_tracks(storage, project, key)
     if tracks is not None:
         return tracks
     if key is None:
-        return []
+        return None
+    sha256 = project.info.video.sha256
     cached = ", ".join(cache.track_keys(storage, sha256)) or "none, the video isn't analysed"
     raise CliError(f"no cached tracks {key!r} for video {sha256[:12]} (cached: {cached})")
 
@@ -147,12 +150,15 @@ def _run(args: argparse.Namespace) -> tuple[RenderResult, dict[str, object] | No
             raise CliError("--analysis picks a project's cached tracks; use it with --project")
         if args.source is None or args.output is None:
             raise CliError("with --log, pass the clip to render and -o/--output")
+        # Tracks given by hand vouch for an analysis; without them, standing rules are refused.
+        analysed = args.tracks is not None
         state = _load_state(args.log)
         masks, info = None, None
         if args.segmenter is not None:
             sha256 = cache.video_sha256(args.source)
             masks, info = _masks(args.segmenter, Storage(), sha256, args.source, state, tracks)
-        return export(args.source, state, tracks, args.output, masks=masks), info
+        result = export(args.source, state, tracks, args.output, analysed=analysed, masks=masks)
+        return result, info
 
     if args.source is not None:
         raise CliError("--project renders the project's own video; don't pass a clip as well")
@@ -160,12 +166,21 @@ def _run(args: argparse.Namespace) -> tuple[RenderResult, dict[str, object] | No
     try:
         project = storage.open_project(args.project)
         state = project.state()
-        tracks = _cached_tracks(storage, project, args.analysis) + project.user_tracks() + tracks
+        cached = _cached_tracks(storage, project, args.analysis)
+        tracks = (cached or []) + project.user_tracks() + tracks
+        analysed = cached is not None or args.tracks is not None
     except (StorageError, ValueError) as exc:
         raise CliError(str(exc)) from None
     output = args.output or project.exports_dir / f"{new_id('export')}.mp4"
-    video = project.info.video
+    from vibe.video.clips import project_video
+
+    video = project_video(storage, project, state)  # a multi-clip project's current order
+    try:
+        diarization = project_diarization(storage, project, state)  # F-32: speaker mutes
+    except ModuleError as exc:
+        raise CliError(f"can't use the video's diarization: {exc}") from None
     path = storage.video_path(video)
+    # The rendered video, not info.video: track times are project time (F-62).
     masks, info = _masks(args.segmenter, storage, video.sha256, path, state, tracks)
     result = export(
         path,
@@ -173,6 +188,8 @@ def _run(args: argparse.Namespace) -> tuple[RenderResult, dict[str, object] | No
         tracks,
         output,
         noise_profile=lambda rate, layout: cached_noise_profile(storage, video, rate, layout),
+        diarization=diarization,
+        analysed=analysed,
         masks=masks,
     )
     return result, info
@@ -192,6 +209,8 @@ def main(argv: list[str] | None = None) -> int:
         "issues": [dataclasses.asdict(issue) for issue in result.issues],
         "audit": result.audit.to_json(),
     }
+    if result.also_silenced:  # F-32: muting a speaker also silenced someone they talk over
+        summary["also_silenced"] = [[iv.start, iv.end] for iv in result.also_silenced]
     if masks is not None:
         summary["masks"] = masks
         summary["shape_use"] = {k: dataclasses.asdict(v) for k, v in result.shape_use.items()}

@@ -11,7 +11,7 @@ from vibe.toolbox.context import ToolContext
 ToolKind = Literal["query", "edit"]
 """``query`` tools look at the video and return candidates; ``edit`` tools write ops."""
 
-Returns = Literal["track_ids", "time_range", "none"]
+Returns = Literal["track_ids", "time_range", "time_ranges", "none"]
 """What a tool's result is, so a planner's ``$ref`` to it can be type-checked before running."""
 
 

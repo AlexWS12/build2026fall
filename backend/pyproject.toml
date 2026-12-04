@@ -8,6 +8,8 @@ dependencies = [
     "av>=19.0",
     "fastapi>=0.115",
     "numpy>=2.5",
+    # F-60 photo support: reads JPEG/PNG/WebP and applies their EXIF orientation.
+    "pillow>=11",
     "pydantic>=2.9",
     "python-multipart>=0.0.9",
     "uvicorn[standard]>=0.30",
@@ -19,6 +21,18 @@ dependencies = [
 [project.optional-dependencies]
 cpu = ["torch>=2.7", "torchvision>=0.22"]
 cu128 = ["torch>=2.7", "torchvision>=0.22"]
+# F-10b: what the app's Analyse button needs for YuNet faces on any machine (no GPU, no PyTorch).
+vision = ["opencv-python-headless>=4.9"]
+# F-32: diarization on any machine (CPU, no PyTorch): sherpa-onnx runs pyannote segmentation-3.0
+# and a WeSpeaker embedding as ONNX. `uv sync --extra diarize`. Proposed D-028.
+diarize = ["sherpa-onnx>=2.0.3"]
+# F-54: the live virtual camera (`python -m vibe.live --sink vcam`). Opt-in and imported only when
+# used. pyvirtualcam is GPL-2.0 (D-029); on Windows it needs OBS Studio's virtual camera driver.
+vcam = ["pyvirtualcam>=0.15"]
+# The planner LLM and cloud description judges chosen in Settings (D-031): the Claude and OpenAI
+# SDKs (Gemini goes through OpenAI's), and httpx for local models on Ollama. Imported only when
+# used: `uv sync --inexact --extra llm`.
+llm = ["anthropic>=2.8", "httpx>=0.28", "openai>=3.49"]
 
 [dependency-groups]
 dev = [

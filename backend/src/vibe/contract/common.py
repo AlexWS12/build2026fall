@@ -56,6 +56,17 @@ Source = Literal["agent", "user"]
 """Who wrote an op: the agent (from a chat request) or the user (a hand edit in the UI)."""
 
 
+class ClipLength(Model):
+    """One clip of a multi-clip project as the timeline needs it (F-62): an id and a length.
+
+    The op log's header lists the clips a project starts with, in order; ``add_clip`` ops add
+    more. What file a clip comes from is storage's business, not the contract's.
+    """
+
+    clip_id: str = Field(min_length=1)
+    duration: float = Field(gt=0, description="Seconds it lasts in project time.")
+
+
 class Effect(Model):
     """How to hide a visual target. The renderer owns what each setting looks like."""
 

@@ -7,6 +7,13 @@ Rules (docs/ARCHITECTURE.md, "The contract"):
 - **Undo is linear and works per request.** ``undo`` must name the latest request still in
   effect, and ``redo`` the most recently undone one. A new edit after an undo clears redo.
 - **A request's ops are contiguous** in the log: the server applies one request at a time.
+- **Clips (F-62 phase 2, D-032).** In a multi-clip project, times are project time: the clips
+  played in their current order. ``add_clip``, ``move_clip`` and ``remove_clip`` change the
+  order, and every edit painted before them moves with its clip: a range is split at the clip
+  boundaries and each piece is shifted to where its clip now plays (dropped with a removed
+  clip). A standing rule keeps one range, so a finite one becomes the span from its first
+  piece to its last, which can mask more than it did but never less (fail closed); a rule
+  whose clips are all gone stays, inactive, until it's removed or its clip comes back by undo.
 """
 
 import math
@@ -14,17 +21,20 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any
 
-from vibe.contract.common import ContractError, TimeRange
+from vibe.contract.common import ClipLength, ContractError, TimeRange
 from vibe.contract.ops import (
     AddAudioFilter,
+    AddClip,
     AddMask,
     AddRule,
     ConfirmMask,
     Cut,
+    MoveClip,
     Mute,
     Op,
     Redo,
     RemoveAudioFilter,
+    RemoveClip,
     RemoveMask,
     RemoveRule,
     SetEffect,
@@ -33,7 +43,15 @@ from vibe.contract.ops import (
     Unmute,
 )
 from vibe.contract.ops import Rule as RuleModel
-from vibe.contract.state import AudioFilterSpan, MaskSpan, MuteSpan, Span, TimelineState
+from vibe.contract.state import (
+    AudioFilterSpan,
+    ClipSpan,
+    MaskSpan,
+    MuteSpan,
+    RuleSource,
+    Span,
+    TimelineState,
+)
 
 # --- History: which requests are in effect ------------------------------------------------
 
@@ -167,13 +185,107 @@ def _end(x: float) -> float | None:
     return None if x == math.inf else x
 
 
+# --- Clips: project time is the clips in their current order --------------------------------
+
+_Layout = list[tuple[str, float]]
+"""``(clip_id, duration)`` in play order."""
+
+
+def _starts(layout: _Layout) -> dict[str, tuple[float, float]]:
+    """clip id -> ``(start, end)`` in project time."""
+    out, t = {}, 0.0
+    for clip_id, duration in layout:
+        out[clip_id] = (t, t + duration)
+        t += duration
+    return out
+
+
+def _change_layout(layout: _Layout, op: AddClip | MoveClip | RemoveClip) -> _Layout:
+    """The order after ``op``, or ``ContractError`` if it can't apply."""
+    if not layout:
+        raise ContractError(f"{op.op_id}: clip ops need a project made of clips")
+    ids = [clip_id for clip_id, _ in layout]
+    match op:
+        case AddClip():
+            if op.clip_id in ids:
+                raise ContractError(f"{op.op_id}: clip {op.clip_id!r} is already in the project")
+            index = len(layout) if op.index is None else op.index
+            if index > len(layout):
+                raise ContractError(
+                    f"{op.op_id}: index {index} is past the end ({len(layout)} clips)"
+                )
+            return [*layout[:index], (op.clip_id, op.duration), *layout[index:]]
+        case MoveClip():
+            if op.clip_id not in ids:
+                raise ContractError(f"{op.op_id}: no clip {op.clip_id!r} in the project")
+            if op.index >= len(layout):
+                raise ContractError(
+                    f"{op.op_id}: index {op.index} is past the last clip ({len(layout)} clips)"
+                )
+            rest = [c for c in layout if c[0] != op.clip_id]
+            moved = layout[ids.index(op.clip_id)]
+            return [*rest[: op.index], moved, *rest[op.index :]]
+        case RemoveClip():
+            if op.clip_id not in ids:
+                raise ContractError(f"{op.op_id}: no clip {op.clip_id!r} in the project")
+            if len(layout) == 1:
+                raise ContractError(f"{op.op_id}: a project keeps one clip at least")
+            return [c for c in layout if c[0] != op.clip_id]
+
+
+_Starts = dict[str, tuple[float, float]]
+
+
+def _pieces(start: float, end: float, old: _Starts, new: _Starts) -> list[tuple[float, float]]:
+    """``[start, end)`` in the old order, as pieces in the new one (clip by clip, in old order).
+    A piece in a clip that's gone is dropped."""
+    out = []
+    for clip_id, (lo, hi) in old.items():
+        if clip_id not in new:
+            continue
+        a, b = max(start, lo), min(end, hi)
+        if b > a:
+            new_lo, new_hi = new[clip_id]
+            shift = new_lo - lo
+            # A clip's own edges come out exactly, so pieces that now touch merge again.
+            out.append((new_lo if a == lo else a + shift, new_hi if b == hi else b + shift))
+    return out
+
+
+def _move_segs(segs: list[_Seg], old: _Starts, new: _Starts) -> list[_Seg]:
+    out = [_Seg(a, b, s.value) for s in segs for a, b in _pieces(s.start, s.end, old, new)]
+    return _merge(out)
+
+
+def _move_rule(rule: RuleModel, old: _Starts, new: _Starts) -> RuleModel | None:
+    """``rule`` in the new order, or None if nothing of its range is left. A rule over the
+    whole video stays over the whole video, clips added later included."""
+    if rule.time_range is None:
+        return rule
+    start, end = _bounds(rule.time_range)
+    pieces = _pieces(start, end, old, new)
+    if not pieces:
+        return None
+    hull = TimeRange(start=min(a for a, _ in pieces), end=max(b for _, b in pieces))
+    return rule.model_copy(update={"time_range": hull})
+
+
 # --- Fold ---------------------------------------------------------------------------------
 
 
-def fold(ops: Iterable[Op]) -> TimelineState:
-    """Compute the state the renderer reads from an op log."""
+def fold(ops: Iterable[Op], clips: Iterable[ClipLength] = ()) -> TimelineState:
+    """Compute the state the renderer reads from an op log.
+
+    ``clips``: a multi-clip project's clips as it was made, in order (the log header's
+    ``clips``). Empty: the project is one video, and clip ops are refused.
+    """
     ops = list(ops)
     undone = history(ops).undone
+    layout: _Layout = [(c.clip_id, c.duration) for c in clips]
+    if len({clip_id for clip_id, _ in layout}) != len(layout):
+        raise ContractError("the log header lists a clip id twice")
+    # Rules out of play because their clips were removed: inactive, but still removable.
+    dormant: dict[str, tuple[RuleModel, RuleSource]] = {}
 
     masks: dict[str, list[_Seg]] = {}
     reviewed: dict[str, list[_Seg]] = {}
@@ -181,6 +293,7 @@ def fold(ops: Iterable[Op]) -> TimelineState:
     mutes: dict[str | None, list[_Seg]] = {}
     filters: dict[str, list[_Seg]] = {}
     rules: dict[str, RuleModel] = {}
+    rule_sources: dict[str, RuleSource] = {}
 
     for op in ops:
         if isinstance(op, Undo | Redo) or op.request_id in undone:
@@ -217,13 +330,35 @@ def fold(ops: Iterable[Op]) -> TimelineState:
             case RemoveAudioFilter():
                 filters[op.filter] = _paint(filters.get(op.filter, []), op.time_range, None)
             case AddRule():
-                if op.rule.rule_id in rules:
+                if op.rule.rule_id in rules or op.rule.rule_id in dormant:
                     raise ContractError(f"{op.op_id}: rule {op.rule.rule_id!r} already exists")
                 rules[op.rule.rule_id] = op.rule
+                rule_sources[op.rule.rule_id] = RuleSource(op_id=op.op_id, request_id=op.request_id)
             case RemoveRule():
+                if op.rule_id in dormant:
+                    del dormant[op.rule_id]
+                    continue
                 if op.rule_id not in rules:
                     raise ContractError(f"{op.op_id}: no active rule {op.rule_id!r}")
                 del rules[op.rule_id]
+                del rule_sources[op.rule_id]
+            case AddClip() | MoveClip() | RemoveClip():
+                new_layout = _change_layout(layout, op)
+                old, new = _starts(layout), _starts(new_layout)
+                masks = {t: _move_segs(v, old, new) for t, v in masks.items()}
+                reviewed = {t: _move_segs(v, old, new) for t, v in reviewed.items()}
+                cuts = _move_segs(cuts, old, new)
+                mutes = {k: _move_segs(v, old, new) for k, v in mutes.items()}
+                filters = {k: _move_segs(v, old, new) for k, v in filters.items()}
+                for rule_id in list(rules):
+                    moved = _move_rule(rules[rule_id], old, new)
+                    if moved is None:
+                        dormant[rule_id] = (rules.pop(rule_id), rule_sources.pop(rule_id))
+                    else:
+                        rules[rule_id] = moved
+                # A dormant rule kept its old range, which is in an order that's gone: it comes
+                # back only through undo, which refolds from the start.
+                layout = new_layout
 
     return TimelineState(
         masks={
@@ -279,4 +414,6 @@ def fold(ops: Iterable[Op]) -> TimelineState:
             key=lambda f: f.start,
         ),
         rules=list(rules.values()),
+        rule_provenance=rule_sources,
+        clips=[ClipSpan(clip_id=c, start=a, end=b) for c, (a, b) in _starts(layout).items()],
     )

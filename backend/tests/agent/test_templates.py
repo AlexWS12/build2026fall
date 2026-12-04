@@ -2,8 +2,12 @@
 
 import pytest
 
-from vibe.agent.templates import parse
+from vibe.agent import Plan, validate_plan
+from vibe.agent.templates import MixedTimeError, parse
 from vibe.agent.timeparse import TimeParseError
+from vibe.toolbox import TOOLS
+
+TEN_20 = {"start": 10.0, "end": 20.0}
 
 
 def calls(text: str) -> list[dict]:
@@ -166,6 +170,76 @@ def test_isolate_voice_with_a_time_filters_only_that_range() -> None:
 )
 def test_isolate_or_keep_for_the_whole_video_still_plans(text: str) -> None:
     assert [c["tool"] for c in calls(text)] == ["isolate_voice"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "reduce the noise for the first half and isolate the voices for the first half",
+        "remove the noise for the first half and remove the tapping for the first half",
+    ],
+)
+def test_filters_over_the_same_time_phrase_merge_into_one(text: str) -> None:
+    result = calls(text)
+
+    assert [c["tool"] for c in result] == ["resolve_time", "isolate_voice"]
+    assert result[1]["args"] == {"time_range": {"$ref": result[0]["step_id"]}}
+
+
+def test_a_time_phrase_said_twice_is_resolved_once() -> None:
+    result = calls("blur faces for the first half and mute the first half")
+
+    assert [c["tool"] for c in result].count("resolve_time") == 1
+    assert validate_plan(Plan.model_validate({"calls": result}), TOOLS) == []
+
+
+def test_different_time_phrases_keep_both_filters() -> None:
+    result = calls("remove the noise for the first half and remove the tapping for the second half")
+
+    assert [c["tool"] for c in result] == [
+        "resolve_time",
+        "denoise",
+        "resolve_time",
+        "isolate_voice",
+    ]
+    assert result[1]["args"]["time_range"] != result[3]["args"]["time_range"]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # Every verb and suffix the sound template takes.
+        ("take out the typing", [("isolate_voice", {})]),
+        ("filter out the knocking", [("isolate_voice", {})]),
+        ("reduce the hum", [("denoise", {})]),
+        ("remove the typing from the audio", [("isolate_voice", {})]),
+        ("remove the typing for the whole video", [("isolate_voice", {})]),
+        # Untimed, "cut the typing" can only mean the sound: a cut needs a range.
+        ("cut the typing", [("isolate_voice", {})]),
+        ("clean up the sound from 0:10 to 0:20", [("isolate_voice", {"time_range": TEN_20})]),
+        # "background sounds" may be anything, so it gets the filter that covers short sounds.
+        (
+            "remove the background sounds from 0:10 to 0:20",
+            [("isolate_voice", {"time_range": TEN_20})],
+        ),
+        # isolate_voice already turns steady noise down: whichever comes first, one filter.
+        ("isolate the voices and remove the noise", [("isolate_voice", {})]),
+        (
+            "remove the noise from 0:10 to 0:20 and remove the typing from 0:10 to 0:20",
+            [("isolate_voice", {"time_range": TEN_20})],
+        ),
+        # Exact repeats of the same filter are one step.
+        ("remove the noise and reduce the hum", [("denoise", {})]),
+        ("remove the typing and remove the clicks", [("isolate_voice", {})]),
+    ],
+)
+def test_sound_requests_plan_one_filter_each(text: str, expected: list[tuple[str, dict]]) -> None:
+    assert [(c["tool"], c["args"]) for c in calls(text)] == expected
+
+
+def test_a_sound_with_a_time_mixed_with_one_without_is_asked_about() -> None:
+    with pytest.raises(MixedTimeError):
+        parse("remove the typing and mute 0:10 to 0:20")
 
 
 def test_a_filter_over_another_range_isnt_merged() -> None:
@@ -466,17 +540,53 @@ def test_undo_and_redo_are_one_call_with_no_arguments(text: str, tool: str) -> N
 
 
 @pytest.mark.parametrize(
+    ("text", "tool", "count"),
+    [
+        ("undo the last 3 edits", "undo", 3),
+        ("undo my last two changes", "undo", 2),
+        ("undo last 4 edits", "undo", 4),
+        ("undo 3 times", "undo", 3),
+        ("undo 2 edits", "undo", 2),
+        ("undo twice", "undo", 2),
+        ("please undo thrice", "undo", 3),
+        ("undo the last 1 edits", "undo", 1),
+        ("undo everything", "undo", "all"),
+        ("undo all", "undo", "all"),
+        ("Undo all of it.", "undo", "all"),
+        ("undo all my edits", "undo", "all"),
+        ("undo all of the changes", "undo", "all"),
+        ("redo twice", "redo", 2),
+        ("redo the last 3 changes", "redo", 3),
+        ("redo everything", "redo", "all"),
+    ],
+)
+def test_undo_and_redo_take_a_count(text: str, tool: str, count: int | str) -> None:
+    args = {} if count == 1 else {"count": count}
+    assert calls(text) == [{"step_id": "s1", "tool": tool, "args": args}]
+
+
+@pytest.mark.parametrize(
     "text",
     [
         "undo the blur",  # undo is linear: the blur may not be the latest edit
         "undo the mute at 0:10",
-        "undo twice",
         "undo and blur faces",  # two requests in one
         "undo, then mute 0:10 to 0:20",
         "mute 0:10 to 0:20 and undo",
         "undo and undo",
-        "redo everything",
+        "redo the blur",
+        "undo the last few edits",  # no number: asked, never guessed
+        "undo 0 edits",
+        "undo the last 3",  # "3" what? could be seconds
+        "undo everything except the blur",
     ],
 )
 def test_undo_requests_that_are_not_plain_give_none(text: str) -> None:
     assert parse(text) is None
+
+
+def test_a_topic_that_is_only_a_time_phrase_is_asked() -> None:
+    # #91 review: "about the last 5 seconds" left the topic "the", which a judge could match.
+    from vibe.agent import Clarify, plan_request
+
+    assert isinstance(plan_request("mute where she talks about the last 5 seconds"), Clarify)

@@ -16,9 +16,10 @@ from pathlib import Path
 from pydantic import TypeAdapter, ValidationError
 
 from vibe.contract import OP_ADAPTER, History, Op, OpLog, TimelineState, Track, new_id
+from vibe.modules.topics import topic_judge
 from vibe.modules.transcribe import Transcript
 from vibe.storage import Storage, StorageError
-from vibe.toolbox.context import OpSink, ToolContext
+from vibe.toolbox.context import LoudnessError, OpSink, ToolContext
 from vibe.toolbox.registry import TOOLS, call_tool
 from vibe.toolbox.spec import ToolError, ToolSpec
 
@@ -31,16 +32,21 @@ EXAMPLES = {
     "find_objects": '{"label": "face"}',
     "resolve_time": '{"phrase": "first half"}',
     "find_speech": '{"text": "hola"}',
+    "find_topic": '{"topic": "the weather"}',
+    "find_on_screen": '{"label": "dog"}',
+    "find_silences": '{"min_seconds": 2}',
     "add_mask": '{"targets": ["trk_1"], "effect": {"type": "blur"}, '
     '"time_range": {"start": 0, "end": 5}}',
     "cut_range": '{"time_range": {"start": 10, "end": 20}}',
+    "cut_ranges": '{"time_ranges": [{"start": 10, "end": 20}, {"start": 30, "end": 40}]}',
     "keep_range": '{"time_range": {"start": 10, "end": 20}}',
     "mute": '{"time_range": {"start": 10, "end": 20}}',
+    "mute_ranges": '{"time_ranges": [{"start": 10, "end": 20}, {"start": 30, "end": 40}]}',
     "unmute": '{"time_range": {"start": 12, "end": 15}}',
     "denoise": '{"time_range": {"start": 10, "end": 20}, "strength": 0.5}',
     "isolate_voice": '{"time_range": {"start": 10, "end": 20}, "strength": 0.8}',
-    "undo": "{}",
-    "redo": "{}",
+    "undo": '{"count": 3}',
+    "redo": '{"count": "all"}',
 }
 
 
@@ -85,10 +91,20 @@ def _parser() -> argparse.ArgumentParser:
         where.add_argument("--log", type=Path, help="timeline .jsonl file to append to")
         where.add_argument("--project", help="project id in VIBE_DATA_DIR to write to")
         cmd.add_argument(
-            "--tracks", type=Path, help="tracks .json to search (find_objects; required)"
+            "--tracks",
+            type=Path,
+            help="tracks .json to search (find_objects, find_on_screen; required)",
         )
         cmd.add_argument(
-            "--transcript", type=Path, help="transcript .json to search (find_speech; required)"
+            "--transcript",
+            type=Path,
+            help="transcript .json to search (find_speech, find_topic; required). find_topic "
+            "reads it with VIBE_BACKEND's topic judge: keywords on stub, a model otherwise",
+        )
+        cmd.add_argument(
+            "--video",
+            type=Path,
+            help="video or audio file to listen to (find_silences; required)",
         )
         cmd.add_argument(
             "--duration", type=float, help="video length in seconds (resolve_time, keep_range)"
@@ -170,6 +186,24 @@ def _load_transcript(path: Path) -> Transcript:
         raise CliError(f"can't read transcript {path}: {exc}") from None
 
 
+class _FileLoudness:
+    """``ToolContext.loudness`` for a file given with ``--video``: measured, not cached."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+
+    def levels(self) -> tuple[float, Sequence[float]]:
+        from vibe.modules.loudness import HOP_S, measure_levels
+        from vibe.video import NoAudioStream, VideoError
+
+        try:
+            return HOP_S, measure_levels(str(self.path))
+        except NoAudioStream:
+            raise LoudnessError("it has no sound") from None
+        except (VideoError, OSError) as exc:
+            raise LoudnessError(str(exc)) from None
+
+
 def _run(args: argparse.Namespace) -> str:
     spec = TOOLS[args.tool]
     if spec.kind == "edit" and args.log is None and args.project is None:
@@ -184,6 +218,8 @@ def _run(args: argparse.Namespace) -> str:
         duration=args.duration,
         tracks=_load_tracks(args.tracks) if args.tracks is not None else None,
         transcript=_load_transcript(args.transcript) if args.transcript is not None else None,
+        topics=topic_judge() if spec.name == "find_topic" else None,
+        loudness=_FileLoudness(args.video) if args.video is not None else None,
     )
     return call_tool(spec.name, tool_args, ctx).model_dump_json(indent=2)
 

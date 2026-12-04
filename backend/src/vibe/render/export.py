@@ -6,12 +6,18 @@ are encoded with PyAV (H.264 and AAC, from the ffmpeg libraries in its wheel), s
 no ffmpeg install. Sound is encoded in step with the picture and the file's index goes at its
 start, so a browser can play it while it downloads. The file is written under a temporary name
 and renamed once complete, so a failed render never leaves a half-written export behind.
+
+A whole-frame ``look`` (F-65's generated code, run in its sandbox) may be passed in. The masks are
+drawn **before and after** it: before, so a look that moves pixels (a mirror, a roll, a crop) has
+no unmasked pixels of a target to move; after, so a look can't paint over a mask. If the look
+fails the export fails: nothing is written with the look on only part of the clip. Nothing in
+the timeline asks for a look yet (that needs an op: docs/ARCHITECTURE.md, "Generated tools").
 """
 
 import os
 import tempfile
-from collections.abc import Iterable, Iterator
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from pathlib import Path
 
@@ -20,16 +26,35 @@ import av.error
 import numpy as np
 from av.container import OutputContainer
 from av.video.reformatter import ColorRange, Colorspace
+from av.video.stream import VideoStream
 
 from vibe.contract import TimelineState, Track
 from vibe.modules import denoise, isolate_voice
+from vibe.modules.cache import ModuleError
 from vibe.modules.denoise import NoiseProfile, ProfileSource, learn_noise_from_file
-from vibe.render.audio import FilterMix, apply_audio_edits, check_audio, filter_spans
-from vibe.render.errors import NothingToRender, RenderError, UnsupportedEdit
-from vibe.render.frame import FrameRenderer, RenderIssue, ShapeUse
+from vibe.modules.diarize import Diarization, Interval
+from vibe.render.audio import (
+    FilterMix,
+    apply_audio_edits,
+    check_audio,
+    filter_spans,
+    resolve_speaker_mutes,
+)
+from vibe.render.burn import CaptionBurner
+from vibe.render.captions import Cue
+from vibe.render.errors import LookFailed, NothingToRender, RenderError, UnsupportedEdit
+from vibe.render.frame import FrameRenderer, RenderIssue, ShapeUse, check_rule_coverage
 from vibe.render.mask_report import MaskAudit, audit_masks
 from vibe.render.shape import MaskLookup
-from vibe.video import AudioInfo, FrameIndex, VideoInfo, VideoReader, iter_audio_chunks, probe
+from vibe.video import (
+    AudioInfo,
+    Frame,
+    FrameIndex,
+    VideoInfo,
+    VideoReader,
+    iter_audio_chunks,
+    probe,
+)
 
 VIDEO_CODEC = "libx264"
 PIX_FMT = "yuv420p"
@@ -48,6 +73,14 @@ FALLBACK_SAMPLE_RATE = 48000
 AUDIO_CHUNK_SECONDS = 0.1
 """How much sound is decoded, edited and encoded at a time."""
 
+Look = Callable[[Sequence[tuple[np.ndarray, float]]], Sequence[np.ndarray]]
+"""A whole-frame look: (image, source time) pairs in, the same images changed out, in order and
+the same shapes. F-65's ``codegen.sandbox_look`` is one. It runs before the masks."""
+
+LOOK_BATCH = 24
+"""Frames handed to a look at once: each call may start a process, and a batch is held in
+memory."""
+
 
 @dataclass(frozen=True)
 class RenderResult:
@@ -61,9 +94,17 @@ class RenderResult:
     """Every masked stretch, in continuous time, where ``issues`` is what frames actually hit.
     ``audit.clean`` means no ``lost``/``no_track`` time, in continuous time, and no unchecked
     rules, so it can be false with no issues: a lost stretch too short to reach a frame is here
-    but not in ``issues``. A rule never gets this far, so ``rules_not_audited`` is empty."""
+    but not in ``issues``. Standing rules are audited over each track they mask; a rule that
+    reaches export has always been audited, so ``rules_not_audited`` is empty."""
+    also_silenced: tuple[Interval, ...] = ()
+    """Where muting a speaker also silenced someone they talk over (F-32), in source time."""
     shape_use: dict[str, ShapeUse] = field(default_factory=dict)
-    """With ``masks``: per masked track, frames hidden by its shape vs by its padded box."""
+    """With ``masks``: per explicitly masked track, frames hidden by its shape vs by its padded
+    box (F-15). Empty without ``masks``."""
+
+    @property
+    def also_silenced_seconds(self) -> float:
+        return sum(iv.end - iv.start for iv in self.also_silenced)
 
 
 def export(
@@ -72,13 +113,32 @@ def export(
     tracks: Iterable[Track],
     out_path: str | Path,
     noise_profile: ProfileSource | None = None,
+    diarization: Diarization | None = None,
+    *,
+    analysed: bool | None = None,
+    captions: Sequence[Cue] | None = None,
+    look: Look | None = None,
     masks: MaskLookup | None = None,
 ) -> RenderResult:
     """Render ``source`` with ``state`` and ``tracks`` into an MP4 at ``out_path``.
 
     ``noise_profile(sample_rate, layout)`` gives the noise profile for audio filters, e.g. from
     the analysis cache (``cached_noise_profile``). Without it, export learns one from ``source``
-    first, which reads the sound twice.
+    first, which reads the sound twice. ``diarization`` is who spoke when (F-32), needed when
+    the timeline mutes a speaker: their mutes cover their turns, overlaps included, and the
+    result's ``also_silenced`` says where that silenced someone else too.
+
+    ``analysed`` says whether ``tracks`` come from an analysis of ``source``. Standing rules need
+    it to be ``True``, and every rule's label must have been detected at least once
+    (``check_rule_coverage``); otherwise they're refused, since nobody could be found to mask.
+
+    ``captions`` burns those cues into the picture (F-61, ``vibe.render.burn``): give them in
+    output timing, as ``make_cues(transcript, state)`` makes them. ``None`` (the default) draws
+    nothing.
+
+    ``look``, if given, changes every frame that isn't cut. The frame's masks are drawn before it
+    (with a second ``FrameRenderer``, since one keeps per-frame state) and again after it. If it
+    fails or returns the wrong thing, ``LookFailed`` is raised and no file is left behind.
 
     ``masks`` (F-15, e.g. from ``vision.masks.ensure_masks``) hides targets by their shape where
     a mask fits, and by the padded box everywhere else (``FrameRenderer``).
@@ -94,11 +154,18 @@ def export(
     if source.exists() and out_path.exists() and out_path.samefile(source):
         raise RenderError(f"{out_path} is the source video: exporting there would overwrite it")
     tracks = list(tracks)  # read twice below, and it may be a generator
-    check_audio(state)
-    renderer = FrameRenderer(state, tracks, masks)
+    check_audio(state, diarization)
+    speaker_mutes = resolve_speaker_mutes(state, diarization)
+    state = speaker_mutes.state  # from here on, every mute silences all the audio
+    renderer = FrameRenderer(state, tracks, masks, analysed=analysed)
+    # Its own renderer: FrameRenderer tracks issues frame to frame, so one instance per pass.
+    premask = FrameRenderer(state, tracks, masks, analysed=analysed) if look is not None else None
+    check_rule_coverage(state, tracks)
     info = probe(source)
     index = FrameIndex.build(source)
-    audit = audit_masks(state, tracks, duration=index.end, frame_times=index.times.tolist())
+    audit = audit_masks(
+        state, tracks, duration=index.end, frame_times=index.times.tolist(), analysed=analysed
+    )
     profile = _profile(source, info, state, noise_profile)
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -106,13 +173,21 @@ def export(
     os.close(fd)
     tmp = Path(name)
     try:
-        frames, duration = _write(source, info, index, state, renderer, tmp, profile)
+        frames, duration = _write(
+            source, info, index, state, renderer, tmp, profile, captions, look, premask
+        )
         os.replace(tmp, out_path)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
     return RenderResult(
-        out_path, frames, duration, tuple(renderer.issues), audit, renderer.shape_use
+        out_path,
+        frames,
+        duration,
+        tuple(renderer.issues),
+        audit,
+        speaker_mutes.also_silenced,
+        renderer.shape_use,
     )
 
 
@@ -157,36 +232,39 @@ def _write(
     renderer: FrameRenderer,
     path: Path,
     profile: NoiseProfile | None,
+    captions: Sequence[Cue] | None = None,
+    look: Look | None = None,
+    premask: FrameRenderer | None = None,
 ) -> tuple[int, float]:
-    # yuv420p stores colour at half resolution, so it needs an even width and height.
-    width, height = info.width // 2 * 2, info.height // 2 * 2
+    width, height = encodable_size(info.width, info.height)
+    burner = CaptionBurner(captions, width, height) if captions is not None else None
     try:
         with (
             av.open(str(path), "w", format="mp4", options={"movflags": "+faststart"}) as out,
             VideoReader(source, index=index) as reader,
         ):
-            video = out.add_stream(VIDEO_CODEC, rate=info.fps)
-            video.width, video.height, video.pix_fmt = width, height, PIX_FMT
+            video = add_video_stream(out, info.fps, width, height)
             # Output timestamps in the source's time base keep variable-frame-rate timing.
             video.codec_context.time_base = info.time_base
-            video.options = {"crf": str(CRF)}
-            context = video.codec_context
-            context.colorspace, context.color_range = COLORSPACE, COLOR_RANGE
-            context.color_primaries, context.color_trc = BT709_TAG, BT709_TAG
             sound = None
             if info.audio is not None:
                 sound = _AudioWriter(out, source, info.audio, index.end, state, profile)
 
             frames, last_pts = 0, -1
-            for frame in reader.iter_frames():
-                if state.is_cut(frame.time):
-                    continue
-                following = frame.index + 1
-                until = index.time_of(following) if following < len(index) else index.end
-                image = renderer.render(frame.image, frame.time, until)[:height, :width]
-                encoded = _to_bt709(image)
-                encoded.time_base = info.time_base
+            kept: Iterable[Frame] = (f for f in reader.iter_frames() if not state.is_cut(f.time))
+            if look is not None:
+                if premask is None:
+                    raise ValueError("a look needs a second renderer to mask before it")
+                kept = masked_first(kept, premask, index)
+            for frame, looked in with_look(kept, look):
+                # Masks again after the look, so it can't paint over one either.
+                image = renderer.render(looked, frame.time, until_next(index, frame))
+                image = image[:height, :width]
                 output_time = state.source_to_output(frame.time)
+                if burner is not None:
+                    image = burner.draw(image, output_time)
+                encoded = to_bt709(image)
+                encoded.time_base = info.time_base
                 # Rounding after a cut could land on the previous frame's tick: keep it after.
                 encoded.pts = last_pts = max(round(output_time / info.time_base), last_pts + 1)
                 out.mux(video.encode(encoded))
@@ -203,7 +281,80 @@ def _write(
     return frames, state.source_to_output(index.end)
 
 
-def _to_bt709(image: np.ndarray) -> av.VideoFrame:
+def until_next(index: FrameIndex, frame: Frame) -> float:
+    """When the next frame replaces ``frame``: the end of the clip for the last one."""
+    following = frame.index + 1
+    return index.time_of(following) if following < len(index) else index.end
+
+
+def masked_first(
+    frames: Iterable[Frame], renderer: FrameRenderer, index: FrameIndex
+) -> Iterator[Frame]:
+    """Each frame with its masks already drawn, which is what a look is given: a look that moves
+    pixels then has no unmasked pixels of a target to move. ``renderer`` must be a renderer of
+    its own (it keeps per-frame state), not the one drawing the masks after the look."""
+    for frame in frames:
+        image = renderer.render(frame.image, frame.time, until_next(index, frame))
+        yield replace(frame, image=image)
+
+
+def with_look(
+    frames: Iterable[Frame], look: Look | None, batch: int = LOOK_BATCH
+) -> Iterator[tuple[Frame, np.ndarray]]:
+    """Each frame with its image after ``look`` (unchanged without one), in order.
+
+    Frames go to the look ``batch`` at a time. Any failure of the look, or a result that isn't
+    one image of the same shape per frame, raises ``LookFailed``: never a frame without it.
+    """
+    if look is None:
+        for frame in frames:
+            yield frame, frame.image
+        return
+    pending: list[Frame] = []
+    for frame in frames:
+        pending.append(frame)
+        if len(pending) == batch:
+            yield from _apply_look(look, pending)
+            pending = []
+    if pending:
+        yield from _apply_look(look, pending)
+
+
+def _apply_look(look: Look, frames: list[Frame]) -> Iterator[tuple[Frame, np.ndarray]]:
+    try:
+        images = list(look([(f.image, f.time) for f in frames]))
+    except (ModuleError, OSError, ValueError, TypeError) as e:
+        at = f"{frames[0].time:.2f}–{frames[-1].time:.2f} s"
+        raise LookFailed(f"the generated look failed on the frames at {at}: {e}") from e
+    if len(images) != len(frames):
+        raise LookFailed(f"the generated look returned {len(images)} frames for {len(frames)}")
+    for frame, image in zip(frames, images, strict=True):
+        image = np.asarray(image)
+        if image.shape != frame.image.shape or image.dtype != np.uint8:
+            raise LookFailed(
+                f"the generated look returned a {image.dtype} {image.shape} frame at "
+                f"{frame.time:.2f} s, expected uint8 {frame.image.shape}"
+            )
+        yield frame, image
+
+
+def encodable_size(width: int, height: int) -> tuple[int, int]:
+    """yuv420p stores colour at half resolution, so it needs an even width and height."""
+    return width // 2 * 2, height // 2 * 2
+
+
+def add_video_stream(out: OutputContainer, rate: Fraction, width: int, height: int) -> VideoStream:
+    """An H.264 stream tagged BT.709, at an ``encodable_size``. Also used for photos (F-60)."""
+    video = out.add_stream(VIDEO_CODEC, rate=rate)
+    video.width, video.height, video.pix_fmt = width, height, PIX_FMT
+    video.options = {"crf": str(CRF)}
+    context = video.codec_context
+    context.colorspace, context.color_range = COLORSPACE, COLOR_RANGE
+    context.color_primaries, context.color_trc = BT709_TAG, BT709_TAG
+    return video
+
+
+def to_bt709(image: np.ndarray) -> av.VideoFrame:
     """An RGB image as a tagged BT.709 frame. Left to itself, the conversion to yuv420p uses
     BT.601 and tags nothing, and players then show HD video with the wrong colours."""
     frame = av.VideoFrame.from_ndarray(np.ascontiguousarray(image), format="rgb24").reformat(

@@ -22,6 +22,7 @@ from vibe.contract import (
     Undo,
     Unmute,
 )
+from vibe.modules.diarize import Diarization, SpeakerTurn
 from vibe.storage import Storage
 from vibe.toolbox import TOOLS, ToolContext, ToolError, call_tool
 from vibe.toolbox.tools import FindObjectsResult
@@ -30,9 +31,26 @@ EXAMPLES = Path(__file__).parents[2] / "src" / "vibe" / "contract" / "examples"
 TRACKS = TypeAdapter(list[Track]).validate_json((EXAMPLES / "street.tracks.json").read_bytes())
 
 
+SPEAKERS = Diarization(
+    model="test",
+    speakers=["S1", "S2"],
+    turns=[
+        SpeakerTurn(start=0, end=60, speaker="S1"),
+        SpeakerTurn(start=0, end=60, speaker="S2"),
+    ],
+)
+"""Two speakers talking over the whole 60 s clip, so any speaker mute has turns to stand on
+(F-32)."""
+
+
 def ctx(log: OpLog | None = None, duration: float | None = 60.0) -> ToolContext:
     return ToolContext(
-        request_id="req_1", source="agent", log=log, duration=duration, tracks=TRACKS
+        request_id="req_1",
+        source="agent",
+        log=log,
+        duration=duration,
+        tracks=TRACKS,
+        diarization=SPEAKERS,
     )
 
 
@@ -157,22 +175,22 @@ def test_unmute_lifts_part_of_an_earlier_mute() -> None:
 def test_unmute_without_a_time_range_lifts_every_all_audio_mute() -> None:
     log = OpLog()
     call_tool("mute", {"time_range": {"start": 1, "end": 2}}, ctx(log))
-    call_tool("mute", {"speaker": "spk_1"}, ctx(log))
+    call_tool("mute", {"speaker": "S1"}, ctx(log))
 
     result = call_tool("unmute", {}, ctx(log))
 
-    assert [m.speaker for m in log.state().mutes] == ["spk_1"]  # a speaker's mute stays
-    assert result.still_muted == ["spk_1"]  # and the agent is told so
+    assert [m.speaker for m in log.state().mutes] == ["S1"]  # a speaker's mute stays
+    assert result.still_muted == ["S1"]  # and the agent is told so
 
 
 def test_unmute_says_nothing_is_still_muted_when_all_the_sound_is_back() -> None:
     log = OpLog()
     call_tool("mute", {"time_range": {"start": 10, "end": 20}}, ctx(log))
-    call_tool("mute", {"speaker": "spk_1", "time_range": {"start": 30, "end": 40}}, ctx(log))
+    call_tool("mute", {"speaker": "S1", "time_range": {"start": 30, "end": 40}}, ctx(log))
 
     result = call_tool("unmute", {"time_range": {"start": 10, "end": 20}}, ctx(log))
 
-    assert result.still_muted == []  # spk_1's mute is outside the range
+    assert result.still_muted == []  # S1's mute is outside the range
 
 
 @pytest.mark.parametrize(
@@ -180,7 +198,7 @@ def test_unmute_says_nothing_is_still_muted_when_all_the_sound_is_back() -> None
     [
         {"time_range": {"start": 30, "end": 40}},  # after the mute
         {"time_range": {"start": 5, "end": 10}},  # right before it: the end is excluded
-        {"speaker": "spk_2"},  # nobody muted spk_2
+        {"speaker": "S2"},  # nobody muted S2
     ],
 )
 def test_unmute_with_nothing_to_lift_is_an_error(args: dict) -> None:
@@ -194,9 +212,9 @@ def test_unmute_with_nothing_to_lift_is_an_error(args: dict) -> None:
 
 def test_unmute_all_audio_where_only_a_speaker_is_muted_names_the_speaker() -> None:
     log = OpLog()
-    call_tool("mute", {"speaker": "spk_1", "time_range": {"start": 10, "end": 20}}, ctx(log))
+    call_tool("mute", {"speaker": "S1", "time_range": {"start": 10, "end": 20}}, ctx(log))
 
-    with pytest.raises(ToolError, match="only spk_1 muted there"):
+    with pytest.raises(ToolError, match="only S1 muted there"):
         call_tool("unmute", {"time_range": {"start": 12, "end": 15}}, ctx(log))
 
 
@@ -821,6 +839,102 @@ def test_redo_brings_back_the_most_recently_undone_request() -> None:
     assert (op.request_id, op.source, op.redo_request_id) == ("req_3", "user", "req_1")
     assert (result.op_ids, result.redone_request_id) == ([op.op_id], "req_1")
     assert log.state() == muted
+
+
+def _three_edits() -> OpLog:
+    log = OpLog()
+    call_tool("mute", {"time_range": {"start": 0, "end": 1}}, _as("req_1", log))
+    call_tool("cut_range", {"time_range": {"start": 2, "end": 3}}, _as("req_2", log))
+    call_tool("denoise", {"time_range": {"start": 4, "end": 5}}, _as("req_3", log))
+    return log
+
+
+def test_undo_with_a_count_takes_back_the_latest_requests_newest_first() -> None:
+    log = _three_edits()
+
+    result = call_tool("undo", {"count": 2}, _as("req_4", log, source="user"))
+
+    ops = log.ops[-2:]
+    assert all(isinstance(op, Undo) and op.request_id == "req_4" for op in ops)
+    assert [op.undo_request_id for op in ops] == ["req_3", "req_2"]
+    assert result.undone_request_ids == ["req_3", "req_2"]
+    assert result.undone_request_id == "req_3"
+    assert result.op_ids == [op.op_id for op in ops]
+    assert log.history().active == ("req_1",)
+    assert log.state().cuts == [] and len(log.state().mutes) == 1
+
+
+def test_undo_all_takes_back_every_request_in_effect() -> None:
+    log = _three_edits()
+    call_tool("undo", {}, _as("req_4", log))  # req_3 is already undone
+
+    result = call_tool("undo", {"count": "all"}, _as("req_5", log))
+
+    assert result.undone_request_ids == ["req_2", "req_1"]
+    assert log.state() == OpLog().state()
+
+
+def test_undo_one_is_the_same_as_no_count() -> None:
+    log = _three_edits()
+
+    result = call_tool("undo", {"count": 1}, _as("req_4", log))
+
+    assert result.undone_request_ids == ["req_3"] and len(log) == 4
+
+
+def test_undo_more_than_there_is_is_refused_and_writes_nothing() -> None:
+    log = _three_edits()
+
+    with pytest.raises(ToolError, match="undo: only 3 edits to undo, not 4"):
+        call_tool("undo", {"count": 4}, _as("req_4", log))
+
+    assert len(log) == 3
+
+
+def test_redo_with_a_count_brings_requests_back_in_order() -> None:
+    log = _three_edits()
+    edited = log.state()
+    call_tool("undo", {"count": "all"}, _as("req_4", log))
+
+    first = call_tool("redo", {"count": 2}, _as("req_5", log))
+
+    assert first.redone_request_ids == ["req_1", "req_2"]
+    assert log.history().active == ("req_1", "req_2")
+
+    rest = call_tool("redo", {"count": "all"}, _as("req_6", log))
+
+    assert rest.redone_request_ids == ["req_3"]
+    assert log.state() == edited
+
+
+def test_redo_more_than_was_undone_is_refused_and_writes_nothing() -> None:
+    log = _three_edits()
+    call_tool("undo", {}, _as("req_4", log))
+
+    with pytest.raises(ToolError, match="redo: only 1 undone edit to redo, not 2"):
+        call_tool("redo", {"count": 2}, _as("req_5", log))
+
+    assert len(log) == 4
+
+
+def test_undo_n_can_itself_be_redone_one_request_at_a_time() -> None:
+    log = _three_edits()
+    call_tool("undo", {"count": 3}, _as("req_4", log))
+
+    call_tool("redo", {}, _as("req_5", log))
+
+    assert log.history().active == ("req_1",)
+
+
+@pytest.mark.parametrize("tool", ["undo", "redo"])
+@pytest.mark.parametrize("count", [0, -1, "some", 2.5, None])
+def test_undo_and_redo_refuse_a_count_that_isnt_one(tool: str, count: object) -> None:
+    log = _three_edits()
+
+    with pytest.raises(ToolError, match="bad arguments"):
+        call_tool(tool, {"count": count}, _as("req_4", log))
+
+    assert len(log) == 3
 
 
 @pytest.mark.parametrize("tool", ["undo", "redo"])

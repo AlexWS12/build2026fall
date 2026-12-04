@@ -7,7 +7,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from vibe.toolbox import tools
+from vibe.toolbox import silence, tools
 from vibe.toolbox.context import ToolContext
 from vibe.toolbox.spec import ToolError, ToolSpec, describe_errors
 
@@ -51,6 +51,52 @@ _TOOLS = (
         run=tools.find_speech,
     ),
     ToolSpec(
+        name="find_topic",
+        kind="query",
+        description=(
+            "Find every stretch where a topic is talked about ('the weather'), from the video's "
+            "transcript, or only the Nth one. Returns time ranges to chain into cut_ranges or "
+            "mute_ranges. Refused if there's no transcript, nothing is about the topic, or the "
+            "judge is unsure about a part."
+        ),
+        args=tools.FindTopicArgs,
+        result=tools.FindTopicResult,
+        returns="time_ranges",
+        run=tools.find_topic,
+        ref_args={"time_range": "time_range"},
+    ),
+    ToolSpec(
+        name="find_on_screen",
+        kind="query",
+        description=(
+            "Find when a detector label is on screen, from the video's analysis: a COCO object "
+            "such as 'dog' or 'car', or 'face' or 'license_plate', optionally only the ones "
+            "matching a description ('person' 'in red'; sure matches only). Returns time ranges, "
+            "padded "
+            "and merged, to chain into cut_ranges. Refused if the video wasn't analysed or nothing "
+            "with that label was detected; boxes drawn by hand don't count."
+        ),
+        args=tools.FindOnScreenArgs,
+        result=tools.FindOnScreenResult,
+        returns="time_ranges",
+        run=tools.find_on_screen,
+    ),
+    ToolSpec(
+        name="find_silences",
+        kind="query",
+        description=(
+            "Find every pause where nobody is heard ('the silences', 'the dead air'), from the "
+            "video's sound, at least min_seconds long (default 1). Returns time ranges, with a "
+            "little quiet kept beside the words, to chain into cut_ranges. Refused if the video "
+            "has no sound, the sound never drops, or what's left is all silence."
+        ),
+        args=silence.FindSilencesArgs,
+        result=silence.FindSilencesResult,
+        returns="time_ranges",
+        run=silence.find_silences,
+        ref_args={"time_range": "time_range"},
+    ),
+    ToolSpec(
         name="add_mask",
         kind="edit",
         description="Hide tracks with an effect (blur, pixelate, box) over a time range, or "
@@ -71,6 +117,21 @@ _TOOLS = (
         returns="none",
         run=tools.cut_range,
         ref_args={"time_range": "time_range"},
+    ),
+    ToolSpec(
+        name="cut_ranges",
+        kind="edit",
+        description=(
+            "Remove several time ranges from the output in one edit, e.g. every part where a "
+            "dog is on screen (ranges from find_on_screen) or a topic is talked about (from "
+            "find_topic). Undo takes them all back together. Refused if together they would "
+            "remove the whole video."
+        ),
+        args=tools.CutRangesArgs,
+        result=tools.EditResult,
+        returns="none",
+        run=tools.cut_ranges,
+        ref_args={"time_ranges": "time_ranges"},
     ),
     ToolSpec(
         name="keep_range",
@@ -95,6 +156,20 @@ _TOOLS = (
         returns="none",
         run=tools.mute,
         ref_args={"time_range": "time_range"},
+    ),
+    ToolSpec(
+        name="mute_ranges",
+        kind="edit",
+        description=(
+            "Silence all audio, or one speaker, over several time ranges in one edit, e.g. every "
+            "part where a topic is talked about (ranges from find_topic). Undo takes them all "
+            "back together."
+        ),
+        args=tools.MuteRangesArgs,
+        result=tools.EditResult,
+        returns="none",
+        run=tools.mute_ranges,
+        ref_args={"time_ranges": "time_ranges"},
     ),
     ToolSpec(
         name="unmute",
@@ -130,9 +205,37 @@ _TOOLS = (
         ref_args={"time_range": "time_range"},
     ),
     ToolSpec(
+        name="add_rule",
+        kind="edit",
+        description=(
+            "A standing rule (F-51): mask every track with a detector label on every frame, "
+            "from now on ('always blur every face'). Nobody is excepted yet (that needs identity "
+            "enrollment, F-52). Refused if the video wasn't analysed or nothing with that label "
+            "was detected."
+        ),
+        args=tools.AddRuleArgs,
+        result=tools.EditResult,
+        returns="none",
+        run=tools.add_rule,
+        ref_args={"time_range": "time_range"},
+    ),
+    ToolSpec(
+        name="remove_rule",
+        kind="edit",
+        description="Remove every standing rule for a detector label ('stop blurring faces').",
+        args=tools.RemoveRuleArgs,
+        result=tools.RemoveRuleResult,
+        returns="none",
+        run=tools.remove_rule,
+    ),
+    ToolSpec(
         name="undo",
         kind="edit",
-        description="Undo the latest request still in effect: every op it wrote, together.",
+        description=(
+            "Undo the latest request still in effect: every op it wrote, together. With a "
+            "count, the latest N requests, newest first, or 'all' of them. Refused if fewer "
+            "than N are in effect."
+        ),
         args=tools.UndoArgs,
         result=tools.UndoResult,
         returns="none",
@@ -141,7 +244,10 @@ _TOOLS = (
     ToolSpec(
         name="redo",
         kind="edit",
-        description="Bring back the most recently undone request. A new edit clears redo.",
+        description=(
+            "Bring back the most recently undone request. With a count, the N most recently "
+            "undone, or 'all' of them. A new edit clears redo."
+        ),
         args=tools.RedoArgs,
         result=tools.RedoResult,
         returns="none",
@@ -164,6 +270,54 @@ _HAND_TOOLS = (
         returns="none",
         run=tools.confirm_mask,
     ),
+    ToolSpec(
+        name="remove_mask",
+        kind="edit",
+        description=(
+            "Stop masking targets a person picked (the whole clip unless a range is given). "
+            "Hand edits only: it takes literal track ids, so the planner never gets it."
+        ),
+        args=tools.RemoveMaskArgs,
+        result=tools.EditResult,
+        returns="none",
+        run=tools.remove_mask,
+    ),
+    ToolSpec(
+        name="mask_targets",
+        kind="edit",
+        description=(
+            "Hide targets a person clicked or drew a box around (F-14), like add_mask. "
+            "Hand edits only: it takes literal track ids, so the planner never gets it."
+        ),
+        args=tools.AddMaskArgs,
+        result=tools.EditResult,
+        returns="none",
+        run=tools.add_mask,
+    ),
+    ToolSpec(
+        name="set_mask_effect",
+        kind="edit",
+        description=(
+            "Change the effect (blur, pixelate, box) of masks a person picked (F-42); each "
+            "mask keeps its padding. Hand edits only: it takes literal track ids."
+        ),
+        args=tools.SetMaskEffectArgs,
+        result=tools.EditResult,
+        returns="none",
+        run=tools.set_mask_effect,
+    ),
+    ToolSpec(
+        name="correct_track",
+        kind="edit",
+        description=(
+            "Move every mask of a track onto its corrected copy, a hand-drawn track with a box "
+            "a person fixed (F-42): same stretches, same effects. Hand edits only."
+        ),
+        args=tools.CorrectTrackArgs,
+        result=tools.EditResult,
+        returns="none",
+        run=tools.correct_track,
+    ),
 )
 
 HAND_TOOLS: Mapping[str, ToolSpec] = MappingProxyType({t.name: t for t in _HAND_TOOLS})
@@ -171,6 +325,31 @@ HAND_TOOLS: Mapping[str, ToolSpec] = MappingProxyType({t.name: t for t in _HAND_
 
 UI_TOOLS: Mapping[str, ToolSpec] = MappingProxyType({**TOOLS, **HAND_TOOLS})
 """Everything a hand edit can call: ``TOOLS`` plus ``HAND_TOOLS``."""
+
+_SELECTION_TOOLS = (
+    ToolSpec(
+        name="selected_targets",
+        kind="query",
+        description=(
+            "The targets the user pointed at with this request (clicked, or drew a box around). "
+            "Use it for 'this', 'that', 'him', 'her', 'them' or 'it' when they mean something "
+            "on screen."
+        ),
+        args=tools.SelectedTargetsArgs,
+        result=tools.SelectedTargetsResult,
+        returns="track_ids",
+        run=tools.selected_targets,
+    ),
+)
+
+SELECTION_TOOLS: Mapping[str, ToolSpec] = MappingProxyType({t.name: t for t in _SELECTION_TOOLS})
+"""Tools only offered for a request that carries a selection (F-66), so a planner without one
+can't plan "blur this" and asks instead."""
+
+
+def with_selection(registry: Mapping[str, ToolSpec]) -> Mapping[str, ToolSpec]:
+    """``registry`` plus ``SELECTION_TOOLS``, for a request where the user pointed at something."""
+    return MappingProxyType({**registry, **SELECTION_TOOLS})
 
 
 def call_tool(

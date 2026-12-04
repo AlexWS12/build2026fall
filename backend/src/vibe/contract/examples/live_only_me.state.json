@@ -30,5 +30,16 @@
       },
       "time_range": null
     }
-  ]
+  ],
+  "rule_provenance": {
+    "rule_1": {
+      "op_id": "op_1",
+      "request_id": "r_1"
+    },
+    "rule_2": {
+      "op_id": "op_2",
+      "request_id": "r_2"
+    }
+  },
+  "clips": []
 }

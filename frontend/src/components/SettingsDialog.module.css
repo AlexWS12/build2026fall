@@ -1,0 +1,398 @@
+/* Settings: a modal card on the Darkroom surfaces (e3 elevation, like the menus). */
+.backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgb(4 4 6 / 0.62);
+  backdrop-filter: blur(6px);
+  animation: fade-in var(--dur-base) var(--ease-out);
+}
+
+.dialog {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: min(560px, 100%);
+  max-height: min(88vh, 820px);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-xl);
+  background: var(--surface);
+  box-shadow: var(--shadow-3);
+  overflow: hidden;
+  animation: rise-in var(--dur-base) var(--ease-out);
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+}
+
+.head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--border);
+}
+
+.head h2 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 1.05rem;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+
+.close {
+  width: 30px;
+  height: 30px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  background: none;
+  color: var(--muted);
+  font-size: 1.2rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.close:hover {
+  border-color: var(--border);
+  background: var(--sunken);
+  color: var(--text);
+}
+
+.body {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px 18px;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.section h3 {
+  margin: 0;
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+
+.section p {
+  margin: 0;
+}
+
+.muted {
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.note {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.error {
+  margin: 0 18px;
+  font-size: 0.87rem;
+  color: var(--danger);
+}
+
+.section .error {
+  margin: 0;
+}
+
+.warn {
+  color: var(--warn);
+}
+
+.ok {
+  margin-right: auto;
+  font-size: 0.85rem;
+  color: var(--ok);
+}
+
+.needed {
+  font-style: normal;
+  font-weight: 400;
+  color: var(--warn);
+}
+
+/* The project's opt-in: the one choice here that lets data leave the machine. */
+.consent {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 10px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  font-size: 0.86rem;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.consent[data-on] {
+  border-color: rgb(139 123 255 / 0.5);
+  background: var(--accent-soft);
+}
+
+.consent strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.consent input {
+  margin-top: 3px;
+  accent-color: var(--accent-fill);
+}
+
+.segmented {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--well);
+  width: fit-content;
+}
+
+.segmented button {
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  font-size: 0.84rem;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.segmented button:hover:not(:disabled) {
+  color: var(--text);
+}
+
+.segmented button[aria-pressed='true'] {
+  background: var(--raised);
+  color: var(--text);
+  box-shadow: var(--highlight);
+}
+
+.segmented button:disabled {
+  cursor: not-allowed;
+  opacity: 0.4;
+}
+
+.segmented button[aria-pressed='true']:disabled {
+  opacity: 0.75;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 0.86rem;
+}
+
+.field > span:first-child,
+.fieldLabel {
+  color: var(--text);
+}
+
+.field input,
+.field select {
+  height: 34px;
+  box-sizing: border-box;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--sunken);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.88rem;
+}
+
+.field input:focus-visible,
+.field select:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.field input:disabled,
+.field select:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.keyRow {
+  display: flex;
+  gap: 8px;
+}
+
+.keyRow input {
+  flex: 1;
+  min-width: 0;
+}
+
+.foot {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 18px;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.primary,
+.secondary {
+  height: 34px;
+  box-sizing: border-box;
+  padding: 0 14px;
+  border-radius: var(--radius-md);
+  font-size: 0.87rem;
+  cursor: pointer;
+}
+
+.primary {
+  border: 0;
+  background: var(--accent-gradient);
+  color: var(--on-accent);
+  font-weight: 600;
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.25),
+    var(--accent-glow);
+}
+
+.primary:disabled {
+  cursor: default;
+  opacity: 0.5;
+  box-shadow: none;
+}
+
+.secondary {
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.secondary:hover {
+  border-color: var(--border-strong);
+  background: var(--sunken);
+}
+
+/* Detection: the section's heading row, with "Reset to defaults" on the right. */
+.sectionHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.link {
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: 0.8rem;
+  color: var(--accent-text);
+  cursor: pointer;
+}
+
+.link:hover {
+  text-decoration: underline;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 14px 16px;
+}
+
+.field input[aria-invalid='true'] {
+  border-color: var(--warn);
+}
+
+/* "Analyse again?": a small card over the Settings dialog, which stays visible behind it. */
+.confirmBackdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgb(4 4 6 / 0.55);
+  animation: fade-in var(--dur-base) var(--ease-out);
+}
+
+.confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(440px, 100%);
+  padding: 18px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-3);
+  font-size: 0.86rem;
+  line-height: 1.5;
+  animation: rise-in var(--dur-base) var(--ease-out);
+}
+
+.confirm h3 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 0.98rem;
+  font-weight: 650;
+}
+
+.confirm p {
+  margin: 0 0 8px;
+  color: var(--muted);
+}
+
+.changes {
+  margin: 0 0 8px;
+  padding-left: 18px;
+}
+
+.risk {
+  padding: 8px 10px;
+  border: 1px solid rgb(246 180 68 / 0.4);
+  border-radius: var(--radius-md);
+  background: rgb(246 180 68 / 0.08);
+  color: var(--warn) !important;
+}
+
+.confirmFoot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}

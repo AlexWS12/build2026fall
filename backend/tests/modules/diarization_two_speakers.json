@@ -1,0 +1,10 @@
+{
+  "model": "fixture-two-speakers",
+  "speakers": ["S1", "S2"],
+  "turns": [
+    {"start": 0.5, "end": 4.0, "speaker": "S1"},
+    {"start": 3.5, "end": 6.0, "speaker": "S2"},
+    {"start": 6.5, "end": 8.0, "speaker": "S1"},
+    {"start": 8.0, "end": 9.5, "speaker": "S2"}
+  ]
+}

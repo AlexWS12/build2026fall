@@ -24,6 +24,9 @@ def _hw(**kw) -> Hardware:
         (_hw(gpus=[Gpu("NVIDIA GeForce RTX 3050 Laptop GPU", 4.0, "8.6")]), 1),
         (_hw(gpus=[Gpu("NVIDIA GeForce RTX 5060 Ti", 8.0, "12.0")]), 1),
         (_hw(gpus=[Gpu("NVIDIA GeForce RTX 5070", 12.0, "12.0")]), 2),
+        # What nvidia-smi actually reports for a 12 GB RTX 5070 (F-50 spike): still tier 2.
+        (_hw(gpus=[Gpu("NVIDIA GeForce RTX 5070", 11.9, "12.0")]), 2),
+        (_hw(gpus=[Gpu("NVIDIA GeForce RTX 3060 Ti", 7.8, "8.6")]), 1),  # 8 GB stays tier 1
         (_hw(gpus=[Gpu("NVIDIA RTX PRO 2000 Blackwell", 16.0, "12.0")]), 2),
     ],
 )
@@ -152,3 +155,13 @@ def test_gated_and_package_models_explain_themselves(tmp_path: Path) -> None:
 def test_manifest_is_permissive_only() -> None:
     for entry in manifest().values():
         assert "AGPL" not in entry.license and "non-commercial" not in entry.license.lower()
+
+
+@pytest.mark.parametrize("name", ["pyannote-seg-3.0", "wespeaker-resnet34-lm"])
+def test_the_diarization_models_are_pinned_cpu_downloads(name: str) -> None:
+    # F-32: both run on any machine (tier 0) and are checked against a pinned hash.
+    entry = manifest()[name]
+    assert entry.source == "url" and entry.url and entry.file
+    assert entry.sha256 is not None and len(entry.sha256) == 64
+    assert entry.min_tier == 0
+    assert "D-028" in entry.license  # the license caveats are in the proposal, not lost

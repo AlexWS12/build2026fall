@@ -9,7 +9,7 @@
 .toolbar svg {
   fill: none;
   stroke: currentColor;
-  stroke-width: 2.2;
+  stroke-width: 2;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
@@ -21,7 +21,8 @@
   justify-content: center;
   gap: 8px;
   height: 34px;
-  border-radius: 9px;
+  box-sizing: border-box;
+  border-radius: var(--radius-md);
   cursor: pointer;
 }
 
@@ -30,19 +31,53 @@
   border: 1px solid var(--border);
   background: var(--surface);
   color: var(--text);
+  box-shadow: var(--highlight);
+}
+
+.icon:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--sunken);
 }
 
 .primary {
-  padding: 0 14px;
+  padding: 0 16px;
   border: 0;
-  background: var(--accent-fill);
+  background: var(--accent-gradient);
   color: var(--on-accent);
   font-weight: 600;
+  letter-spacing: -0.005em;
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.25),
+    inset 0 0 0 1px rgb(255 255 255 / 0.08),
+    var(--accent-glow);
+}
+
+.primary:hover:not(:disabled) {
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.3),
+    inset 0 0 0 1px rgb(255 255 255 / 0.12),
+    0 10px 30px -8px rgb(124 107 255 / 0.95);
+}
+
+.option {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.87rem;
+  color: var(--text);
+  cursor: pointer;
+  user-select: none;
+}
+
+.option:has(input:disabled) {
+  cursor: default;
+  opacity: 0.5;
 }
 
 .toolbar button:disabled {
   cursor: default;
-  opacity: 0.45;
+  opacity: 0.4;
+  box-shadow: none;
 }
 
 .result {
@@ -58,14 +93,16 @@
   position: absolute;
   top: 100%;
   right: 0;
-  z-index: 2;
+  z-index: 4;
   width: min(420px, 80vw);
   margin: 8px 0 0;
   padding: 10px 12px 10px 28px;
   border: 1px solid var(--border-strong);
-  border-radius: 10px;
-  background: var(--sunken);
+  border-radius: var(--radius-lg);
+  background: var(--raised);
+  box-shadow: var(--shadow-3);
   color: var(--text);
+  animation: vibe-rise var(--dur-base) var(--ease-out);
 }
 
 .stale,
@@ -80,4 +117,21 @@
 .failed {
   font-size: 0.87rem;
   color: var(--danger);
+}
+
+/* Words dropped below 1280 px wide so the header fits one row (bug C). Still read by screen
+   readers, so the accessible name doesn't change. */
+@media (max-width: 1279px) {
+  .wide {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+
+  .primary {
+    padding: 0 12px;
+  }
 }

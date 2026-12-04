@@ -182,3 +182,73 @@ def test_the_frame_index_is_built_once_per_video(
     get(client, project_id, "review")
 
     assert len(calls) == 1
+
+
+# --- Standing rules (F-51) ----------------------------------------------------------------
+
+
+def rule_project(client: TestClient, storage: Storage, long_clip: Path) -> tuple[str, dict]:
+    """A project with "blur every face" as a standing rule, and the rule's lost item."""
+    from vibe.contract import AddRule, Rule
+
+    project_id = upload(client, long_clip)["project_id"]
+    sha = storage.open_project(project_id).info.video.sha256
+    save_tracks(storage, sha, "k-aaaa1111", [sparse_face()])
+    rule = Rule(rule_id="rule_faces", category="face", effect=Effect(type="blur"))
+    storage.open_project(project_id).append(AddRule(request_id="r_rule", source="agent", rule=rule))
+    reply = get(client, project_id, "review")
+    assert reply["rules_not_audited"] == []
+    [item] = [i for i in reply["items"] if i["rule_id"] == "rule_faces"]
+    assert (item["kind"], item["request_id"]) == ("lost", "r_rule")
+    return project_id, item
+
+
+def test_a_rules_lost_stretch_is_listed_with_the_rule(
+    client: TestClient, storage: Storage, long_clip: Path
+) -> None:
+    rule_project(client, storage, long_clip)
+
+
+def test_confirming_a_rules_item_is_refused_and_writes_nothing(
+    client: TestClient, storage: Storage, long_clip: Path
+) -> None:
+    project_id, item = rule_project(client, storage, long_clip)
+    before = storage.open_project(project_id).timeline_path.read_bytes()
+
+    response = act(client, project_id, item["item_id"], "confirm")
+
+    assert response.status_code == 400
+    assert "standing rule" in response.json()["detail"]
+    assert storage.open_project(project_id).timeline_path.read_bytes() == before
+    assert projects._busy == set()
+
+
+def test_cutting_a_rules_item_cuts_it(
+    client: TestClient, storage: Storage, long_clip: Path
+) -> None:
+    project_id, item = rule_project(client, storage, long_clip)
+
+    response = act(client, project_id, item["item_id"], "cut")
+
+    assert response.status_code == 200, response.text
+    assert item["item_id"] not in [i["item_id"] for i in response.json()["items"]]
+    cuts = get(client, project_id, "state")["cuts"]
+    assert cuts == [{"start": item["start"], "end": item["end"]}]
+
+
+def test_a_rule_on_an_unanalysed_project_is_listed_not_audited(
+    client: TestClient, storage: Storage, long_clip: Path
+) -> None:
+    from vibe.contract import AddRule, Rule
+
+    project_id = upload(client, long_clip)["project_id"]
+    rule = Rule(rule_id="rule_faces", category="face", effect=Effect(type="blur"))
+    storage.open_project(project_id).append(AddRule(request_id="r_rule", source="agent", rule=rule))
+
+    reply = get(client, project_id, "review")
+
+    assert (reply["analysed"], reply["items"], reply["rules_not_audited"]) == (
+        False,
+        [],
+        ["rule_faces"],
+    )

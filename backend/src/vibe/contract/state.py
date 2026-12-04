@@ -40,6 +40,22 @@ class AudioFilterSpan(Span):
     strength: float | None = None
 
 
+class ClipSpan(Model):
+    """Where one clip of a multi-clip project plays in project time (F-62), end excluded."""
+
+    clip_id: str
+    start: float = Field(ge=0)
+    end: float = Field(gt=0)
+
+
+class RuleSource(Model):
+    """Which op and request added a standing rule, so the review queue and the UI can say where
+    a rule's mask came from (F-51)."""
+
+    op_id: str
+    request_id: str
+
+
 class TimelineState(Model):
     schema_version: int = SCHEMA_VERSION
     masks: dict[str, list[MaskSpan]] = Field(
@@ -58,6 +74,17 @@ class TimelineState(Model):
     mutes: list[MuteSpan] = Field(default_factory=list)
     audio_filters: list[AudioFilterSpan] = Field(default_factory=list)
     rules: list[Rule] = Field(default_factory=list, description="Active standing rules.")
+    rule_provenance: dict[str, RuleSource] = Field(
+        default_factory=dict,
+        description="Per active rule id: the op and request that added it.",
+    )
+    clips: list[ClipSpan] = Field(
+        default_factory=list,
+        description=(
+            "A multi-clip project's clips in their current order, in project time (F-62). "
+            "Empty: the project is one video. Every time in this state is project time."
+        ),
+    )
 
     # --- Per-frame lookups (the per-frame renderer and live mode use these) ---------------
 

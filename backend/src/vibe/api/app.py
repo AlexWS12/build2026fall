@@ -8,10 +8,13 @@ from fastapi import FastAPI
 from pydantic import BaseModel
 
 from vibe import config
-from vibe.api import projects
+from vibe.api import projects, settings, targets
 
 app = FastAPI(title="Vibe Editing Agent")
 app.include_router(projects.router)
+app.include_router(targets.router)
+app.include_router(settings.router)
+app.include_router(settings.project_router)
 
 
 class Health(BaseModel):

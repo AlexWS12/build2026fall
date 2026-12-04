@@ -10,6 +10,7 @@ from vibe.contract.common import Source
 if TYPE_CHECKING:
     # Type checkers only: importing the module loads media code (av, numpy), and planning
     # shouldn't need that.
+    from vibe.modules.diarize import Diarization
     from vibe.modules.transcribe import Transcript
 
 
@@ -55,6 +56,34 @@ class Describer(Protocol):
     ) -> Mapping[str, Verdict]: ...
 
 
+class TopicJudgeError(Exception):
+    """A topic judge couldn't answer (no server, a reply it can't read, a topic with no words to
+    look for). The tool turns it into a ``ToolError``: "couldn't tell" never becomes "not about
+    it". Defined here so the toolbox needs no model code."""
+
+
+class TopicJudge(Protocol):
+    """Reads transcript passages so a tool doesn't have to: is each one about ``topic`` ("the
+    weather", "her new job")? Returns one verdict per passage, in order, and raises
+    :class:`TopicJudgeError` if it can't. ``vibe.modules.topics`` has the judges."""
+
+    def judge(self, passages: Sequence[str], topic: str) -> Sequence[Verdict]: ...
+
+
+class LoudnessError(Exception):
+    """The video's sound couldn't be measured (no audio track, an unreadable file). The tool
+    turns it into a ``ToolError``, so "couldn't listen" never becomes "it's all silence"."""
+
+
+class Loudness(Protocol):
+    """How loud the video is over time, so ``find_silences`` needs no media code: ``hop`` seconds
+    per value, and one level in dBFS per hop from time 0 (``-inf`` is digital silence). Measured
+    when first asked for, so a request that never needs it never decodes audio.
+    ``vibe.video.loudness.ProjectLoudness`` fits. Raises :class:`LoudnessError` if it can't."""
+
+    def levels(self) -> tuple[float, Sequence[float]]: ...
+
+
 @dataclass(frozen=True)
 class ToolContext:
     request_id: str
@@ -64,11 +93,28 @@ class ToolContext:
     """The timeline edit tools write to. Query tools don't need one."""
     duration: float | None = None
     """Video length in seconds, for ``resolve_time`` and ``keep_range``."""
+    clips: Sequence[tuple[float, float]] | None = None
+    """A multi-clip project's clips (F-62), ``(start, end)`` in the same time as ``duration``,
+    for ``resolve_time``'s "the second clip". ``None``: the video is one clip."""
     tracks: Sequence[Track] | None = None
     """Tracks from the analysis cache (stub: given by the caller; real: F-08 / F-10). ``None``
     means the video hasn't been analysed; ``[]`` means it was and nothing was found."""
     transcript: "Transcript | None" = None
     """The video's transcript (F-31), for ``find_speech``. ``None``: never transcribed."""
+    diarization: "Diarization | None" = None
+    """Who spoke when (F-32), for muting one speaker. ``None``: never diarized, so a speaker
+    mute is refused rather than guessed."""
     describer: Describer | None = None
     """Answers ``find_by_description`` (F-13). ``None`` means nothing here can look at the
     video, so a description request fails instead of guessing."""
+    topics: TopicJudge | None = None
+    """Answers ``find_topic`` (F-21). ``None`` means nothing here can read for topics, so a
+    topic request fails instead of guessing."""
+    selection: Sequence[Track] | None = None
+    """What the user pointed at with this request (F-66), for ``selected_targets``: a clicked or
+    matched track, or a box followed just now. Kept as tracks, not ids, so ``add_mask`` knows
+    them even on a video never analysed (``tracks`` is then ``None``). ``None`` means nothing was
+    pointed at, so "blur this" fails instead of guessing."""
+    loudness: Loudness | None = None
+    """The video's sound level over time, for ``find_silences`` ("cut the silences"). ``None``
+    means nothing here can listen to the video, so that request fails instead of guessing."""

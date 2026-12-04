@@ -1,16 +1,27 @@
 .button {
-  padding: 3px 12px;
+  height: 30px;
+  padding: 0 12px;
   border: 1px solid var(--border-strong);
-  border-radius: 8px;
-  background: none;
+  border-radius: var(--radius-md);
+  background: var(--sunken);
   color: var(--text);
   font-size: 0.83rem;
   cursor: pointer;
 }
 
+.button:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
 .button:disabled {
   cursor: default;
   opacity: 0.45;
+}
+
+.count {
+  font-size: 0.75rem;
+  color: var(--faint);
 }
 
 .hint {
@@ -33,6 +44,40 @@
 
 .time {
   font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   font-size: 0.8rem;
   color: var(--faint);
+}
+
+/* "Speaker 2:", the number "mute speaker 2" takes (F-32). */
+.speaker {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.downloads {
+  display: flex;
+  gap: 14px;
+  margin: 0 0 6px;
+  font-size: 0.83rem;
+}
+
+.downloads a {
+  color: var(--muted);
+}
+
+/* A line the cuts took out (dry run 3, bug 4): still listed, but plainly not in the video. */
+.cut {
+  color: var(--faint);
+  text-decoration: line-through;
+}
+
+.visuallyHidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }

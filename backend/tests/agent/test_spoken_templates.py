@@ -35,11 +35,14 @@ def test_it_joins_other_timed_clauses() -> None:
     assert [c.tool for c in plan.calls] == ["find_speech", "mute", "cut_range"]
 
 
-@pytest.mark.parametrize(
-    "text", ["cut where she talks about the weather", "mute where he says", 'mute the word ""']
-)
-def test_topics_and_missing_words_are_not_templated(text: str) -> None:
+@pytest.mark.parametrize("text", ["mute where he says", 'mute the word ""'])
+def test_missing_words_are_not_templated(text: str) -> None:
     assert parse(text) is None
+
+
+def test_a_topic_is_not_searched_for_as_words() -> None:
+    plan = parse("cut where she talks about the weather")  # F-21 topics: test_topic_templates
+    assert plan is not None and "find_speech" not in [c.tool for c in plan.calls]
 
 
 @pytest.mark.parametrize(
@@ -68,3 +71,14 @@ def test_bare_the_words_x_never_plans_a_cut(text: str) -> None:
 def test_quoted_words_are_searched_even_with_a_time_word() -> None:
     plan = parse("mute where he says 'last call'")
     assert plan is not None and plan.calls[0].args == {"text": "last call"}
+
+
+def test_a_polite_word_after_says_is_the_word_to_find() -> None:
+    # Demo dry run bug 4: "thanks" was stripped as politeness, and the cut was asked about.
+    from vibe.agent import Plan, plan_request
+
+    plan = plan_request("cut where he says thanks")
+    assert isinstance(plan, Plan)
+    assert plan.calls[0].tool == "find_speech" and plan.calls[0].args == {"text": "thanks"}
+    polite = plan_request("cut 0:10 to 0:20 thanks")
+    assert isinstance(polite, Plan) and polite.calls[0].tool == "cut_range"

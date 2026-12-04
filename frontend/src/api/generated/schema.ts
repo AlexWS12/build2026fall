@@ -20,6 +20,10 @@ export interface paths {
         /**
          * Create Project
          * @description Upload a video and create a project on it. Files that aren't a readable video get 400.
+         *
+         *     Several ``file`` parts, in order, make a multi-clip project (F-62): the clips (videos or
+         *     photos) are joined into one video, which every edit then refers to, and ``clips`` says where
+         *     each one is. A photo among them stays on screen for a few seconds.
          */
         post: operations["create_project_api_projects_post"];
         delete?: never;
@@ -42,10 +46,21 @@ export interface paths {
         get: operations["get_project_api_projects__project_id__get"];
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * Delete Project
+         * @description Delete the project: its timeline, chat and exports. There is no undo for this.
+         *
+         *     The source video and its analysis stay, since they are shared by content hash. A project
+         *     busy with a request is 409.
+         */
+        delete: operations["delete_project_api_projects__project_id__delete"];
         options?: never;
         head?: never;
-        patch?: never;
+        /**
+         * Rename Project
+         * @description Give the project a new name. Nothing else about it changes.
+         */
+        patch: operations["rename_project_api_projects__project_id__patch"];
         trace?: never;
     };
     "/api/projects/{project_id}/video": {
@@ -58,11 +73,65 @@ export interface paths {
         /**
          * Get Video
          * @description The source video as uploaded. Supports HTTP Range, so a ``<video>`` element can seek.
+         *
+         *     A multi-clip project's is its clips joined in their current order (F-62 phase 2).
          */
         get: operations["get_video_api_projects__project_id__video_get"];
         put?: never;
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{project_id}/clips": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Reorder Clips
+         * @description Put a multi-clip project's clips in a new order (F-62), before or after edits.
+         *
+         *     Written as ``move_clip`` ops in one request, so undo puts the old order back, and every edit
+         *     moves with its clip (D-032). The clips are joined in the new order now, which takes a while.
+         */
+        put: operations["reorder_clips_api_projects__project_id__clips_put"];
+        /**
+         * Add Clip
+         * @description Add a clip (a video or a photo) to a multi-clip project at ``index`` (default: last).
+         *
+         *     It's fitted to the project's frame size and rate like the others, and comes in unedited.
+         *     An ``add_clip`` op, so undo takes it out again. A project made of one video can't take more
+         *     clips yet (that needs its video kept as a clip too): 400.
+         */
+        post: operations["add_clip_api_projects__project_id__clips_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{project_id}/clips/{clip_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Remove Clip
+         * @description Take a clip out of a multi-clip project, with every edit on it. A ``remove_clip`` op:
+         *     undo brings the clip and its edits back. A project keeps one clip at least (400).
+         */
+        delete: operations["remove_clip_api_projects__project_id__clips__clip_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -82,7 +151,9 @@ export interface paths {
          * @description Plan a chat request, run the plan, and reply. 409 if the project is already handling one.
          *
          *     ``applied`` means every op of the plan is in the timeline. A step the toolbox refuses gives
-         *     ``not_applied`` and writes nothing.
+         *     ``not_applied`` and writes nothing. The templates plan first; what they can't read goes to
+         *     the planner LLM chosen in Settings. If that model can't be used here (a cloud model without
+         *     the project's opt-in, no key), the reply says why instead of falling back quietly.
          */
         post: operations["send_request_api_projects__project_id__requests_post"];
         delete?: never;
@@ -123,6 +194,59 @@ export interface paths {
          * @description The project's timeline state, folded from its op log.
          */
         get: operations["get_state_api_projects__project_id__state_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{project_id}/captions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Captions
+         * @description Subtitles (F-61) made from the cached transcript and the timeline as it is now.
+         *
+         *     ``timing=output`` (default) times the cues for the cut video, so they fit an export;
+         *     ``source`` keeps the original video's times. Cut words are dropped and muted words are
+         *     hidden. Read-only, like ``/state``: it never transcribes (404 until the video has a
+         *     transcript; 503 when the cached one is unreadable), takes no lock, and it does not refuse
+         *     while a preview is waiting: captions follow the timeline that has been applied, not the
+         *     proposal.
+         */
+        get: operations["get_captions_api_projects__project_id__captions_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{project_id}/speakers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Speakers
+         * @description Who spoke when (F-32): the video's cached speaker turns, ids ``S1..Sn`` in order of
+         *     first turn, in source time. The player uses them to preview speaker mutes, and the
+         *     transcript panel to label lines.
+         *
+         *     Cached only, never made here (``python -m vibe.modules.diarize``). 404 when there are none
+         *     (never diarized, or clips playing in another order than they were diarized in); 503 when
+         *     the cached result can't be used (corrupt, or several cached).
+         */
+        get: operations["get_speakers_api_projects__project_id__speakers_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -214,6 +338,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/projects/{project_id}/masks/remove": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Remove Masks
+         * @description Stop masking the given targets over the whole clip, as a hand edit (F-42: a person clicked
+         *     a box in the player and removed it). Undo brings them back. 400 if a target isn't masked.
+         */
+        post: operations["remove_masks_api_projects__project_id__masks_remove_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{project_id}/masks/effect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Set Mask Effect
+         * @description Change the effect of the given targets' masks over the whole clip, as a hand edit (F-42:
+         *     a person selected a mask in the player and picked Blur, Pixelate or Black box). Each mask
+         *     keeps its padding. Undo brings the old effect back. 400 if a target isn't masked or already
+         *     has this effect; 409 while the project is busy or a preview waits (F-44).
+         */
+        post: operations["set_mask_effect_api_projects__project_id__masks_effect_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/projects/{project_id}/tracks": {
         parameters: {
             query?: never;
@@ -268,7 +436,7 @@ export interface paths {
          * @description Confirm one review item or cut it out, as a hand edit, and return the new queue.
          *
          *     404 if the item is no longer in the queue (someone else's edit changed it); 400 if the
-         *     toolbox refuses.
+         *     toolbox refuses, or for confirming a standing rule's stretch (F-51), which can only be cut.
          */
         post: operations["act_on_review_item_api_projects__project_id__review__item_id__post"];
         delete?: never;
@@ -290,8 +458,15 @@ export interface paths {
          * Analyse
          * @description Make sure the video has a vision analysis (F-10). 503 when this server can't provide one.
          *
-         *     For now this only replays the shared cache: no detector is connected to the API yet, on any
-         *     backend, so a video nobody analysed gets 503 rather than an empty result.
+         *     A video whose track set in use was made with the app's current settings (Settings'
+         *     vision thresholds, ``VIBE_VISION_DETECTORS``) is answered as it is. Otherwise the app's
+         *     analysis runs through F-08's backend: ``stub`` only replays the cache, ``local`` runs it
+         *     here and ``remote`` on the model server. Running it can take a while; the project is busy
+         *     (409) until it's done. A video that can't be analysed is 503, never an empty result.
+         *
+         *     The set it makes (or replays) becomes the video's default, so after the settings change,
+         *     this is how a video gets analysed again. It also settles a model comparison that left
+         *     several sets and no default, instead of guessing.
          */
         post: operations["analyse_api_projects__project_id__analysis_post"];
         delete?: never;
@@ -313,6 +488,10 @@ export interface paths {
          * Create Export
          * @description Render the timeline into a new MP4 in the project's ``exports/``. 422 with the reason
          *     when the timeline has an edit the renderer can't apply yet, or cuts that leave nothing.
+         *
+         *     ``captions=burn`` draws the captions (F-61, the cues of ``GET .../captions`` in output
+         *     timing) into the picture; it needs a transcript (422 without one). ``none`` (the default)
+         *     leaves the picture as the timeline makes it.
          */
         post: operations["create_export_api_projects__project_id__exports_post"];
         delete?: never;
@@ -330,7 +509,8 @@ export interface paths {
         };
         /**
          * Get Shapes
-         * @description The shapes already cached for the masked targets (none if nothing was segmented yet).
+         * @description The shapes already cached for the masked targets (none if nothing was segmented yet), for
+         *     the video the player shows.
          */
         get: operations["get_shapes_api_projects__project_id__shapes_get"];
         put?: never;
@@ -360,6 +540,200 @@ export interface paths {
          */
         get: operations["get_export_api_projects__project_id__exports__name__get"];
         put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{project_id}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Preview
+         * @description The edit waiting for a go-ahead, shown as the state it would make. ``null`` if none waits.
+         *
+         *     "Nothing waiting" is the usual answer (the UI asks after every request), so it is a 200 with
+         *     ``null``, not a 404 that every browser logs as an error. 404 still means no such project.
+         *
+         *     Worked out again from the current timeline each time, so it never shows a stale picture.
+         *     An edit that can't run any more (the timeline changed, or the saved plan is no good) is
+         *     still answered, with ``problem`` set, so it can be seen and discarded.
+         */
+        get: operations["get_preview_api_projects__project_id__preview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{project_id}/preview/accept": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Accept Preview
+         * @description Apply the waiting edit: write the ops the preview showed, and nothing else.
+         *
+         *     The plan is dry-run again against the project as it is now. If the toolbox refuses it, or
+         *     it would now write something other than what was shown (the tracks or the transcript it
+         *     was planned on changed), it is ``not_applied`` and nothing is written.
+         */
+        post: operations["accept_preview_api_projects__project_id__preview_accept_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{project_id}/preview/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reject Preview
+         * @description Throw the waiting edit away. Nothing is written.
+         */
+        post: operations["reject_preview_api_projects__project_id__preview_reject_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{project_id}/trim": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Trim
+         * @description Keep only ``start``..``end`` of the source (the timeline's trim handles), as a hand edit:
+         *     ``keep_range`` through the toolbox, as the user, with its own request id, so undo takes it
+         *     back. 400 when the toolbox refuses (a range past the end, the whole video, or one earlier
+         *     cuts already removed).
+         */
+        post: operations["trim_api_projects__project_id__trim_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{project_id}/targets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Add Target
+         * @description Mask the target clicked (``point``) or boxed (``box``) on the frame at ``t``, as a hand
+         *     edit (F-14). 400 if nothing is under a click, ``t`` is past the end, or the toolbox refuses.
+         *     409 while the project is busy or a cut or keep waits for its go-ahead (F-44).
+         */
+        post: operations["add_target_api_projects__project_id__targets_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{project_id}/masks/correct": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Correct Box
+         * @description Move a masked target's box to where it really is on the frame at ``t``, as a hand edit
+         *     (F-42). The track is copied into ``tracks.user.json`` with a ``user`` keyframe there (any
+         *     keyframe on that frame is replaced), and the hand-only ``correct_track`` moves every mask of
+         *     the track onto the copy in one request, so undo moves them back. Every other keyframe stays:
+         *     the box moves in a straight line from the keyframes around it to the correction, and holds
+         *     it where the target was lost (``render/geometry.py``). The copy is masked exactly where the
+         *     track was, so a correction never unmasks a moment (fail closed).
+         *
+         *     400 if the track isn't followed, isn't masked at ``t``, or ``t`` is past the end; 409 while
+         *     the project is busy or a preview waits (F-44).
+         */
+        post: operations["correct_box_api_projects__project_id__masks_correct_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Settings */
+        get: operations["get_settings_api_settings_get"];
+        /**
+         * Put Settings
+         * @description Save the Settings page. The change is checked first by building the planner and the judge
+         *     with it (no network call); a choice that can't work (unknown model, no key, no SDK, a bad
+         *     URL, a value the environment sets) is a 422 with the reason, and nothing is saved.
+         *
+         *     A cloud model is checked as if allowed: whether a project may use it is that project's
+         *     opt-in (``PUT /api/projects/{id}/cloud``), checked on every request.
+         */
+        put: operations["put_settings_api_settings_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{project_id}/cloud": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Cloud */
+        get: operations["get_cloud_api_projects__project_id__cloud_get"];
+        /**
+         * Put Cloud
+         * @description Allow or stop cloud models in this project (D-017: off by default). Allowing means the
+         *     project's requests and transcript text may go to the chosen planner's provider, and crops of
+         *     its people to a cloud description judge. Only for footage whose recorded consent covers it.
+         */
+        put: operations["put_cloud_api_projects__project_id__cloud_put"];
         post?: never;
         delete?: never;
         options?: never;
@@ -419,10 +793,17 @@ export interface components {
             /** Strength */
             strength?: number | null;
         };
+        /** Body_add_clip_api_projects__project_id__clips_post */
+        Body_add_clip_api_projects__project_id__clips_post: {
+            /** File */
+            file: string;
+            /** Index */
+            index?: number | null;
+        };
         /** Body_create_project_api_projects_post */
         Body_create_project_api_projects_post: {
             /** File */
-            file: string;
+            file: string[];
         };
         /**
          * ChatMessage
@@ -437,7 +818,7 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "applied" | "clarify" | "not_applied";
+            status: "applied" | "clarify" | "not_applied" | "preview";
             /** Reply */
             reply: string;
             /** Steps */
@@ -457,10 +838,10 @@ export interface components {
             request_id: string;
             /**
              * Status
-             * @description applied: the plan ran and its ops are in the timeline. clarify: the reply is a question; nothing was written. not_applied: a tool refused, so nothing was written; the reply says why.
+             * @description applied: the plan ran and its ops are in the timeline. clarify: the reply is a question; nothing was written. not_applied: a tool refused, so nothing was written; the reply says why. preview: a cut or keep is proposed and waits for accept or reject (F-44); nothing was written yet.
              * @enum {string}
              */
-            status: "applied" | "clarify" | "not_applied";
+            status: "applied" | "clarify" | "not_applied" | "preview";
             /**
              * Reply
              * @description Shown to the user in the chat.
@@ -471,6 +852,8 @@ export interface components {
              * @description The tool calls that ran, in order, up to and including one that failed.
              */
             steps?: components["schemas"]["StepReport"][];
+            /** @description What a proposed edit does to the length. Only for `preview`. */
+            preview?: components["schemas"]["PreviewSummary"] | null;
         };
         /** ChatRequest */
         ChatRequest: {
@@ -479,6 +862,144 @@ export interface components {
              * @description The user's chat message.
              */
             text: string;
+            /** @description What the user pointed at with this message (F-66): 'blur this' masks it. A box no target fills is followed through the clip first, like the targets route. */
+            selection?: components["schemas"]["PointedAt"] | null;
+        };
+        /** ClipOrder */
+        ClipOrder: {
+            /**
+             * Order
+             * @description Every clip id in play, once, in the new order.
+             */
+            order: string[];
+        };
+        /**
+         * ClipRef
+         * @description One clip of a multi-clip project (F-62), and where it sat when the project was made.
+         *
+         *     Where it plays now is the timeline's business: ``TimelineState.clips`` (phase 2, D-032).
+         */
+        ClipRef: {
+            /** Clip Id */
+            clip_id?: string;
+            /** @description The clip as uploaded (a photo: its one-frame video), stored by hash. */
+            video: components["schemas"]["VideoRef"];
+            /**
+             * Start
+             * @description Seconds into the project's first joined video. 0 for an added clip.
+             */
+            start: number;
+            /**
+             * Duration
+             * @description Seconds it lasts in the project's video.
+             */
+            duration: number;
+            /**
+             * Photo
+             * @description A photo, shown for a few seconds.
+             * @default false
+             */
+            photo: boolean;
+            /** @description The clip alone at the project's frame size and rate, as it plays in any join: what is analysed (phase 2). Made when first needed. */
+            segment?: components["schemas"]["VideoRef"] | null;
+        };
+        /**
+         * ClipSpan
+         * @description Where one clip of a multi-clip project plays in project time (F-62), end excluded.
+         */
+        ClipSpan: {
+            /** Clip Id */
+            clip_id: string;
+            /** Start */
+            start: number;
+            /** End */
+            end: number;
+        };
+        /** CloudReply */
+        CloudReply: {
+            /**
+             * Allowed
+             * @description Cloud models may be used in this project: requests, transcript text and crops of people may go to the chosen model's provider (D-017).
+             */
+            allowed: boolean;
+            /** Allowed At */
+            allowed_at?: string | null;
+        };
+        /** CloudUpdate */
+        CloudUpdate: {
+            /** Allowed */
+            allowed: boolean;
+        };
+        /** CorrectBoxReply */
+        CorrectBoxReply: {
+            /** Request Id */
+            request_id: string;
+            /**
+             * Track Id
+             * @description The corrected copy, which the masks follow now.
+             */
+            track_id: string;
+            /**
+             * Replaces
+             * @description The track it replaces, unmasked now.
+             */
+            replaces: string;
+            /**
+             * T
+             * @description The frame's time the correction was stored at.
+             */
+            t: number;
+            /**
+             * Reply
+             * @description What happened, in plain words.
+             */
+            reply: string;
+        };
+        /**
+         * CorrectBoxRequest
+         * @description Where a masked target's box really is on the frame at ``t``.
+         */
+        CorrectBoxRequest: {
+            /**
+             * Track Id
+             * @description The masked track whose box is wrong there.
+             */
+            track_id: string;
+            /**
+             * T
+             * @description Source time of the frame the box was corrected on.
+             */
+            t: number;
+            /**
+             * Box
+             * @description The right box there, normalized [x1, y1, x2, y2].
+             */
+            box: [
+                number,
+                number,
+                number,
+                number
+            ];
+        };
+        /**
+         * Diarization
+         * @description Every speaker turn in a video.
+         *
+         *     Rules, checked on load so a bad cache file fails loudly instead of muting the wrong voice:
+         *     ``speakers`` is exactly ``S1..Sn`` in order of each one's first turn, every turn's speaker is
+         *     listed, ``turns`` is sorted by start, and one speaker's turns never overlap each other.
+         *     Different speakers' turns may overlap (people talking over each other).
+         */
+        Diarization: {
+            /**
+             * Model
+             * @description What made it: the analysis key, or a fixture's name.
+             */
+            model: string;
+            /** Speakers */
+            speakers: string[];
+            /** Turns */
+            turns: components["schemas"]["SpeakerTurn"][];
         };
         /**
          * Effect
@@ -518,7 +1039,7 @@ export interface components {
             duration: number;
             /**
              * Issues
-             * @description What the renderer masked more because of (a lost track, a missing one).
+             * @description What the renderer masked more because of (a lost track, a missing one), and where muting a speaker also silenced someone talking over them (F-32).
              */
             issues: string[];
         };
@@ -576,6 +1097,18 @@ export interface components {
             /** Can Redo */
             can_redo: boolean;
         };
+        /** KeyStatus */
+        KeyStatus: {
+            /** Set */
+            set: boolean;
+            /**
+             * Hint
+             * @description The key's last four characters, e.g. '…a1b2'.
+             */
+            hint?: string | null;
+            /** Source */
+            source?: ("settings" | "environment") | null;
+        };
         /** Keyframe */
         Keyframe: {
             /**
@@ -601,6 +1134,20 @@ export interface components {
              */
             state: "detected" | "tracked" | "uncertain" | "user";
         };
+        /** MaskEffectBody */
+        MaskEffectBody: {
+            /**
+             * Targets
+             * @description Track ids whose mask effect to change over the whole clip.
+             */
+            targets: string[];
+            /**
+             * Effect
+             * @description The new effect: blur, pixelate or box.
+             * @enum {string}
+             */
+            effect: "blur" | "pixelate" | "box";
+        };
         /** MaskSpan */
         MaskSpan: {
             /** Start */
@@ -615,6 +1162,26 @@ export interface components {
             /** Request Id */
             request_id: string;
             effect: components["schemas"]["Effect"];
+        };
+        /** ModelOption */
+        ModelOption: {
+            /**
+             * Id
+             * @description What to save: a planner model id, or a judge model name.
+             */
+            id: string;
+            /** Label */
+            label: string;
+            /**
+             * Provider
+             * @enum {string}
+             */
+            provider: "anthropic" | "openai" | "gemini" | "local";
+            /**
+             * Cloud
+             * @description Sends data to the provider: needs the project's opt-in.
+             */
+            cloud: boolean;
         };
         /** MuteSpan */
         MuteSpan: {
@@ -634,6 +1201,85 @@ export interface components {
              * @description Null = all audio.
              */
             speaker: string | null;
+        };
+        /**
+         * PointedAt
+         * @description A click or a drawn box on one frame: the F-14 target route and a chat request's
+         *     selection (F-66) both take it.
+         */
+        PointedAt: {
+            /**
+             * T
+             * @description Source time of the frame the user clicked or drew on.
+             */
+            t: number;
+            /**
+             * Point
+             * @description A click, normalized [x, y]: the target under it.
+             */
+            point?: [
+                number,
+                number
+            ] | null;
+            /**
+             * Box
+             * @description A drawn box, normalized [x1, y1, x2, y2]: what's in it.
+             */
+            box?: [
+                number,
+                number,
+                number,
+                number
+            ] | null;
+        };
+        /**
+         * PreviewReply
+         * @description A proposed edit waiting for accept or reject (``GET /api/projects/{id}/preview``).
+         */
+        PreviewReply: {
+            /** Request Id */
+            request_id: string;
+            /**
+             * Text
+             * @description What the user asked.
+             */
+            text: string;
+            /**
+             * Reply
+             * @description What the edit would do, in plain words.
+             */
+            reply: string;
+            /** Steps */
+            steps: components["schemas"]["StepReport"][];
+            /** @description The timeline as it would be if accepted. */
+            state: components["schemas"]["TimelineState"];
+            preview: components["schemas"]["PreviewSummary"];
+            /**
+             * Problem
+             * @description Set when the edit no longer applies to the timeline as it is now: why. The state is then the current one, and the edit can only be discarded.
+             */
+            problem?: string | null;
+        };
+        /**
+         * PreviewSummary
+         * @description What a proposed edit does to the video's length.
+         */
+        PreviewSummary: {
+            /**
+             * Duration Before
+             * @description Seconds the export lasts now.
+             */
+            duration_before: number;
+            /**
+             * Duration After
+             * @description Seconds it would last if the edit is accepted.
+             */
+            duration_after: number;
+            /**
+             * Removed
+             * @description The cuts the edit would add, in source time.
+             */
+            removed: components["schemas"]["TimeRange"][];
         };
         /** ProjectDetail */
         ProjectDetail: {
@@ -661,7 +1307,34 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+            /** @description The video every edit refers to. In a multi-clip project, the clips joined. */
             video: components["schemas"]["VideoRef"];
+            /**
+             * Clips
+             * @description A multi-clip project's clips in the order it was made with (F-62), which is the order of `video`. Empty: one clip, `video`. The current order is the timeline's.
+             */
+            clips?: components["schemas"]["ClipRef"][];
+            /**
+             * Added Clips
+             * @description Clips added after the project was made (F-62 phase 2), oldest first.
+             */
+            added_clips?: components["schemas"]["ClipRef"][];
+        };
+        /** ProjectRename */
+        ProjectRename: {
+            /**
+             * Name
+             * @description The new display name.
+             */
+            name: string;
+        };
+        /** RemoveMasksBody */
+        RemoveMasksBody: {
+            /**
+             * Targets
+             * @description Track ids whose masks to remove over the whole clip.
+             */
+            targets: string[];
         };
         /** ReviewAction */
         ReviewAction: {
@@ -698,11 +1371,16 @@ export interface components {
             effect: components["schemas"]["Effect"];
             /**
              * Op Id
-             * @description The mask op whose span this stretch is in.
+             * @description The op whose mask this stretch is in: the mask op, or the op that added the standing rule.
              */
             op_id: string;
             /** Request Id */
             request_id: string;
+            /**
+             * Rule Id
+             * @description The standing rule (F-51) masking this stretch, or null for an explicit mask. A rule's stretch can be cut but not confirmed.
+             */
+            rule_id?: string | null;
         };
         /** ReviewReply */
         ReviewReply: {
@@ -751,6 +1429,17 @@ export interface components {
             time_range?: components["schemas"]["TimeRange"] | null;
         };
         /**
+         * RuleSource
+         * @description Which op and request added a standing rule, so the review queue and the UI can say where
+         *     a rule's mask came from (F-51).
+         */
+        RuleSource: {
+            /** Op Id */
+            op_id: string;
+            /** Request Id */
+            request_id: string;
+        };
+        /**
          * Segment
          * @description Same field names as F-09's ``SpeechSegment``; ``speaker`` comes with F-32.
          */
@@ -763,6 +1452,73 @@ export interface components {
             text: string;
             /** Words */
             words: components["schemas"]["Word"][];
+        };
+        /** Setting */
+        Setting: {
+            /** Value */
+            value: string | null;
+            /**
+             * Source
+             * @description Saved on this page, or set in the environment the server started with (then it can't be changed here). Null when unset.
+             */
+            source: ("settings" | "environment") | null;
+        };
+        /** SettingsReply */
+        SettingsReply: {
+            /** @description Planner model id; null means templates only. */
+            planner: components["schemas"]["Setting"];
+            /** Planner Options */
+            planner_options: components["schemas"]["ModelOption"][];
+            /** @description Description judge model; null means none chosen. */
+            judge: components["schemas"]["Setting"];
+            /** Judge Options */
+            judge_options: components["schemas"]["ModelOption"][];
+            /** @description The Ollama server for local models. */
+            ollama_url: components["schemas"]["Setting"];
+            /**
+             * Local Models Error
+             * @description Why the Ollama server's models couldn't be listed, when they couldn't.
+             */
+            local_models_error?: string | null;
+            /** Keys */
+            keys: {
+                [key: string]: components["schemas"]["KeyStatus"];
+            };
+            /**
+             * Model Backend
+             * @description VIBE_BACKEND: with 'stub' the judge is the colour stub, whatever is chosen.
+             * @enum {string}
+             */
+            model_backend: "stub" | "local" | "remote";
+            /** @description The thresholds the next analysis runs with. Changing one means analysing each video again (POST .../analysis); until then it keeps the boxes it has. */
+            vision: components["schemas"]["VisionReply"];
+        };
+        /** SettingsUpdate */
+        SettingsUpdate: {
+            /**
+             * Planner
+             * @description Planner model id; null for templates only.
+             */
+            planner?: string | null;
+            /**
+             * Judge
+             * @description Description judge model; null for none.
+             */
+            judge?: string | null;
+            /**
+             * Ollama Url
+             * @description Null for the default server.
+             */
+            ollama_url?: string | null;
+            /**
+             * Keys
+             * @description Keys to change: a key saves it, an empty string removes it, null or missing keeps it.
+             */
+            keys?: {
+                [key: string]: string | null;
+            };
+            /** @description The vision thresholds: null or missing keeps them; a null field inside goes back to its default. */
+            vision?: components["schemas"]["VisionSettings"] | null;
         };
         /** ShapeFrame */
         ShapeFrame: {
@@ -796,6 +1552,27 @@ export interface components {
             request_id: string;
         };
         /**
+         * SpeakerTurn
+         * @description One stretch of one speaker talking. Start included, end excluded.
+         */
+        SpeakerTurn: {
+            /**
+             * Start
+             * @description Source seconds.
+             */
+            start: number;
+            /**
+             * End
+             * @description Source seconds, excluded.
+             */
+            end: number;
+            /**
+             * Speaker
+             * @description e.g. "S2".
+             */
+            speaker: string;
+        };
+        /**
          * StepReport
          * @description One tool call as it ran.
          */
@@ -820,6 +1597,79 @@ export interface components {
             } | null;
             /** Ok */
             ok: boolean;
+        };
+        /** TargetReply */
+        TargetReply: {
+            /** Request Id */
+            request_id: string;
+            /**
+             * How
+             * @description picked: the clicked target; matched: an already followed target the box fills; followed: a new hand-drawn track.
+             * @enum {string}
+             */
+            how: "picked" | "matched" | "followed";
+            /** Track Id */
+            track_id: string;
+            /** Label */
+            label: string;
+            /** @description For a followed box: from its first keyframe to its last. */
+            followed?: components["schemas"]["TimeRange"] | null;
+            /**
+             * Lost Before
+             * @description Followed box: following back stopped here (lost, or the follow limit); null = it reached the clip's start.
+             */
+            lost_before?: number | null;
+            /**
+             * Lost After
+             * @description Followed box: following forward stopped here (lost, or the follow limit); null = it reached the clip's end.
+             */
+            lost_after?: number | null;
+            /**
+             * Reply
+             * @description What happened, in plain words.
+             */
+            reply: string;
+        };
+        /**
+         * TargetRequest
+         * @description A click (``point``) or drawn box (``box``) to mask now, with its effect.
+         */
+        TargetRequest: {
+            /**
+             * T
+             * @description Source time of the frame the user clicked or drew on.
+             */
+            t: number;
+            /**
+             * Point
+             * @description A click, normalized [x, y]: the target under it.
+             */
+            point?: [
+                number,
+                number
+            ] | null;
+            /**
+             * Box
+             * @description A drawn box, normalized [x1, y1, x2, y2]: what's in it.
+             */
+            box?: [
+                number,
+                number,
+                number,
+                number
+            ] | null;
+            /**
+             * Effect
+             * @default blur
+             * @enum {string}
+             */
+            effect: "blur" | "pixelate" | "box";
+            /**
+             * Label
+             * @description What a newly followed box is called, e.g. "person". Not used otherwise.
+             * @default object
+             */
+            label: string;
         };
         /**
          * TimeRange
@@ -875,6 +1725,18 @@ export interface components {
              * @description Active standing rules.
              */
             rules?: components["schemas"]["Rule"][];
+            /**
+             * Rule Provenance
+             * @description Per active rule id: the op and request that added it.
+             */
+            rule_provenance?: {
+                [key: string]: components["schemas"]["RuleSource"];
+            };
+            /**
+             * Clips
+             * @description A multi-clip project's clips in their current order, in project time (F-62). Empty: the project is one video. Every time in this state is project time.
+             */
+            clips?: components["schemas"]["ClipSpan"][];
         };
         /** Track */
         Track: {
@@ -903,6 +1765,12 @@ export interface components {
             /** Analysed */
             analysed: boolean;
             /**
+             * Outdated
+             * @description Analysed, but with other vision settings than the ones in Settings now (or a model comparison's): POST .../analysis runs it again with the current ones.
+             * @default false
+             */
+            outdated: boolean;
+            /**
              * Tracks
              * @description The cached analysis's tracks, then the project's hand-drawn ones.
              */
@@ -916,6 +1784,19 @@ export interface components {
             language: string | null;
             /** Segments */
             segments: components["schemas"]["Segment"][];
+        };
+        /** TrimRequest */
+        TrimRequest: {
+            /**
+             * Start
+             * @description Source seconds where the kept part starts.
+             */
+            start: number;
+            /**
+             * End
+             * @description Source seconds where it ends.
+             */
+            end: number;
         };
         /** ValidationError */
         ValidationError: {
@@ -960,6 +1841,70 @@ export interface components {
             fps: number;
             /** Has Audio */
             has_audio: boolean;
+        };
+        /** VisionNumbers */
+        VisionNumbers: {
+            /**
+             * Face Threshold
+             * @description YuNet's score threshold.
+             */
+            face_threshold: number;
+            /**
+             * Face Grow
+             * @description How much each YuNet box is grown around its centre.
+             */
+            face_grow: number;
+            /**
+             * Min Conf
+             * @description The tracker drops people and objects below this.
+             */
+            min_conf: number;
+            /**
+             * Uncertain Below
+             * @description Boxes under this are kept as uncertain.
+             */
+            uncertain_below: number;
+        };
+        /** VisionReply */
+        VisionReply: {
+            /** @description In use: saved here, else the defaults. */
+            values: components["schemas"]["VisionNumbers"];
+            /** @description D-022's tested values. */
+            defaults: components["schemas"]["VisionNumbers"];
+            /**
+             * Detectors From Env
+             * @description VIBE_VISION_DETECTORS is set, so it names the detectors and the face settings don't apply; the tracker settings still do.
+             */
+            detectors_from_env: boolean;
+        };
+        /**
+         * VisionSettings
+         * @description The thresholds the app's vision analysis runs with (D-022's defaults when unset).
+         *
+         *     Each one is part of the analysis's cache key, so changing one means analysing again: the
+         *     tracks made with the old values are never reused for the new ones.
+         */
+        VisionSettings: {
+            /**
+             * Face Threshold
+             * @description YuNet's score threshold: weaker faces are dropped.
+             */
+            face_threshold?: number | null;
+            /**
+             * Face Grow
+             * @description How much each YuNet box is grown, to cover the head.
+             */
+            face_grow?: number | null;
+            /**
+             * Min Conf
+             * @description The tracker drops people and objects below this.
+             */
+            min_conf?: number | null;
+            /**
+             * Uncertain Below
+             * @description Boxes under this are kept as uncertain (padded, reviewed).
+             */
+            uncertain_below?: number | null;
         };
         /** Word */
         Word: {
@@ -1065,6 +2010,70 @@ export interface operations {
             };
         };
     };
+    delete_project_api_projects__project_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    rename_project_api_projects__project_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProjectRename"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_video_api_projects__project_id__video_get: {
         parameters: {
             query?: never;
@@ -1083,6 +2092,108 @@ export interface operations {
                 };
                 content: {
                     "video/*": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reorder_clips_api_projects__project_id__clips_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClipOrder"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectDetail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    add_clip_api_projects__project_id__clips_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_add_clip_api_projects__project_id__clips_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectDetail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    remove_clip_api_projects__project_id__clips__clip_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                clip_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectDetail"];
                 };
             };
             /** @description Validation Error */
@@ -1180,6 +2291,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TimelineState"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_captions_api_projects__project_id__captions_get: {
+        parameters: {
+            query?: {
+                format?: "srt" | "vtt";
+                timing?: "output" | "source";
+            };
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The captions file. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/x-subrip": string;
+                    "text/vtt": string;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_speakers_api_projects__project_id__speakers_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Diarization"];
                 };
             };
             /** @description Validation Error */
@@ -1296,6 +2473,76 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HistoryReply"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    remove_masks_api_projects__project_id__masks_remove_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RemoveMasksBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HistoryReply"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    set_mask_effect_api_projects__project_id__masks_effect_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MaskEffectBody"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -1448,7 +2695,9 @@ export interface operations {
     };
     create_export_api_projects__project_id__exports_post: {
         parameters: {
-            query?: never;
+            query?: {
+                captions?: "none" | "burn";
+            };
             header?: never;
             path: {
                 project_id: string;
@@ -1558,6 +2807,323 @@ export interface operations {
                 };
                 content: {
                     "video/mp4": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_preview_api_projects__project_id__preview_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreviewReply"] | null;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    accept_preview_api_projects__project_id__preview_accept_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatReply"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reject_preview_api_projects__project_id__preview_reject_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatReply"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    trim_api_projects__project_id__trim_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TrimRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HistoryReply"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    add_target_api_projects__project_id__targets_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TargetRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TargetReply"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    correct_box_api_projects__project_id__masks_correct_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CorrectBoxRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CorrectBoxReply"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_settings_api_settings_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsReply"];
+                };
+            };
+        };
+    };
+    put_settings_api_settings_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SettingsUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsReply"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_cloud_api_projects__project_id__cloud_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudReply"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    put_cloud_api_projects__project_id__cloud_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CloudUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudReply"];
                 };
             };
             /** @description Validation Error */

@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import type { StepReport } from '../api/types'
+import type { PreviewReply, Selection, StepReport, TimelineState } from '../api/types'
 import type { ChatEntry } from '../state/session'
 import { Panel } from './Panel'
+import { PreviewBar } from './PreviewBar'
 import styles from './ChatPanel.module.css'
+import { formatTime, toScreen } from './timeline'
 
 const SUGGESTIONS = ['blur faces', 'cut the first 5 seconds', 'mute the first 5 seconds']
 
@@ -12,6 +14,7 @@ const STATUS_NOTE: Record<AgentStatus, string | null> = {
   applied: null,
   clarify: 'A question. Nothing was changed.',
   not_applied: 'Nothing was changed.',
+  preview: null, // the preview bar says it
 }
 
 const icon = (children: ReactNode) => (
@@ -27,6 +30,12 @@ const STATUS_ICON: Record<AgentStatus | 'error', ReactNode> = {
       <circle cx="12" cy="12" r="9" />
       <path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.4-1 .9-1 1.7" />
       <path d="M12 17h.01" />
+    </>,
+  ),
+  preview: icon(
+    <>
+      <path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12z" />
+      <circle cx="12" cy="12" r="2.6" />
     </>,
   ),
   not_applied: icon(
@@ -52,8 +61,16 @@ export function ChatPanel({
   undone,
   focusedRequest,
   className,
+  pending = null,
+  pendingError = null,
+  deciding = false,
+  selection = null,
+  state = null,
+  onClearSelection,
   onSend,
   onFocusRequest,
+  onAccept,
+  onReject,
 }: {
   entries: ChatEntry[]
   /** True until there's a project to edit. */
@@ -64,10 +81,25 @@ export function ChatPanel({
   undone?: ReadonlySet<string>
   focusedRequest?: string | null
   className?: string
+  /** A cut or keep waiting for a go-ahead: requests wait until it's applied or discarded. */
+  pending?: PreviewReply | null
+  /** Set when whether something waits couldn't be read: requests wait, Discard stays. */
+  pendingError?: string | null
+  /** True while applying or discarding it is in flight. */
+  deciding?: boolean
+  /** What the user pointed at in the player (F-66): sent with the next message. */
+  selection?: Selection | null
+  /** The timeline the player shows, so the pointed-at time reads on screen (after cuts), like
+   * the player's clock and chat requests (dry run 3, bug 4). */
+  state?: TimelineState | null
+  onClearSelection?: () => void
   onSend: (text: string) => void
   onFocusRequest?: (requestId: string | null) => void
+  onAccept?: () => void
+  onReject?: () => void
 }) {
   const [draft, setDraft] = useState('')
+  const waiting = !!pending || !!pendingError
   const input = useRef<HTMLInputElement>(null)
   const end = useRef<HTMLLIElement>(null)
 
@@ -104,7 +136,17 @@ export function ChatPanel({
           {busy && <li className={`${styles.agent} ${styles.pending}`}>{busy}</li>}
           <li ref={end} aria-hidden="true" />
         </ol>
-        {!disabled && (
+        {waiting && (
+          <PreviewBar
+            pending={pending}
+            error={pendingError}
+            busy={deciding}
+            onAccept={() => onAccept?.()}
+            onReject={() => onReject?.()}
+          />
+        )}
+        {/* Examples help a first request; after that they only take room from the conversation. */}
+        {!disabled && !waiting && entries.length === 0 && (
           <div className={styles.suggestions} aria-label="Examples">
             {SUGGESTIONS.map((text) => (
               <button
@@ -120,6 +162,20 @@ export function ChatPanel({
             ))}
           </div>
         )}
+        {selection && (
+          <div className={styles.pointed} role="status">
+            <span>
+              Pointing at {selection.box ? 'a box' : 'what you clicked'} at{' '}
+              {formatTime(state ? toScreen(state, selection.t) : selection.t)}. Say what to do
+              with it, like &ldquo;blur this&rdquo;.
+            </span>
+            {onClearSelection && (
+              <button type="button" aria-label="Stop pointing at it" onClick={onClearSelection}>
+                ×
+              </button>
+            )}
+          </div>
+        )}
         <form
           className={styles.form}
           onSubmit={(event) => {
@@ -133,19 +189,24 @@ export function ChatPanel({
           <input
             ref={input}
             aria-label="Request"
-            placeholder={disabled ? 'Upload a video first' : 'Tell the editor what to change'}
+            placeholder={
+              disabled
+                ? 'Upload a video first'
+                : waiting
+                  ? 'Apply or discard the preview first'
+                  : 'Tell the editor what to change'
+            }
             value={draft}
-            disabled={disabled}
+            disabled={disabled || waiting}
             onChange={(event) => setDraft(event.target.value)}
           />
-          <button type="submit" aria-label="Send" disabled={disabled || !!busy || !draft.trim()}>
+          <button type="submit" aria-label="Send" disabled={disabled || waiting || !!busy || !draft.trim()}>
             <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
               <path d="M12 19V5" />
               <path d="m5 12 7-7 7 7" />
             </svg>
           </button>
         </form>
-        <p className={styles.hint}>Enter sends. Press / to jump here.</p>
       </div>
     </Panel>
   )
@@ -169,7 +230,7 @@ function Message({
       <li className={`${styles.agent} ${styles.error}`} role="alert">
         <div className={styles.line}>
           {STATUS_ICON.error}
-          <span>{entry.text} Nothing was changed.</span>
+          <span>{withStop(entry.text)} Nothing was changed.</span>
         </div>
       </li>
     )
@@ -187,7 +248,7 @@ function Message({
     >
       <div className={styles.line}>
         {STATUS_ICON[entry.status]}
-        <span className={styles.text}>{entry.text}</span>
+        <span className={styles.text}>{withLinks(entry.text)}</span>
       </div>
       {note && <span className={styles.status}>{note}</span>}
       {entry.steps.length > 0 && (
@@ -213,4 +274,28 @@ function describeStep(step: StepReport): string {
   const call = `${step.tool}(${JSON.stringify(step.args)})`
   if (!step.ok) return `${call} → refused`
   return step.result ? `${call} → ${JSON.stringify(step.result)}` : call
+}
+
+/** A project file the server names in a reply: a generated look's preview (F-65). */
+const EXPORT_PATH = /(\/api\/projects\/[\w-]+\/exports\/[\w.-]+?\.mp4)/
+
+/** A reply with each preview path shown as a link that opens it, not a path to copy into the
+ * address bar (dry run 5, bug 3). Everything else stays plain text. */
+function withLinks(text: string): ReactNode {
+  const parts = text.split(EXPORT_PATH)
+  if (parts.length === 1) return text
+  return parts.map((part, i) =>
+    i % 2 === 1 ? (
+      <a key={i} href={part} target="_blank" rel="noopener noreferrer">
+        open the preview
+      </a>
+    ) : (
+      part
+    ),
+  )
+}
+
+/** End a server message with a full stop before the next sentence follows it. */
+function withStop(text: string): string {
+  return /[.!?…]$/.test(text.trimEnd()) ? text : `${text.trimEnd()}.`
 }
