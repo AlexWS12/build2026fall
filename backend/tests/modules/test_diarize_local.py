@@ -282,7 +282,7 @@ def test_cli_prints_the_cache_path_turns_and_talk_time(
     assert main([str(cli_env)]) == 0
     out = capsys.readouterr().out.splitlines()
 
-    assert out[0].endswith(f"{KIND}/{DiarizationAnalysis().key}.json")
+    assert Path(out[0]).parts[-2:] == (KIND, f"{DiarizationAnalysis().key}.json")
     assert out[1:4] == [
         "    0.50     2.00  S1",
         "    1.80     3.00  S2",

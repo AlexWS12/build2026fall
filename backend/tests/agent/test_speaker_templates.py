@@ -204,7 +204,9 @@ class FakeLlm:
         self.plans = list(plans)
         self.errors: list[str | None] = []
 
-    def plan(self, request: str, tools: object, error: str | None) -> Mapping[str, Any]:
+    def plan(
+        self, request: str, tools: object, error: str | None, history: object = ()
+    ) -> Mapping[str, Any]:
         self.errors.append(error)
         return self.plans.pop(0)
 

@@ -1785,6 +1785,64 @@ def test_export_with_a_speaker_mute_silences_their_turns_from_the_cached_diariza
     # AAC smears a few ms at each edge, so look inside each stretch.
     assert level(3.6, 5.9) < 0.01 and level(8.1, 9.4) < 0.01  # S2's turns are silent
     assert level(1.0, 3.4) > 0.1 and level(6.6, 7.9) > 0.1  # S1 alone still sounds
+    # S1 talks over S2 at 3.5-4.0, so S1 went quiet there too: the reply says so.
+    also = [i for i in made["issues"] if "also silenced" in i]
+    assert len(also) == 1 and "0:03.5" in also[0] and "0:04" in also[0]
+
+
+def _cache_fixture_diarization(storage: Storage, project_id: str) -> None:
+    from vibe.modules import write_json
+    from vibe.modules.diarize import KIND
+
+    sha256 = storage.open_project(project_id).info.video.sha256
+    write_json(
+        storage, sha256, KIND, "fixture-00000000", json.loads(DIARIZATION_FIXTURE.read_text())
+    )
+
+
+def test_speakers_are_the_cached_diarization(
+    client: TestClient, storage: Storage, long_clip: Path
+) -> None:
+    project_id = upload(client, long_clip)["project_id"]
+    _cache_fixture_diarization(storage, project_id)
+
+    response = client.get(f"/api/projects/{project_id}/speakers")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["speakers"] == ["S1", "S2"]
+    assert [(t["start"], t["end"], t["speaker"]) for t in body["turns"]][:2] == [
+        (0.5, 4.0, "S1"),
+        (3.5, 6.0, "S2"),
+    ]
+
+
+def test_speakers_of_a_video_never_diarized_is_404(client: TestClient, long_clip: Path) -> None:
+    project_id = upload(client, long_clip)["project_id"]
+
+    response = client.get(f"/api/projects/{project_id}/speakers")
+
+    assert response.status_code == 404
+    assert "no speaker turns" in response.json()["detail"]
+
+
+def test_speakers_with_two_cached_diarizations_is_503(
+    client: TestClient, storage: Storage, long_clip: Path
+) -> None:
+    from vibe.modules import write_json
+    from vibe.modules.diarize import KIND
+
+    project_id = upload(client, long_clip)["project_id"]
+    _cache_fixture_diarization(storage, project_id)
+    sha256 = storage.open_project(project_id).info.video.sha256
+    write_json(
+        storage, sha256, KIND, "fixture-11111111", json.loads(DIARIZATION_FIXTURE.read_text())
+    )
+
+    response = client.get(f"/api/projects/{project_id}/speakers")
+
+    # Speaker ids from two runs can't be mixed: unreadable, never one picked at random.
+    assert response.status_code == 503
 
 
 def test_export_with_a_speaker_mute_and_no_diarization_is_422(

@@ -12,6 +12,7 @@
     POST /api/projects/{id}/requests        a chat request: plan it, run it, reply
     GET  /api/projects/{id}/messages        the chat so far
     GET  /api/projects/{id}/state           the timeline state
+    GET  /api/projects/{id}/speakers        who spoke when (F-32), cached speaker turns
     GET  /api/projects/{id}/captions        subtitles (SRT or WebVTT) from the cached transcript
     GET  /api/projects/{id}/history         the requests in the log; what undo and redo would do
     POST /api/projects/{id}/undo, /redo     through the toolbox, like any other edit
@@ -374,7 +375,8 @@ class ExportReply(Model):
     url: str = Field(description="Where to GET the MP4.")
     duration: float = Field(description="Length of the output in seconds.")
     issues: list[str] = Field(
-        description="What the renderer masked more because of (a lost track, a missing one)."
+        description="What the renderer masked more because of (a lost track, a missing one), "
+        "and where muting a speaker also silenced someone talking over them (F-32)."
     )
 
 
@@ -937,6 +939,29 @@ def get_captions(
     )
 
 
+@router.get("/{project_id}/speakers")
+def get_speakers(project_id: str, storage: StorageDep) -> Diarization:
+    """Who spoke when (F-32): the video's cached speaker turns, ids ``S1..Sn`` in order of
+    first turn, in source time. The player uses them to preview speaker mutes, and the
+    transcript panel to label lines.
+
+    Cached only, never made here (``python -m vibe.modules.diarize``). 404 when there are none
+    (never diarized, or clips playing in another order than they were diarized in); 503 when
+    the cached result can't be used (corrupt, or several cached).
+    """
+    project = _open(storage, project_id)
+    try:
+        diarization = project_diarization(storage, project)
+    except ModuleError as e:
+        logger.warning("diarization for project %s can't be used: %s", project.id, e)
+        raise HTTPException(
+            status_code=503, detail="this video's speaker turns can't be read"
+        ) from e
+    if diarization is None:
+        raise HTTPException(status_code=404, detail="no speaker turns for this video yet")
+    return diarization
+
+
 @router.post("/{project_id}/transcript")
 def transcribe_project(project_id: str, storage: StorageDep) -> Transcript:
     """The video's transcript with word timestamps (F-31), from the cache or made now.
@@ -1251,6 +1276,12 @@ def create_export(project_id: str, storage: StorageDep) -> ExportReply:
                 f"({clock(state.source_to_output(i.first_seen))}–"
                 f"{clock(state.source_to_output(i.last_seen))})"
                 for i in result.issues
+            ]
+            + [
+                "muting a speaker also silenced someone talking over them "
+                f"({clock(state.source_to_output(iv.start))}–"
+                f"{clock(state.source_to_output(iv.end))})"
+                for iv in result.also_silenced
             ],
         )
 

@@ -21,6 +21,7 @@ from vibe.modules.diarize import (
     label_words,
     overlapped_seconds,
     overlaps,
+    project_diarization,
     speaker_at,
     speaker_id,
     speaker_spans,
@@ -229,3 +230,33 @@ def test_the_cache_kind_is_not_biometric() -> None:
     from vibe.modules.cache import is_biometric_kind
 
     assert not is_biometric_kind(KIND)
+
+
+# --- in a project (multi-clip projects, F-62) ----------------------------------------------
+
+
+def _project(video: VideoRef, made: list[str], now: list[str]) -> object:
+    """Just what ``project_diarization`` reads: the made order, the order now, the video."""
+    from types import SimpleNamespace
+
+    state = SimpleNamespace(clips=[SimpleNamespace(clip_id=c) for c in now])
+    info = SimpleNamespace(video=video, clips=[SimpleNamespace(clip_id=c) for c in made])
+    return SimpleNamespace(info=info, state=lambda: state)
+
+
+@pytest.mark.parametrize(
+    ("made", "now"), [([], []), (["c1", "c2"], ["c1", "c2"])], ids=["one video", "made order"]
+)
+def test_a_project_playing_its_video_uses_its_diarization(stored, d, made, now) -> None:
+    storage, video = stored
+    _cache(storage, video, "fixture-00000000", d.model_dump(mode="json"))
+    assert project_diarization(storage, _project(video, made, now)) == d  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("now", [["c2", "c1"], ["c1"]], ids=["reordered", "a clip removed"])
+def test_clips_in_another_order_have_no_diarization(stored, d, now) -> None:
+    # Another order plays another joined video: the turns' times would land on the wrong voice.
+    storage, video = stored
+    _cache(storage, video, "fixture-00000000", d.model_dump(mode="json"))
+    project = _project(video, ["c1", "c2"], now)
+    assert project_diarization(storage, project) is None  # type: ignore[arg-type]
