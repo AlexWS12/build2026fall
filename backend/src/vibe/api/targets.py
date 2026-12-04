@@ -224,6 +224,7 @@ def correct_box(project_id: str, body: CorrectBoxRequest, storage: StorageDep) -
                 status_code=500,
                 detail="couldn't save the box: the project's files can't be written",
             ) from e
+        reply = f"Moved the box on the {track.label} at {clock(screen(at))}. Undo puts it back."
         try:
             request_id = _move_masks(project, [*tracks, corrected], index.end, track, corrected)
         except Exception:
@@ -235,9 +236,7 @@ def correct_box(project_id: str, body: CorrectBoxRequest, storage: StorageDep) -
             track_id=corrected.track_id,
             replaces=track.track_id,
             t=at,
-            reply=(
-                f"Moved the box on the {track.label} at {clock(screen(at))}. Undo puts it back."
-            ),
+            reply=reply,
         )
 
 
@@ -328,8 +327,18 @@ class Resolved:
     """For a ``followed`` box: the hand-drawn tracks before it was saved, to take it back."""
 
     def take_back(self, project: Project) -> None:
-        """Remove a box followed for this request, when nothing ended up using it."""
+        """Remove a box followed for this request, when nothing ended up using it. A box a mask
+        in effect uses is kept, even if the request failed after writing it: a mask on a track
+        that's gone covers the whole frame (dry run 3, bug 1). Kept too if that can't be read."""
         if self.drawn_before is None:
+            return
+        try:
+            masked = project.state().masks.get(self.track.track_id)
+        except (OSError, ValueError):
+            logger.exception("reading the timeline of project %s failed", project.id)
+            return
+        if masked:
+            logger.warning("kept drawn track %s: a mask uses it", self.track.track_id)
             return
         try:
             project.save_user_tracks(self.drawn_before)
@@ -440,6 +449,16 @@ def _follow(
     except (VideoError, OSError, ValueError) as e:
         logger.exception("following a box in project %s failed", project.id)
         raise HTTPException(status_code=500, detail="couldn't read this project's video") from e
+    if len(followed.track.keyframes) < 2:
+        # Dry run 3, bug 1: lost on the very frame it was drawn (a flat background). Nothing is
+        # saved or masked; the user is told, so it isn't quietly left unmasked either.
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "I lost your box straight away, so I couldn't follow it; draw the box around "
+                "something with more texture"
+            ),
+        )
     try:
         drawn = project.user_tracks()
         project.save_user_tracks([*drawn, followed.track])
@@ -479,6 +498,19 @@ def _mask(
         args["while_tracked"] = True
     call = ToolCall(step_id="s1", tool="mask_targets", args=args)
     request_id = new_id("r")
+    # The reply is built before the mask is written: once it is, nothing may fail, or the route
+    # would take the drawn track back from under a written mask (dry run 3, bug 1).
+    first, last = track.keyframes[0].t, track.keyframes[-1].t
+    reply = TargetReply(
+        request_id=request_id,
+        how=how,
+        track_id=track.track_id,
+        label=track.label,
+        followed=TimeRange(start=first, end=last) if how == "followed" and last > first else None,
+        lost_before=lost[0],
+        lost_after=lost[1],
+        reply=_say(how, track, body.effect, lost, capped, on_screen(project)),
+    )
     try:
         done = execute_plan(
             Plan(calls=(call,)),
@@ -499,17 +531,7 @@ def _mask(
         reason = (done.error or "the edit was refused").removeprefix("add_mask: ")
         reason = reason.removeprefix("mask_targets: ")
         raise HTTPException(status_code=400, detail=reason)
-    first, last = track.keyframes[0].t, track.keyframes[-1].t
-    return TargetReply(
-        request_id=request_id,
-        how=how,
-        track_id=track.track_id,
-        label=track.label,
-        followed=TimeRange(start=first, end=last) if how == "followed" else None,
-        lost_before=lost[0],
-        lost_after=lost[1],
-        reply=_say(how, track, body.effect, lost, capped, on_screen(project)),
-    )
+    return reply
 
 
 ToScreen = Callable[[float], float]
@@ -564,9 +586,9 @@ def _where_it_stopped(
 ) -> str:
     text = ""
     sides = (("before", lost[0], capped[0]), ("after", lost[1], capped[1]))
-    stops = [(side, to_screen(at), limit) for side, at, limit in sides if at is not None]
-    limited = [f"{side} {clock(at)}" for side, at, limit in stops if limit]
-    gone = [f"{side} {clock(at)}" for side, at, limit in stops if not limit]
+    seen = [(side, to_screen(at), limit) for side, at, limit in sides if at is not None]
+    limited = [f"{side} {clock(at)}" for side, at, limit in seen if limit]
+    gone = [f"{side} {clock(at)}" for side, at, limit in seen if not limit]
     stops = []
     if limited:
         stops.append(f"stopped following it {' and '.join(limited)}")

@@ -460,3 +460,72 @@ def test_one_track_per_correction_family_is_current() -> None:
     assert ids(targets.current_tracks(tracks, {"trk_1"})) == ["trk_1", "trk_2"]  # after an undo
     assert ids(targets.current_tracks(tracks, set())) == ["trk_2", "trk_1.fix_b"]
     assert ids(targets.current_tracks(tracks[:2], set())) == ["trk_1", "trk_2"]
+
+
+# --- Dry run 3, bug 1: a box lost straight away must not leave a mask on a missing track -----
+
+
+@pytest.fixture(scope="module")
+def flat_clip(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Three seconds of flat grey: nothing for the follower to hold on to."""
+    grey = np.full((H, W, 3), 90, dtype=np.uint8)
+    return _write(tmp_path_factory.mktemp("clips") / "flat.mp4", [grey] * (FPS * SECONDS))
+
+
+def test_a_box_lost_straight_away_is_refused_and_writes_nothing(
+    client: TestClient, storage: Storage, flat_clip: Path
+) -> None:
+    project_id = upload(client, flat_clip)["project_id"]
+    before = log_bytes(storage, project_id)
+
+    response = target(client, project_id, t=1.0, box=[0.3, 0.3, 0.6, 0.7])
+
+    # Was a 500 "Nothing was changed" after the add_mask was written, with the drawn track taken
+    # back: a mask on a missing track, so the whole frame was blurred.
+    assert response.status_code == 400, response.text
+    assert "lost your box straight away" in response.json()["detail"]
+    assert log_bytes(storage, project_id) == before
+    assert get(client, project_id, "state")["masks"] == {}
+    assert storage.open_project(project_id).user_tracks() == []
+
+
+def test_a_one_keyframe_follow_is_refused_whatever_the_clip(
+    client: TestClient, storage: Storage, target_clip: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vibe.contract import Track
+    from vibe.modules.vision.follow import Followed
+
+    def lost_at_once(path, t, box, *, track_id, label, **kwargs) -> Followed:  # noqa: ANN001
+        key = Keyframe(t=t, box=tuple(box), conf=1.0, state="user")
+        track = Track(track_id=track_id, label=label, source="user", keyframes=[key])
+        return Followed(track, lost_before=t, lost_after=t)
+
+    monkeypatch.setattr(targets, "follow_box", lost_at_once)
+    project_id = upload(client, target_clip)["project_id"]
+    before = log_bytes(storage, project_id)
+
+    response = target(client, project_id, t=1.0, box=at(20))
+
+    assert response.status_code == 400, response.text
+    assert log_bytes(storage, project_id) == before
+    assert storage.open_project(project_id).user_tracks() == []
+
+
+def test_a_failure_after_the_mask_is_written_keeps_the_drawn_track(
+    client: TestClient, storage: Storage, target_clip: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = targets.execute_plan
+
+    def written_then_broken(*args: object, **kwargs: object) -> None:
+        real(*args, **kwargs)
+        raise OSError("disk full")
+
+    monkeypatch.setattr(targets, "execute_plan", written_then_broken)
+    project_id = upload(client, target_clip)["project_id"]
+
+    response = target(client, project_id, t=1.0, box=at(20))
+
+    assert response.status_code == 500
+    [masked] = [k for k, v in get(client, project_id, "state")["masks"].items() if v]
+    # The mask is in effect, so its track stays: taking it back would blur the whole frame.
+    assert [t.track_id for t in storage.open_project(project_id).user_tracks()] == [masked]
