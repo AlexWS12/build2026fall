@@ -1862,6 +1862,99 @@
         ],
         "title": "AudioFilterSpan"
       },
+      "BackgroundEffect": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "blur",
+              "color"
+            ],
+            "title": "Type"
+          },
+          "strength": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Strength",
+            "description": "Blur only: 0 = lightest, 1 = strongest. Null = default."
+          },
+          "color": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^#[0-9a-f]{6}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Color",
+            "description": "Color only: \"#rrggbb\", e.g. \"#000000\"."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "type"
+        ],
+        "title": "BackgroundEffect",
+        "description": "What happens to the background (everything but the people) in a background edit (F-63).\n\n``blur`` softens it, like a camera's portrait mode; ``color`` replaces it with one flat\ncolour (black to black it out, green for a green screen). The renderer owns what each looks\nlike. It is a look, not a privacy mask: the people it keeps stay as they are."
+      },
+      "BackgroundSpan": {
+        "properties": {
+          "start": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Start"
+          },
+          "end": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End",
+            "description": "Null means until the end of the video."
+          },
+          "op_id": {
+            "type": "string",
+            "title": "Op Id"
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id"
+          },
+          "keep": {
+            "type": "string",
+            "title": "Keep"
+          },
+          "effect": {
+            "$ref": "#/components/schemas/BackgroundEffect"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "start",
+          "op_id",
+          "request_id",
+          "keep",
+          "effect"
+        ],
+        "title": "BackgroundSpan",
+        "description": "Where the background is changed (F-63, ``set_background``): everything except the\ndetections labelled ``keep`` gets ``effect``."
+      },
       "Body_add_clip_api_projects__project_id__clips_post": {
         "properties": {
           "file": {
@@ -3878,7 +3971,7 @@
           "schema_version": {
             "type": "integer",
             "title": "Schema Version",
-            "default": 2
+            "default": 3
           },
           "masks": {
             "additionalProperties": {
@@ -3947,6 +4040,14 @@
             "type": "array",
             "title": "Looks",
             "description": "Generated whole-frame looks (F-65, schema_version 2), in the order they run: log order, then by start. Each runs on the result of the ones before it."
+          },
+          "background": {
+            "items": {
+              "$ref": "#/components/schemas/BackgroundSpan"
+            },
+            "type": "array",
+            "title": "Background",
+            "description": "Where the background (everything but the people) is changed (F-63, schema_version 3), sorted by start. Spans never overlap: later ops win."
           },
           "clips": {
             "items": {

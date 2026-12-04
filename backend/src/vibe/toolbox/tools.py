@@ -28,13 +28,14 @@ from vibe.contract import (
     RemoveMask,
     RemoveRule,
     Rule,
+    SetBackground,
     SetEffect,
     TimeRange,
     Track,
     Undo,
     Unmute,
 )
-from vibe.contract.common import Effect, Model
+from vibe.contract.common import HEX_COLOR, BackgroundEffect, Effect, Model
 from vibe.contract.state import Span
 from vibe.toolbox.context import DescriberError, ToolContext, TopicJudgeError
 from vibe.toolbox.spec import ToolError
@@ -1413,6 +1414,106 @@ def remove_rule(args: RemoveRuleArgs, ctx: ToolContext) -> RemoveRuleResult:
     ]
     removed = [r.time_range or TimeRange(start=0, end=None) for r in rules]
     return RemoveRuleResult(op_ids=_write("remove_rule", ops, ctx).op_ids, removed=removed)
+
+
+# --- Background (F-63) ----------------------------------------------------------------------
+
+BACKGROUND_COLORS: dict[str, str] = {
+    "black": "#000000",
+    "white": "#ffffff",
+    "gray": "#808080",
+    "grey": "#808080",
+    "green": "#00b140",
+    "blue": "#0047bb",
+    "red": "#ff0000",
+    "yellow": "#ffff00",
+    "orange": "#ff8000",
+    "purple": "#800080",
+    "pink": "#ff69b4",
+}
+"""Colour names the planner turns into ``#rrggbb`` for ``change_background``, and the reply turns
+back. Green and blue are the usual chroma-key colours, so "a green screen" keys in an editor."""
+
+KEEP_LABEL = "person"
+"""Who a background edit keeps as they are: the people the analysis found."""
+
+
+class ChangeBackgroundArgs(Model):
+    effect: Literal["blur", "color"] = Field(
+        description='"blur" softens the background; "color" replaces it with one colour.'
+    )
+    color: str | None = Field(
+        default=None,
+        pattern=HEX_COLOR,
+        description='For "color": "#rrggbb", e.g. "#000000" to black it out, "#00b140" for a '
+        "green screen. Null for blur.",
+    )
+    strength: float | None = Field(
+        default=None,
+        ge=0,
+        le=1,
+        description="For blur: 0 = lightest, 1 = strongest; null = default.",
+    )
+    time_range: TimeRange | None = Field(default=None, description="Null = the whole clip.")
+
+
+class RestoreBackgroundArgs(Model):
+    time_range: TimeRange | None = Field(
+        default=None, description="Where to bring the original background back; null = everywhere."
+    )
+
+
+def _people_found(tool: str, ctx: ToolContext) -> None:
+    """Refuse a background edit where the people can't be told apart from the background: no
+    analysis, or no person a detector found (hand-drawn boxes don't count). The renderer refuses
+    the same, so nothing is written that couldn't be exported."""
+    if ctx.tracks is None:
+        raise ToolError(
+            f"{tool}: this video hasn't been analysed, so I can't tell the people from the "
+            "background; analyse it first"
+        )
+    if not any(t.label == KEEP_LABEL and t.source == "detector" for t in ctx.tracks):
+        raise ToolError(
+            f"{tool}: no person was detected in this video, so I can't tell the people from the "
+            "background; if it was analysed for faces only, re-analyse it with a person detector"
+        )
+
+
+def change_background(args: ChangeBackgroundArgs, ctx: ToolContext) -> EditResult:
+    """Change everything except the people over a range (F-63): blur it, or replace it with a
+    colour. The people (every person track from the analysis) stay as they are. One op, so undo
+    takes it back; a later change paints over an earlier one where they overlap."""
+    _people_found("change_background", ctx)
+    effect = BackgroundEffect(type=args.effect, color=args.color, strength=args.strength)
+    op = SetBackground(
+        request_id=ctx.request_id,
+        source=ctx.source,
+        keep=KEEP_LABEL,
+        effect=effect,
+        time_range=args.time_range,
+    )
+    return _write("change_background", [op], ctx)
+
+
+def restore_background(args: RestoreBackgroundArgs, ctx: ToolContext) -> EditResult:
+    """Bring the original background back over a range. Unlike undo, it can take back part of a
+    change, or one an earlier request made. Refused where the background isn't changed, so it
+    never reports success for an edit that changes nothing."""
+    if ctx.log is None:
+        raise ToolError("restore_background: needs a timeline to write to")
+    with _timeline_errors("restore_background"):
+        changed = [s for s in ctx.log.state().background if _overlaps(s, args.time_range)]
+    if not changed:
+        where = "anywhere" if args.time_range is None else f"from {_range(args.time_range)}"
+        raise ToolError(f"restore_background: the background isn't changed {where}")
+    op = SetBackground(
+        request_id=ctx.request_id,
+        source=ctx.source,
+        keep=KEEP_LABEL,
+        effect=None,
+        time_range=args.time_range,
+    )
+    return _write("restore_background", [op], ctx)
 
 
 HistoryCount = Annotated[int, Field(ge=1)] | Literal["all"]

@@ -55,6 +55,26 @@ def test_wanted_keyframes_are_the_span_plus_one_each_side() -> None:
     assert wanted_keyframes(masked("trk_b"), t) == []
 
 
+def test_a_background_edit_wants_the_kept_people_in_its_spans() -> None:
+    """F-63: the people a background edit keeps are segmented too, by label, during its spans."""
+    from vibe.contract import BackgroundEffect, SetBackground
+
+    log = OpLog()
+    log.append(
+        SetBackground(
+            request_id="r_1",
+            source="agent",
+            effect=BackgroundEffect(type="blur"),
+            time_range=TimeRange(start=0.35, end=0.55),
+        )
+    )
+    person = track("trk_a")
+    dog = track("trk_d").model_copy(update={"label": "dog"})
+    times = [k.t for k in wanted_keyframes(log.state(), person)]
+    assert times == pytest.approx([0.3, 0.4, 0.5, 0.6])
+    assert wanted_keyframes(log.state(), dog) == []
+
+
 def test_uncertain_keyframes_get_no_mask() -> None:
     t = track("trk_a", ["detected", "uncertain"] + ["detected"] * 8)
     times = [k.t for k in wanted_keyframes(masked("trk_a", end=0.3), t)]
