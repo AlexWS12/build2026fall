@@ -25,6 +25,7 @@ from vibe.storage import Project, Storage
 from vibe.toolbox import (
     TOOLS,
     Describer,
+    IdentityMatcher,
     Loudness,
     Returns,
     ToolContext,
@@ -200,6 +201,7 @@ def execute_plan(
     describer: Describer | None = None,
     topics: TopicJudge | None = None,
     loudness: Loudness | None = None,
+    identity: IdentityMatcher | None = None,
     registry: Mapping[str, ToolSpec] = TOOLS,
     screen_time: bool | None = None,
     commit: bool = True,
@@ -216,7 +218,8 @@ def execute_plan(
     looks at the video for ``find_by_description`` (F-13); without one that step fails too.
     ``diarization`` is who spoke when (F-32); without one a speaker mute fails.
     ``topics`` reads the transcript for ``find_topic`` (F-21), the same way, and ``loudness``
-    hears the video for ``find_silences`` (F-23). ``selection`` is the
+    hears the video for ``find_silences`` (F-23). ``identity`` checks tracks against an
+    enrolled face for ``tracks_not_matching_identity`` (F-52). ``selection`` is the
     tracks the user pointed at (F-66): with it, ``selected_targets`` joins ``registry``.
     ``clip_ids``: the clip order "clip 2" is counted in (``move_clip``, ``remove_clip``); by
     default the timeline's order before the plan runs, so every call counts the same clips.
@@ -253,6 +256,7 @@ def execute_plan(
         topics=topics,
         selection=selection,
         loudness=loudness,
+        identity=identity,
     )
     screen = (
         ScreenTime(start, duration)
@@ -348,6 +352,7 @@ def execute_request(
     """
     from vibe.modules import ModuleError
     from vibe.modules.diarize import project_diarization
+    from vibe.modules.identity.offline import project_identity
     from vibe.modules.loudness import ProjectLoudness
     from vibe.modules.transcribe import project_transcript
     from vibe.modules.vision import CacheError, project_describer, project_tracks
@@ -404,6 +409,9 @@ def execute_request(
         registry=registry,
         # Measured only if find_silences asks ("cut the silences"), then cached per video.
         loudness=ProjectLoudness(storage, project, state),
+        # "Everyone except me" (F-52): faces checked on this machine against the enrolled one,
+        # only if a request asks; verdicts cached in the local identity folder (D-017).
+        identity=project_identity(storage, project),
     )
     if not done.ok and unusable:
         failed = done.steps[-1].tool

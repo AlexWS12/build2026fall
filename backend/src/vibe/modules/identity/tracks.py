@@ -28,7 +28,7 @@ the rest. They need measuring on consented clips (``vibe.benchmark``) before any
 them. Embeddings are compared in memory and dropped (D-017).
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -100,6 +100,60 @@ def in_head(face: Box, person: Box, head: float) -> bool:
     return px1 <= cx <= px2 and py1 <= cy <= py1 + (py2 - py1) * head
 
 
+def score_verdict(score: float, settings: MatchSettings) -> Verdict:
+    """A cosine similarity with the template as a verdict: at least ``accept`` is a match,
+    below ``reject`` is someone else, anything in between is unsure."""
+    if score >= settings.accept:
+        return "match"
+    if score < settings.reject:
+        return "no_match"
+    return "unsure"
+
+
+def face_verdict(
+    embedder: Embedder,
+    template: Template,
+    image: np.ndarray,
+    box: Box,
+    state: str,
+    settings: MatchSettings,
+) -> Verdict:
+    """One face box of one RGB frame checked against the template. A keyframe no model saw
+    (``state`` other than ``detected``) or a face the embedder can't use is unsure. Live mode
+    (``IdentityLabeler``) and videos (``offline``) check faces with this."""
+    vector = None if state != "detected" else embedder.embed(image, box)
+    if vector is None:
+        return "unsure"
+    return score_verdict(float(vector @ template.vector), settings)
+
+
+def pair_faces(
+    faces: Mapping[str, tuple[Box, Verdict]], people: Mapping[str, Box], head: float
+) -> dict[str, Verdict]:
+    """Each person's verdict on one frame, from the face in their head area (see the module
+    docstring): ``faces`` and ``people`` are the face and person boxes on that frame by track
+    id. A person with no face in their head area gets no entry (no evidence either way); two
+    or more faces there is ``no_match``; a match whose face is also in another person's head
+    area is ``unsure``."""
+    homes = {
+        face_id: [pid for pid, pbox in people.items() if in_head(fbox, pbox, head)]
+        for face_id, (fbox, _) in faces.items()
+    }
+    out: dict[str, Verdict] = {}
+    for person_id in people:
+        inside = [face_id for face_id, home in homes.items() if person_id in home]
+        if not inside:
+            continue  # no face seen on this person this time: no evidence either way
+        if len(inside) > 1:
+            out[person_id] = "no_match"  # two faces in one head area
+            continue
+        verdict = faces[inside[0]][1]
+        if verdict == "match" and len(homes[inside[0]]) > 1:
+            verdict = "unsure"  # the face could belong to either person
+        out[person_id] = verdict
+    return out
+
+
 @dataclass
 class IdentityStats:
     checks: int = 0
@@ -131,17 +185,7 @@ class IdentityLabeler:
 
     def _verdict(self, image: np.ndarray, box: Box, state: str) -> Verdict:
         self.stats.checks += 1
-        vector = None if state != "detected" else self._embedder.embed(image, box)
-        if vector is None:
-            verdict: Verdict = "unsure"
-        else:
-            score = float(vector @ self._template.vector)
-            if score >= self._settings.accept:
-                verdict = "match"
-            elif score < self._settings.reject:
-                verdict = "no_match"
-            else:
-                verdict = "unsure"
+        verdict = face_verdict(self._embedder, self._template, image, box, state, self._settings)
         if verdict == "match":
             self.stats.matches += 1
         elif verdict == "no_match":
@@ -170,21 +214,7 @@ class IdentityLabeler:
             elif track.label == "person":
                 people[track.track_id] = key.box
 
-        head = self._settings.head
-        homes = {
-            face_id: [pid for pid, pbox in people.items() if in_head(fbox, pbox, head)]
-            for face_id, (fbox, _) in faces.items()
-        }
-        for person_id in people:
-            inside = [face_id for face_id, home in homes.items() if person_id in home]
-            if not inside:
-                continue  # no face seen on this person this time: no evidence either way
-            if len(inside) > 1:
-                self._add(person_id, "no_match", t)  # two faces in one head area
-                continue
-            verdict = faces[inside[0]][1]
-            if verdict == "match" and len(homes[inside[0]]) > 1:
-                verdict = "unsure"  # the face could belong to either person
+        for person_id, verdict in pair_faces(faces, people, self._settings.head).items():
             self._add(person_id, verdict, t)
 
         live = {track.track_id for track in tracks}
@@ -219,4 +249,13 @@ class IdentityLabeler:
         return out
 
 
-__all__ = ["IdentityLabeler", "IdentityStats", "MatchSettings", "Verdict", "in_head"]
+__all__ = [
+    "IdentityLabeler",
+    "IdentityStats",
+    "MatchSettings",
+    "Verdict",
+    "face_verdict",
+    "in_head",
+    "pair_faces",
+    "score_verdict",
+]
