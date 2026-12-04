@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { defaultClient, type ApiClient } from './api'
-import type { ProjectInfo, TimelineState } from './api/types'
+import type { Diarization, ProjectInfo, TimelineState } from './api/types'
 import styles from './App.module.css'
 import { ChatPanel } from './components/ChatPanel'
 import { Landing } from './components/Landing'
@@ -130,6 +130,7 @@ function App({ api = defaultClient }: { api?: ApiClient }) {
   // A multi-clip project's length is its clips', which an undo of a clip change moves too.
   const clipsEnd = project.timeline.clips?.at(-1)?.end
   const duration = clipsEnd ?? (video.duration || measuredDuration)
+  const speakers = speakersInPlay(project.speakers ?? null, info, project.timeline)
   const activity = session.status === 'open' ? busyLabel(session) : null
   const targets = project.tracks.length
   // A waiting cut or keep is shown as if applied, in the player and on the timeline (F-44).
@@ -220,6 +221,7 @@ function App({ api = defaultClient }: { api?: ApiClient }) {
           state={shown}
           tracks={project.tracks}
           analysed={project.analysed}
+          speakers={speakers}
           highlight={hoveredTrack}
           className={styles.player}
           handle={player}
@@ -268,6 +270,7 @@ function App({ api = defaultClient }: { api?: ApiClient }) {
           <TranscriptPanel
             className={styles.sidePanel}
             transcript={project.transcript}
+            speakers={speakers}
             // The server holds the project busy while Whisper runs, like any other activity.
             disabled={!canSend(session)}
             busy={project.activity.kind === 'transcribing'}
@@ -300,6 +303,21 @@ function App({ api = defaultClient }: { api?: ApiClient }) {
       </main>
     </div>
   )
+}
+
+/**
+ * The video's speaker turns (F-32) while they fit what plays: always for one video, and for
+ * clips only in the order they were made in. Another order is another joined video, so the
+ * turns would land on the wrong voices (the server gives none for it either).
+ */
+function speakersInPlay(
+  speakers: Diarization | null,
+  info: ProjectInfo,
+  timeline: TimelineState,
+): Diarization | null {
+  if (!speakers || !timeline.clips?.length) return speakers
+  const made = (info.clips ?? []).map((c) => c.clip_id).join(',')
+  return timeline.clips.map((c) => c.clip_id).join(',') === made ? speakers : null
 }
 
 /** The Clips lane: the clips in the timeline's current order, named by their files. */

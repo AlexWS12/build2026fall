@@ -10,6 +10,7 @@ from vibe.contract.common import Source
 if TYPE_CHECKING:
     # Type checkers only: importing the module loads media code (av, numpy), and planning
     # shouldn't need that.
+    from vibe.modules.diarize import Diarization
     from vibe.modules.transcribe import Transcript
 
 
@@ -86,6 +87,9 @@ class ToolContext:
     means the video hasn't been analysed; ``[]`` means it was and nothing was found."""
     transcript: "Transcript | None" = None
     """The video's transcript (F-31), for ``find_speech``. ``None``: never transcribed."""
+    diarization: "Diarization | None" = None
+    """Who spoke when (F-32), for muting one speaker. ``None``: never diarized, so a speaker
+    mute is refused rather than guessed."""
     describer: Describer | None = None
     """Answers ``find_by_description`` (F-13). ``None`` means nothing here can look at the
     video, so a description request fails instead of guessing."""

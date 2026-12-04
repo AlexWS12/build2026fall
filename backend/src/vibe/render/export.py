@@ -25,7 +25,14 @@ from av.video.stream import VideoStream
 from vibe.contract import TimelineState, Track
 from vibe.modules import denoise, isolate_voice
 from vibe.modules.denoise import NoiseProfile, ProfileSource, learn_noise_from_file
-from vibe.render.audio import FilterMix, apply_audio_edits, check_audio, filter_spans
+from vibe.modules.diarize import Diarization, Interval
+from vibe.render.audio import (
+    FilterMix,
+    apply_audio_edits,
+    check_audio,
+    filter_spans,
+    resolve_speaker_mutes,
+)
 from vibe.render.errors import NothingToRender, RenderError, UnsupportedEdit
 from vibe.render.frame import FrameRenderer, RenderIssue, check_rule_coverage
 from vibe.render.mask_report import MaskAudit, audit_masks
@@ -63,6 +70,12 @@ class RenderResult:
     rules, so it can be false with no issues: a lost stretch too short to reach a frame is here
     but not in ``issues``. Standing rules are audited over each track they mask; a rule that
     reaches export has always been audited, so ``rules_not_audited`` is empty."""
+    also_silenced: tuple[Interval, ...] = ()
+    """Where muting a speaker also silenced someone they talk over (F-32), in source time."""
+
+    @property
+    def also_silenced_seconds(self) -> float:
+        return sum(iv.end - iv.start for iv in self.also_silenced)
 
 
 def export(
@@ -71,6 +84,7 @@ def export(
     tracks: Iterable[Track],
     out_path: str | Path,
     noise_profile: ProfileSource | None = None,
+    diarization: Diarization | None = None,
     *,
     analysed: bool | None = None,
 ) -> RenderResult:
@@ -78,7 +92,9 @@ def export(
 
     ``noise_profile(sample_rate, layout)`` gives the noise profile for audio filters, e.g. from
     the analysis cache (``cached_noise_profile``). Without it, export learns one from ``source``
-    first, which reads the sound twice.
+    first, which reads the sound twice. ``diarization`` is who spoke when (F-32), needed when
+    the timeline mutes a speaker: their mutes cover their turns, overlaps included, and the
+    result's ``also_silenced`` says where that silenced someone else too.
 
     ``analysed`` says whether ``tracks`` come from an analysis of ``source``. Standing rules need
     it to be ``True``, and every rule's label must have been detected at least once
@@ -95,7 +111,9 @@ def export(
     if source.exists() and out_path.exists() and out_path.samefile(source):
         raise RenderError(f"{out_path} is the source video: exporting there would overwrite it")
     tracks = list(tracks)  # read twice below, and it may be a generator
-    check_audio(state)
+    check_audio(state, diarization)
+    speaker_mutes = resolve_speaker_mutes(state, diarization)
+    state = speaker_mutes.state  # from here on, every mute silences all the audio
     renderer = FrameRenderer(state, tracks, analysed=analysed)
     check_rule_coverage(state, tracks)
     info = probe(source)
@@ -115,7 +133,9 @@ def export(
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
-    return RenderResult(out_path, frames, duration, tuple(renderer.issues), audit)
+    return RenderResult(
+        out_path, frames, duration, tuple(renderer.issues), audit, speaker_mutes.also_silenced
+    )
 
 
 def _profile(

@@ -1,4 +1,12 @@
-import type { Box, Effect, Rule, TimelineState, TimeRange, Track } from '../api/types'
+import type {
+  Box,
+  Diarization,
+  Effect,
+  Rule,
+  TimelineState,
+  TimeRange,
+  Track,
+} from '../api/types'
 
 // What the edits look and sound like at one moment, worked out in the browser so the player
 // can preview them without a render. It follows the renderer's rules where they matter for
@@ -109,9 +117,45 @@ function ruleMasks(rule: Rule, tracks: Track[], t: number, analysed: boolean): P
 export const cutAt = (state: TimelineState, t: number): TimeRange | null =>
   state.cuts.find((cut) => inRange(cut, t)) ?? null
 
-/** True when all audio is muted at source time `t`. */
-export const mutedAt = (state: TimelineState, t: number): boolean =>
-  state.mutes.some((mute) => mute.speaker === null && inRange(mute, t))
+/**
+ * True when the sound is muted at source time `t`: by an all-audio mute, or by a speaker mute
+ * (F-32) while that speaker talks, as the renderer resolves it (render/audio.py). The voices
+ * can't be pulled apart, so whoever talks over a muted speaker goes quiet too, as in the
+ * export. Without `speakers` a speaker mute plays unmuted here; the export refuses it.
+ */
+export const mutedAt = (
+  state: TimelineState,
+  t: number,
+  speakers: Diarization | null = null,
+): boolean =>
+  state.mutes.some(
+    (mute) =>
+      inRange(mute, t) &&
+      (mute.speaker === null ||
+        (speakers?.turns.some(
+          (turn) => turn.speaker === mute.speaker && t >= turn.start && t < turn.end,
+        ) ??
+          false)),
+  )
+
+/** The speaker who talks most during `[start, end)`, e.g. "S2", or null when nobody does. */
+export function speakerOf(
+  speakers: Diarization | null,
+  start: number,
+  end: number,
+): string | null {
+  if (!speakers) return null
+  const talk = new Map<string, number>()
+  for (const turn of speakers.turns) {
+    const overlap = Math.min(turn.end, end) - Math.max(turn.start, start)
+    if (overlap > 0) talk.set(turn.speaker, (talk.get(turn.speaker) ?? 0) + overlap)
+  }
+  let best: string | null = null
+  for (const [speaker, seconds] of talk) {
+    if (best === null || seconds > (talk.get(best) ?? 0)) best = speaker
+  }
+  return best
+}
 
 /** How long the export will be: the source without its cuts. Cuts in the state never overlap. */
 export function outputDuration(state: TimelineState, duration: number): number {

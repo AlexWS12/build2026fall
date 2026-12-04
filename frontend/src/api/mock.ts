@@ -183,6 +183,10 @@ export function createMockClient({ delayMs = 300 }: { delayMs?: number } = {}): 
       await wait(delayMs)
       throw unavailable('Export')
     },
+    async getSpeakers() {
+      await wait(delayMs)
+      return null // the demo video was never diarized
+    },
     async transcribe() {
       await wait(delayMs)
       const word = (text: string, start: number, end: number) => ({

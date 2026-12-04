@@ -4,6 +4,7 @@ undo, tracks and analysis, export, the chat, one request at a time.
 The test clips are encoded with PyAV, so these tests don't need the ffmpeg CLI.
 """
 
+import json
 import re
 import tempfile
 from collections.abc import Iterator
@@ -1744,6 +1745,160 @@ def test_hand_edits_stay_in_source_time(client: TestClient, long_clip: Path) -> 
     cuts = client.get(f"{base}/state").json()["cuts"]
     # Kept 4-8 of the original as sent; read on screen it would have been 7-..., not this.
     assert [(c["start"], c["end"]) for c in cuts][-2:] == [(0, 4), (8, None)]
+
+
+# --- exports with a speaker mute (F-32) ------------------------------------------------------
+
+DIARIZATION_FIXTURE = Path(__file__).parent / "modules" / "diarization_two_speakers.json"
+"""S1 0.5-4.0, S2 3.5-6.0, S1 6.5-8.0, S2 8.0-9.5: fits the 10 s ``long_clip``."""
+
+
+def _mute_speaker_2(storage: Storage, project_id: str) -> None:
+    from vibe.modules.diarize import Diarization
+
+    diarization = Diarization.model_validate_json(DIARIZATION_FIXTURE.read_bytes())
+    project = storage.open_project(project_id)
+    ctx = ToolContext(request_id="r_1", source="user", log=project, diarization=diarization)
+    call_tool("mute", {"speaker": "S2"}, ctx)
+
+
+def test_export_with_a_speaker_mute_silences_their_turns_from_the_cached_diarization(
+    client: TestClient, storage: Storage, long_clip: Path
+) -> None:
+    from vibe.modules import write_json
+    from vibe.modules.diarize import KIND
+
+    project_id = upload(client, long_clip)["project_id"]
+    sha256 = storage.open_project(project_id).info.video.sha256
+    write_json(
+        storage, sha256, KIND, "fixture-00000000", json.loads(DIARIZATION_FIXTURE.read_text())
+    )
+    _mute_speaker_2(storage, project_id)
+
+    made = export(client, project_id)
+
+    samples, rate = extract_audio(storage.open_project(project_id).exports_dir / made["name"])
+
+    def level(start: float, end: float) -> float:
+        return float(np.abs(samples[round(start * rate) : round(end * rate)]).max())
+
+    # AAC smears a few ms at each edge, so look inside each stretch.
+    assert level(3.6, 5.9) < 0.01 and level(8.1, 9.4) < 0.01  # S2's turns are silent
+    assert level(1.0, 3.4) > 0.1 and level(6.6, 7.9) > 0.1  # S1 alone still sounds
+    # S1 talks over S2 at 3.5-4.0, so S1 went quiet there too: the reply says so.
+    also = [i for i in made["issues"] if "also silenced" in i]
+    assert len(also) == 1 and "0:03.5" in also[0] and "0:04" in also[0]
+
+
+def _cache_fixture_diarization(storage: Storage, project_id: str) -> None:
+    from vibe.modules import write_json
+    from vibe.modules.diarize import KIND
+
+    sha256 = storage.open_project(project_id).info.video.sha256
+    write_json(
+        storage, sha256, KIND, "fixture-00000000", json.loads(DIARIZATION_FIXTURE.read_text())
+    )
+
+
+def test_speakers_are_the_cached_diarization(
+    client: TestClient, storage: Storage, long_clip: Path
+) -> None:
+    project_id = upload(client, long_clip)["project_id"]
+    _cache_fixture_diarization(storage, project_id)
+
+    response = client.get(f"/api/projects/{project_id}/speakers")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["speakers"] == ["S1", "S2"]
+    assert [(t["start"], t["end"], t["speaker"]) for t in body["turns"]][:2] == [
+        (0.5, 4.0, "S1"),
+        (3.5, 6.0, "S2"),
+    ]
+
+
+def test_speakers_of_a_video_never_diarized_is_404(client: TestClient, long_clip: Path) -> None:
+    project_id = upload(client, long_clip)["project_id"]
+
+    response = client.get(f"/api/projects/{project_id}/speakers")
+
+    assert response.status_code == 404
+    assert "no speaker turns" in response.json()["detail"]
+
+
+def test_speakers_with_two_cached_diarizations_is_503(
+    client: TestClient, storage: Storage, long_clip: Path
+) -> None:
+    from vibe.modules import write_json
+    from vibe.modules.diarize import KIND
+
+    project_id = upload(client, long_clip)["project_id"]
+    _cache_fixture_diarization(storage, project_id)
+    sha256 = storage.open_project(project_id).info.video.sha256
+    write_json(
+        storage, sha256, KIND, "fixture-11111111", json.loads(DIARIZATION_FIXTURE.read_text())
+    )
+
+    response = client.get(f"/api/projects/{project_id}/speakers")
+
+    # Speaker ids from two runs can't be mixed: unreadable, never one picked at random.
+    assert response.status_code == 503
+
+
+def test_export_with_a_speaker_mute_and_no_diarization_is_422(
+    client: TestClient, storage: Storage, long_clip: Path
+) -> None:
+    project_id = upload(client, long_clip)["project_id"]
+    _mute_speaker_2(storage, project_id)
+
+    response = client.post(f"/api/projects/{project_id}/exports")
+
+    assert response.status_code == 422
+    assert "no speaker turns" in response.json()["detail"]
+    assert list(storage.open_project(project_id).exports_dir.iterdir()) == []
+
+
+def test_mute_speaker_2_from_chat_to_export(
+    client: TestClient, storage: Storage, long_clip: Path
+) -> None:
+    """F-32 end to end on the stub backend: the cached diarization, the chat, the op, the
+    export, and every way it asks or refuses instead of muting the wrong voice."""
+    project_id = upload(client, long_clip)["project_id"]
+    base = f"/api/projects/{project_id}"
+
+    def say(text: str) -> dict:
+        response = client.post(f"{base}/requests", json={"text": text})
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    # Never diarized: refused, and nothing is muted (not everyone, not a guess).
+    reply = say("mute speaker 2")
+    assert reply["status"] != "applied" and "no speaker turns" in reply["reply"]
+    assert client.get(f"{base}/state").json()["mutes"] == []
+
+    _cache_fixture_diarization(storage, project_id)
+
+    # A description is asked about: who is who isn't known.
+    reply = say("mute the man")
+    assert reply["status"] == "clarify" and "speaker 2" in reply["reply"]
+    reply = say("mute speaker 3")  # not in the video
+    assert reply["status"] != "applied" and "S1, S2" in reply["reply"]
+    assert client.get(f"{base}/state").json()["mutes"] == []
+
+    reply = say("mute speaker 2")
+    assert reply["status"] == "applied" and "speaker 2" in reply["reply"]
+    mutes = client.get(f"{base}/state").json()["mutes"]
+    assert [(m["start"], m["end"], m["speaker"]) for m in mutes] == [(0, None, "S2")]
+
+    made = export(client, project_id)
+    samples, rate = extract_audio(storage.open_project(project_id).exports_dir / made["name"])
+
+    def level(start: float, end: float) -> float:
+        return float(np.abs(samples[round(start * rate) : round(end * rate)]).max())
+
+    assert level(4.1, 5.9) < 0.01 and level(8.1, 9.4) < 0.01  # speaker 2 is silent
+    assert level(1.0, 3.4) > 0.1 and level(6.6, 7.9) > 0.1  # speaker 1 still sounds
+    assert any("also silenced" in i for i in made["issues"])
 
 
 # --- VIBE_TRANSCRIBE_BACKEND: transcripts on another backend than the rest ------------------

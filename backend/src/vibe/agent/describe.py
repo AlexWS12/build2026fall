@@ -4,6 +4,7 @@ Deterministic and built only from the steps that ran: one sentence per edit, wit
 the tools returned, so a reply never claims an edit that isn't in the timeline.
 """
 
+import re
 from collections.abc import Sequence
 from typing import Any
 
@@ -153,8 +154,8 @@ def _sentence(
             return f"Kept only {when}; the rest is cut."
         case "mute" | "unmute":
             verb = "Muted" if step.tool == "mute" else "Unmuted"
-            who = f" speaker {args['speaker']}" if args.get("speaker") else ""
-            still = (step.result or {}).get("still_muted") or []
+            who = f" {speaker_name(args['speaker'])}" if args.get("speaker") else ""
+            still = [speaker_name(s) for s in (step.result or {}).get("still_muted") or []]
             more = f" Still muted there: {', '.join(still)}." if still else ""
             return f"{verb}{who} {when}.{more}"
         case "denoise":
@@ -173,6 +174,11 @@ def _sentence(
         case "undo" | "redo":
             return _history_sentence(step)
     return f"Ran {step.tool}."
+
+
+def speaker_name(speaker: str) -> str:
+    """``"S2"`` -> ``"speaker 2"``, how the user says it (F-32). Other ids are shown as they are."""
+    return f"speaker {speaker[1:]}" if re.fullmatch("S[1-9][0-9]*", speaker) else speaker
 
 
 def _history_sentence(step: StepReport) -> str:
