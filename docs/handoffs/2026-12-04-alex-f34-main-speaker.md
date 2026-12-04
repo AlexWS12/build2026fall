@@ -70,7 +70,7 @@ silenced" line covers it, like any "mute speaker N".
 - **Backend** (Windows 11, from `backend/`, `VIBE_BACKEND=stub`, no GPU, ffmpeg 8.0.1 on PATH,
   diarization weights not downloaded), exactly CI's steps:
   - `uv run ruff check` → clean; `uv run ruff format --check` → clean;
-  - `uv run pytest` → see the PR for the count after the rebase.
+  - `uv run pytest` → **3839 passed, 10 skipped** (65 of them new: 62 planner/executor, 3 API).
   - New: `tests/agent/test_keep_speaker.py` (phrasings, the pick incl. tie, near tie, single
     speaker, no turns, unknown number, execute + reply + undo, a diarization that changed
     since planning) and `tests/test_api_keep_speaker.py` (through `POST …/requests`: never
