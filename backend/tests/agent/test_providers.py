@@ -10,7 +10,9 @@ from typing import Any
 
 import pytest
 
-from vibe.agent.planner import LlmError
+from vibe.agent import Clarify, plan_request
+from vibe.agent.llm import SchemaPlanner
+from vibe.agent.planner import LlmError, LlmUnreachable
 from vibe.agent.providers import (
     AnthropicProvider,
     GeminiProvider,
@@ -75,6 +77,18 @@ def ollama_at(url: str) -> Provider:
 def test_a_network_failure_is_an_llm_error(build: Callable[[str], Provider], dead_url: str) -> None:
     with pytest.raises(LlmError):
         build(dead_url).complete("system", "user", SCHEMA)
+
+
+def test_ollama_not_running_is_unreachable_and_the_reply_says_so(dead_url: str) -> None:
+    """Dry run 3, bug 7: the local planner with Ollama down says the server isn't answering."""
+    provider = ollama_at(dead_url)
+
+    with pytest.raises(LlmUnreachable):
+        provider.complete("system", "user", SCHEMA)
+
+    result = plan_request("make it better", llm=SchemaPlanner(provider))
+    assert isinstance(result, Clarify)
+    assert "local model (Ollama) isn't answering" in result.question
 
 
 def test_a_missing_key_is_never_replaced_by_the_openai_key(

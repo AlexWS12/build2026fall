@@ -1064,11 +1064,48 @@ def correct_track(args: CorrectTrackArgs, ctx: ToolContext) -> EditResult:
     return _write(tool, ops, ctx)
 
 
+FRAME_S = 1 / 60
+"""The shortest frame a video here is expected to have (60 fps). A cut shorter than this
+removes no frame, so it's refused rather than previewed as "Cut 0:00–0:00"."""
+SHORTEST_CUTTABLE_VIDEO_S = 0.06
+"""A video shorter than this is one frame, or two at most (a photo's one-frame video is 0.033 s;
+two frames at 30 fps are 0.067 s), so there's nothing to cut from it."""
+
+
+def _check_cut_length(
+    tool: str, ranges: Sequence[TimeRange], duration: float | None, *, every: bool = False
+) -> None:
+    """Refuse cutting a video too short to cut, or a range shorter than one frame.
+
+    The length is what the range covers of the video: an end past the video (or an open end)
+    counts only up to the end. Without a duration only closed ranges can be checked. A range
+    starting at or past the end is left to the other checks, as before. With ``every`` (several
+    ranges found by a query, e.g. the silences beside an earlier cut), only refused when every
+    range is that short: one tiny piece among real ones mustn't fail the whole request."""
+    if duration is not None and duration < SHORTEST_CUTTABLE_VIDEO_S:
+        raise ToolError(
+            f"{tool}: this video is only {duration:.3g}s long (a single frame, like a photo), "
+            "so there's nothing to cut"
+        )
+    short = []
+    for r in ranges:
+        end = r.end if duration is None else min(duration, math.inf if r.end is None else r.end)
+        if duration is not None and r.start >= duration:
+            continue
+        if end is not None and end - r.start < FRAME_S:
+            short.append(r)
+    if short and (not every or len(short) == len(ranges)):
+        raise ToolError(
+            f"{tool}: {_range(short[0])} is shorter than one frame, so it would cut nothing"
+        )
+
+
 def cut_range(args: CutRangeArgs, ctx: ToolContext) -> EditResult:
     r = args.time_range
     if ctx.duration is not None and r.start <= 0 and (r.end is None or r.end >= ctx.duration):
         # Never silently cut everything ("cut before 2:00" on a 1-minute clip): ask instead.
         raise ToolError(f"cut_range: {r.start:g}s to {_end(r)} would cut the whole video")
+    _check_cut_length("cut_range", [r], ctx.duration)
     earlier = _earlier_cuts("cut_range", ctx)
     if earlier and _covers_whole_video([*earlier, r], ctx.duration):
         raise ToolError(
@@ -1086,6 +1123,7 @@ def cut_ranges(args: CutRangesArgs, ctx: ToolContext) -> EditResult:
     """
     if _covers_whole_video(args.time_ranges, ctx.duration):
         raise ToolError("cut_ranges: together these ranges would cut the whole video")
+    _check_cut_length("cut_ranges", args.time_ranges, ctx.duration, every=True)
     earlier = _earlier_cuts("cut_ranges", ctx)
     if earlier and _covers_whole_video([*earlier, *args.time_ranges], ctx.duration):
         raise ToolError(
@@ -1141,6 +1179,8 @@ def keep_range(args: KeepRangeArgs, ctx: ToolContext) -> EditResult:
         ranges.append(TimeRange(start=0, end=start))
     if end < ctx.duration:  # type: ignore[operator]  # checked by _keep_bounds
         ranges.append(TimeRange(start=end))
+    # The video only: a sub-frame remainder ("keep 0:00 to 59.99" of 60 s) is cut as before.
+    _check_cut_length("keep_range", [], ctx.duration)
     ops = [Cut(request_id=ctx.request_id, source=ctx.source, time_range=t) for t in ranges]
     return _write("keep_range", ops, ctx)
 

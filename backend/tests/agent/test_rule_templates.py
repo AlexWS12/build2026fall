@@ -76,6 +76,10 @@ def test_keeping_the_user_visible_says_it_needs_enrollment(text: str) -> None:
     assert isinstance(result, Clarify)
     assert "enroll" in result.question
     assert "always blur everyone" in result.question
+    # F-52 exists for live mode (`vibe.live --identity`): the editor must not call it unbuilt.
+    assert "live mode" in result.question
+    assert "isn't built" not in result.question
+    assert "blur everyone except the person in red" in result.question
 
 
 # --- What the chat says -----------------------------------------------------------------------
