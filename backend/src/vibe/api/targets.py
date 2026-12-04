@@ -27,13 +27,15 @@ contract"), and an unmasked track changes nothing in the render.
 import logging
 from dataclasses import dataclass
 from typing import Literal
+from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException
-from pydantic import Field, ValidationError
+from pydantic import Field, ValidationError, field_validator
 
 from vibe.agent import Plan, ToolCall, execute_plan
 from vibe.agent.describe import clock
 from vibe.api.projects import (
+    MIN_BOX,
     Box,
     PointedAt,
     StorageDep,
@@ -44,11 +46,11 @@ from vibe.api.projects import (
     _tracks,
     _video,
 )
-from vibe.contract import Track, new_id
+from vibe.contract import Keyframe, Track, new_id
 from vibe.contract.common import EffectType, Model, TimeRange
 from vibe.modules.vision.detection import iou
 from vibe.modules.vision.follow import FollowSettings, follow_box
-from vibe.render.geometry import TrackPath
+from vibe.render.geometry import MAX_GAP_SECONDS, TrackPath
 from vibe.storage import Project, Storage
 from vibe.toolbox import UI_TOOLS
 from vibe.video import FrameIndex, VideoError
@@ -132,6 +134,173 @@ def add_target(project_id: str, body: TargetRequest, storage: StorageDep) -> Tar
         except Exception:
             found.take_back(project)  # the mask wasn't written: don't leave a box nothing uses
             raise
+
+
+# --- Correcting a box (F-42) -----------------------------------------------------------------
+
+CORRECTED = ".fix_"
+"""Joins a track id and a correction's own suffix: a box corrected on ``trk_1`` (or on an earlier
+correction of it) is saved as ``trk_1.fix_<hex>``, so the UI can keep calling it by the name of
+the track it corrects. Ids stay opaque everywhere else."""
+
+
+class CorrectBoxRequest(Model):
+    """Where a masked target's box really is on the frame at ``t``."""
+
+    track_id: str = Field(min_length=1, description="The masked track whose box is wrong there.")
+    t: float = Field(ge=0, description="Source time of the frame the box was corrected on.")
+    box: Box = Field(description="The right box there, normalized [x1, y1, x2, y2].")
+
+    @field_validator("box")
+    @classmethod
+    def _box_in_frame(cls, box: Box) -> Box:
+        x1, y1, x2, y2 = box
+        if not (0 <= x1 < x2 <= 1 and 0 <= y1 < y2 <= 1):
+            raise ValueError("box must be normalized [x1, y1, x2, y2] with x1 < x2 and y1 < y2")
+        if x2 - x1 < MIN_BOX or y2 - y1 < MIN_BOX:
+            raise ValueError("box is too small; make it bigger around the target")
+        return box
+
+
+class CorrectBoxReply(Model):
+    request_id: str
+    track_id: str = Field(description="The corrected copy, which the masks follow now.")
+    replaces: str = Field(description="The track it replaces, unmasked now.")
+    t: float = Field(description="The frame's time the correction was stored at.")
+    reply: str = Field(description="What happened, in plain words.")
+
+
+@router.post("/{project_id}/masks/correct")
+def correct_box(project_id: str, body: CorrectBoxRequest, storage: StorageDep) -> CorrectBoxReply:
+    """Move a masked target's box to where it really is on the frame at ``t``, as a hand edit
+    (F-42). The track is copied into ``tracks.user.json`` with a ``user`` keyframe there (any
+    keyframe on that frame is replaced), and the hand-only ``correct_track`` moves every mask of
+    the track onto the copy in one request, so undo moves them back. Every other keyframe stays:
+    the box moves in a straight line from the keyframes around it to the correction, and holds
+    it where the target was lost (``render/geometry.py``). The copy is masked exactly where the
+    track was, so a correction never unmasks a moment (fail closed).
+
+    400 if the track isn't followed, isn't masked at ``t``, or ``t`` is past the end; 409 while
+    the project is busy or a preview waits (F-44).
+    """
+    project = _open(storage, project_id)
+    with _one_request_at_a_time(project.id):
+        _refuse_while_waiting(project, "before correcting a box")
+        _, tracks = _tracks(storage, project)
+        index = _frame_index(storage, project)
+        if body.t > index.end:
+            raise HTTPException(
+                status_code=400, detail=f"{clock(body.t)} is past the end of the video"
+            )
+        track = next((tr for tr in tracks if tr.track_id == body.track_id), None)
+        if track is None:
+            raise HTTPException(status_code=400, detail="that target isn't followed any more")
+        at, tolerance = _frame_time(index, body.t)
+        spans = project.state().masks.get(track.track_id, [])
+        if not any(span.contains(at) for span in spans):
+            raise HTTPException(status_code=400, detail=f"that target isn't masked at {clock(at)}")
+        if (gap := lost_gap_around(track, at, tolerance)) is not None:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"the target was lost from {clock(gap[0])} to {clock(gap[1])}, and a box "
+                    "corrected inside that stretch could unmask it elsewhere in it; draw a box "
+                    "with Target instead"
+                ),
+            )
+        corrected = corrected_track(track, at, body.box, tolerance)
+        try:
+            drawn = project.user_tracks()
+            project.save_user_tracks([*drawn, corrected])
+        except (OSError, ValidationError) as e:
+            logger.exception("saving a corrected box in project %s failed", project.id)
+            raise HTTPException(
+                status_code=500,
+                detail="couldn't save the box: the project's files can't be written",
+            ) from e
+        try:
+            request_id = _move_masks(project, [*tracks, corrected], index.end, track, corrected)
+        except Exception:
+            # The masks didn't move: don't leave a box nothing uses.
+            Resolved(corrected, "followed", tracks, drawn_before=drawn).take_back(project)
+            raise
+        return CorrectBoxReply(
+            request_id=request_id,
+            track_id=corrected.track_id,
+            replaces=track.track_id,
+            t=at,
+            reply=f"Moved the box on the {track.label} at {clock(at)}. Undo puts it back.",
+        )
+
+
+def _frame_time(index: FrameIndex, t: float) -> tuple[float, float]:
+    """The time of the frame shown at ``t``, and half the gap to its nearest neighbour: a
+    keyframe closer than that is on the same frame."""
+    i = index.frame_at(min(t, max(0.0, index.end - 1e-9)))
+    at = index.time_of(i)
+    gaps = [at - index.time_of(i - 1)] if i > 0 else []
+    gaps.append((index.time_of(i + 1) if i + 1 < len(index) else index.end) - at)
+    return at, min(gaps) / 2
+
+
+def lost_gap_around(track: Track, t: float, tolerance: float = 0.0) -> tuple[float, float] | None:
+    """The detector gap ``t`` falls in, if it is longer than ``MAX_GAP_SECONDS``.
+
+    Across such a gap the renderer masks the whole area between the two keyframes (the target
+    was lost); a correction inside it would split the gap into short ones drawn as straight
+    lines, unmasking area on frames nobody corrected (#109 review). So it's refused."""
+    before = [k.t for k in track.keyframes if k.t < t - tolerance]
+    after = [k.t for k in track.keyframes if k.t > t + tolerance]
+    if before and after and after[0] - before[-1] > MAX_GAP_SECONDS:
+        return before[-1], after[0]
+    return None
+
+
+def corrected_track(track: Track, t: float, box: Box, tolerance: float = 0.0) -> Track:
+    """A copy of ``track``, hand-drawn, with a ``user`` keyframe at ``t`` (conf 1: a person said
+    the target is there). A keyframe within ``tolerance`` of ``t`` is on the same frame, so the
+    correction replaces it; every other keyframe stays as it was."""
+    base = track.track_id.split(CORRECTED, 1)[0]
+    kept = [k for k in track.keyframes if abs(k.t - t) > tolerance]
+    fixed = Keyframe(t=t, box=box, conf=1.0, state="user")
+    return Track(
+        track_id=f"{base}{CORRECTED}{uuid4().hex[:12]}",
+        label=track.label,
+        source="user",
+        identity=track.identity,
+        keyframes=sorted([*kept, fixed], key=lambda k: k.t),
+    )
+
+
+def _move_masks(
+    project: Project, tracks: list[Track], duration: float, track: Track, corrected: Track
+) -> str:
+    call = ToolCall(
+        step_id="s1",
+        tool="correct_track",
+        args={"track_id": track.track_id, "corrected": corrected.track_id},
+    )
+    request_id = new_id("r")
+    try:
+        done = execute_plan(
+            Plan(calls=(call,)),
+            project,
+            request_id=request_id,
+            source="user",
+            duration=duration,
+            tracks=tracks,
+            registry=UI_TOOLS,
+        )
+    except (OSError, ValueError) as e:  # an unreadable timeline, or a write that failed
+        logger.exception("correcting a box in project %s failed", project.id)
+        raise HTTPException(
+            status_code=500,
+            detail="couldn't apply this: the project's files can't be read or written.",
+        ) from e
+    if not done.ok:
+        reason = (done.error or "the edit was refused").removeprefix("correct_track: ")
+        raise HTTPException(status_code=400, detail=reason)
+    return request_id
 
 
 # --- Finding the target ---------------------------------------------------------------------

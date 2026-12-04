@@ -39,6 +39,9 @@ export function createAutoClient(
     getReview: (id) => pick().then((c) => c.getReview(id)),
     reviewItem: (id, itemId, action) => pick().then((c) => c.reviewItem(id, itemId, action)),
     removeMasks: (id, trackIds) => pick().then((c) => c.removeMasks(id, trackIds)),
+    setMaskEffect: (id, trackIds, effect) =>
+      pick().then((c) => c.setMaskEffect(id, trackIds, effect)),
+    correctBox: (id, correction) => pick().then((c) => c.correctBox(id, correction)),
     addTarget: (id, target) => pick().then((c) => c.addTarget(id, target)),
     undo: (id) => pick().then((c) => c.undo(id)),
     trim: (id, start, end) => pick().then((c) => c.trim(id, start, end)),

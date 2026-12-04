@@ -1,10 +1,19 @@
 import { useEffect, useImperativeHandle, useRef, useState, type CSSProperties, type Ref } from 'react'
-import type { Diarization, Selection, TargetRequest, TimelineState, Track } from '../api/types'
+import type {
+  Box,
+  CorrectBoxRequest,
+  Diarization,
+  Selection,
+  TargetRequest,
+  TimelineState,
+  Track,
+} from '../api/types'
+import { BoxEditor } from './BoxEditor'
 import { Panel } from './Panel'
 import styles from './Player.module.css'
 import { boxAt, cutAt, masksAt, mutedAt, outputDuration, type PreviewMask } from './preview'
 import { TargetBar, TargetLayer, type TargetAction } from './TargetLayer'
-import type { EffectType } from './targets'
+import { EFFECTS, type EffectType } from './targets'
 import { formatTime, toScreen, trackNames } from './timeline'
 
 export interface PlayerHandle {
@@ -31,6 +40,8 @@ export function Player({
   onTime,
   onDuration,
   onRemoveMasks,
+  onMaskEffect,
+  onCorrectBox,
   onTarget,
   selection = null,
   onSelect,
@@ -56,6 +67,10 @@ export function Player({
   onDuration: (seconds: number) => void
   /** Hand edit (F-42): remove a mask the viewer clicked. Without it, masks aren't clickable. */
   onRemoveMasks?: (trackIds: string[], label: string) => void
+  /** Hand edit (F-42): switch a selected mask to another effect. Without it, no effect buttons. */
+  onMaskEffect?: (trackIds: string[], effect: EffectType, label: string) => void
+  /** Hand edit (F-42): move a selected mask's box on the frame shown. Without it, no Move box. */
+  onCorrectBox?: (correction: CorrectBoxRequest, label: string) => void
   /** Hand edit (F-14): mask what was clicked or boxed. Without it, there's no target mode. */
   onTarget?: (target: TargetRequest) => void
   /** What the user pointed at for the next chat message (F-66), drawn on its frame. */
@@ -169,8 +184,16 @@ export function Player({
   // A selection only lasts while its mask is still shown (undo, another edit, or time moving on
   // can take it away), so Remove never acts on something the viewer can't see.
   const selected = picked && masks.some((m) => !m.ruleId && m.trackId === picked) ? picked : null
-  // In target mode clicks go to the target layer (F-14), so masks aren't selectable under it.
-  const clickable = !!onRemoveMasks && previewing && !targeting
+  const selectedMask = selected ? masks.find((m) => !m.ruleId && m.trackId === selected) : undefined
+  const selectedTrack = selected ? (tracks ?? []).find((t) => t.track_id === selected) : undefined
+  /** The box being corrected (F-42) and the frame it's on. It only counts while that mask is
+   * still selected and the picture hasn't moved: a box belongs to one frame. */
+  const [fixing, setFixing] = useState<{ trackId: string; t: number; box: Box } | null>(null)
+  const correcting =
+    fixing && selected === fixing.trackId && Math.abs(time - fixing.t) < 1e-3 ? fixing : null
+  // In target mode clicks go to the target layer (F-14), so masks aren't selectable under it;
+  // while a box is corrected, they go to the box editor.
+  const clickable = !!onRemoveMasks && previewing && !targeting && !correcting
 
   function pick(event: React.MouseEvent<HTMLElement>) {
     // The smallest mask under the click: in a crowd a face sits inside a bigger head box.
@@ -187,14 +210,41 @@ export function Player({
   }
 
   function remove() {
-    if (!selected || !onRemoveMasks || !editable) return
+    if (!selected || !onRemoveMasks || !editable || correcting) return
     onRemoveMasks([selected], nameOf(selected))
     setPicked(null)
   }
 
+  function restyle(type: EffectType) {
+    if (!selected || !onMaskEffect || !editable || selectedMask?.effect.type === type) return
+    onMaskEffect([selected], type, nameOf(selected))
+  }
+
+  function startFixing() {
+    if (!selected || !selectedTrack) return
+    // A box is corrected on one frame: hold the picture still.
+    video.current?.pause()
+    const t = video.current?.currentTime ?? time
+    setTime(t)
+    setFixing({ trackId: selected, t, box: boxAt(selectedTrack, t) })
+  }
+
+  function saveBox() {
+    if (!correcting || !onCorrectBox || !editable) return
+    onCorrectBox(
+      { track_id: correcting.trackId, t: correcting.t, box: correcting.box },
+      nameOf(correcting.trackId),
+    )
+    // The masks move onto a corrected copy of the track, so this selection ends.
+    setFixing(null)
+    setPicked(null)
+  }
+
   const removeRef = useRef(remove)
+  const correctingRef = useRef(correcting)
   useEffect(() => {
     removeRef.current = remove
+    correctingRef.current = correcting
   })
   useEffect(() => {
     if (!selected) return
@@ -203,6 +253,11 @@ export function Player({
       const target = event.target
       if (target instanceof Element && target.closest('input, textarea, [contenteditable="true"]'))
         return
+      if (correctingRef.current) {
+        // Correcting a box: Esc goes back to the selection, and Delete never removes it unseen.
+        if (event.key === 'Escape') setFixing(null)
+        return
+      }
       if (event.key === 'Delete' || event.key === 'Backspace') {
         event.preventDefault()
         removeRef.current()
@@ -377,6 +432,13 @@ export function Player({
                   {outlineName} isn't on screen at {formatTime(time)}
                 </span>
               )}
+              {correcting && (
+                <BoxEditor
+                  box={correcting.box}
+                  label={nameOf(correcting.trackId)}
+                  onChange={(box) => setFixing({ ...correcting, box })}
+                />
+              )}
               {targeting && (
                 <TargetLayer
                   tracks={tracks ?? []}
@@ -396,18 +458,64 @@ export function Player({
               that.
             </p>
           )}
-          {selected && (
+          {selected && correcting && (
+            <div className={styles.selection} role="group" aria-label="Correct the box">
+              <span>
+                Move the box onto <strong>{nameOf(selected)}</strong>
+              </span>
+              <button type="button" onClick={saveBox} disabled={!editable}>
+                Save box
+              </button>
+              <button type="button" className={styles.quiet} onClick={() => setFixing(null)}>
+                Cancel
+              </button>
+              <span className={styles.hint}>
+                Drag it, or a corner to resize. It fixes this frame; Undo puts it back.
+              </span>
+            </div>
+          )}
+          {selected && !correcting && (
             <div className={styles.selection} role="group" aria-label="Selected mask">
               <span>
                 <strong>{nameOf(selected)}</strong> selected
               </span>
+              {onMaskEffect && (
+                <div className={styles.effects} role="group" aria-label="Effect">
+                  {EFFECTS.map(({ type, label }) => (
+                    <button
+                      key={type}
+                      type="button"
+                      aria-pressed={selectedMask?.effect.type === type}
+                      disabled={!editable}
+                      onClick={() => restyle(type)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              )}
+              {onCorrectBox && selectedTrack && (
+                <button
+                  type="button"
+                  className={styles.quiet}
+                  onClick={startFixing}
+                  disabled={!editable}
+                  title="Drag the box to where the target really is on this frame"
+                >
+                  Move box
+                </button>
+              )}
               <button type="button" onClick={remove} disabled={!editable}>
                 Remove blur
               </button>
               <button type="button" className={styles.quiet} onClick={() => setPicked(null)}>
                 Cancel
               </button>
-              <span className={styles.hint}>Delete removes it, Esc cancels. Undo brings it back.</span>
+              <span className={styles.hint}>
+                {previewWaiting
+                  ? 'Apply or discard the preview first.'
+                  : 'Delete removes it, Esc cancels. Undo brings it back.'}
+              </span>
             </div>
           )}
           {targeting && (

@@ -89,7 +89,7 @@ from vibe.contract import (
     fold,
     new_id,
 )
-from vibe.contract.common import Model, Source
+from vibe.contract.common import EffectType, Model, Source
 from vibe.modules import ModuleError, NoAnalysis, run_analysis
 from vibe.modules.denoise import cached_noise_profile
 from vibe.modules.diarize import Diarization, project_diarization
@@ -357,6 +357,13 @@ class RemoveMasksBody(Model):
     targets: list[str] = Field(
         min_length=1, description="Track ids whose masks to remove over the whole clip."
     )
+
+
+class MaskEffectBody(Model):
+    targets: list[str] = Field(
+        min_length=1, description="Track ids whose mask effect to change over the whole clip."
+    )
+    effect: EffectType = Field(description="The new effect: blur, pixelate or box.")
 
 
 class ReviewAction(Model):
@@ -1031,6 +1038,38 @@ def remove_masks(project_id: str, body: RemoveMasksBody, storage: StorageDep) ->
             ) from e
         if not done.ok:
             reason = (done.error or "the edit was refused").removeprefix("remove_mask: ")
+            raise HTTPException(status_code=400, detail=reason)
+        return _history(project)
+
+
+@router.post("/{project_id}/masks/effect")
+def set_mask_effect(project_id: str, body: MaskEffectBody, storage: StorageDep) -> HistoryReply:
+    """Change the effect of the given targets' masks over the whole clip, as a hand edit (F-42:
+    a person selected a mask in the player and picked Blur, Pixelate or Black box). Each mask
+    keeps its padding. Undo brings the old effect back. 400 if a target isn't masked or already
+    has this effect; 409 while the project is busy or a preview waits (F-44).
+    """
+    project = _open(storage, project_id)
+    with _one_request_at_a_time(project.id):
+        _refuse_while_waiting(project, "before changing a mask")
+        args = {"targets": body.targets, "effect": {"type": body.effect}}
+        call = ToolCall(step_id="s1", tool="set_mask_effect", args=args)
+        try:
+            done = execute_plan(
+                Plan(calls=(call,)),
+                project,
+                request_id=new_id("r"),
+                source="user",
+                registry=UI_TOOLS,
+            )
+        except (OSError, ValueError) as e:  # an unreadable timeline, or a write that failed
+            logger.exception("changing a mask effect on project %s failed", project.id)
+            raise HTTPException(
+                status_code=500,
+                detail="couldn't change the mask: the project's files can't be read or written.",
+            ) from e
+        if not done.ok:
+            reason = (done.error or "the edit was refused").removeprefix("set_mask_effect: ")
             raise HTTPException(status_code=400, detail=reason)
         return _history(project)
 

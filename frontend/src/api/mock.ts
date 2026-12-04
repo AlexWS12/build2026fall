@@ -163,6 +163,14 @@ export function createMockClient({ delayMs = 300 }: { delayMs?: number } = {}): 
       await wait(delayMs)
       throw unavailable('Trimming')
     },
+    async setMaskEffect() {
+      await wait(delayMs)
+      throw unavailable('Changing a mask')
+    },
+    async correctBox() {
+      await wait(delayMs)
+      throw unavailable('Correcting a box')
+    },
     async addTarget() {
       await wait(delayMs)
       throw unavailable('Targeting by hand')

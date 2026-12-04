@@ -9,7 +9,7 @@ import { Player, type PlayerHandle } from './components/Player'
 import { ReviewPanel } from './components/ReviewPanel'
 import { SettingsDialog } from './components/SettingsDialog'
 import { StatusBadge } from './components/StatusBadge'
-import { formatTime } from './components/timeline'
+import { correctedFrom, formatTime } from './components/timeline'
 import { TimelineView, type ClipLaneItem } from './components/TimelineView'
 import { Toolbar } from './components/Toolbar'
 import { TranscriptPanel } from './components/TranscriptPanel'
@@ -132,7 +132,8 @@ function App({ api = defaultClient }: { api?: ApiClient }) {
   const duration = clipsEnd ?? (video.duration || measuredDuration)
   const speakers = speakersInPlay(project.speakers ?? null, info, project.timeline)
   const activity = session.status === 'open' ? busyLabel(session) : null
-  const targets = project.tracks.length
+  // A box corrected by hand (F-42) is a copy of its track, not another target.
+  const targets = new Set(project.tracks.map((t) => correctedFrom(t.track_id))).size
   // A waiting cut or keep is shown as if applied, in the player and on the timeline (F-44).
   const shown = project.pending?.state ?? project.timeline
   // Subtitle links change after a cut or mute, so a cached copy is never reused (F-61).
@@ -228,6 +229,8 @@ function App({ api = defaultClient }: { api?: ApiClient }) {
           onTime={(seconds) => setPosition({ url: videoUrl, seconds })}
           onDuration={(seconds) => setMeasured({ url: videoUrl, seconds })}
           onRemoveMasks={(ids, label) => void commands.removeMasks(ids, label)}
+          onMaskEffect={(ids, effect, label) => void commands.setMaskEffect(ids, effect, label)}
+          onCorrectBox={(correction, label) => void commands.correctBox(correction, label)}
           onTarget={commands.target}
           selection={project.selection}
           onSelect={commands.select}

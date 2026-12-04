@@ -359,6 +359,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/projects/{project_id}/masks/effect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Set Mask Effect
+         * @description Change the effect of the given targets' masks over the whole clip, as a hand edit (F-42:
+         *     a person selected a mask in the player and picked Blur, Pixelate or Black box). Each mask
+         *     keeps its padding. Undo brings the old effect back. 400 if a target isn't masked or already
+         *     has this effect; 409 while the project is busy or a preview waits (F-44).
+         */
+        post: operations["set_mask_effect_api_projects__project_id__masks_effect_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/projects/{project_id}/tracks": {
         parameters: {
             query?: never;
@@ -609,6 +632,35 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/projects/{project_id}/masks/correct": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Correct Box
+         * @description Move a masked target's box to where it really is on the frame at ``t``, as a hand edit
+         *     (F-42). The track is copied into ``tracks.user.json`` with a ``user`` keyframe there (any
+         *     keyframe on that frame is replaced), and the hand-only ``correct_track`` moves every mask of
+         *     the track onto the copy in one request, so undo moves them back. Every other keyframe stays:
+         *     the box moves in a straight line from the keyframes around it to the correction, and holds
+         *     it where the target was lost (``render/geometry.py``). The copy is masked exactly where the
+         *     track was, so a correction never unmasks a moment (fail closed).
+         *
+         *     400 if the track isn't followed, isn't masked at ``t``, or ``t`` is past the end; 409 while
+         *     the project is busy or a preview waits (F-44).
+         */
+        post: operations["correct_box_api_projects__project_id__masks_correct_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/settings": {
         parameters: {
             query?: never;
@@ -847,6 +899,57 @@ export interface components {
             /** Allowed */
             allowed: boolean;
         };
+        /** CorrectBoxReply */
+        CorrectBoxReply: {
+            /** Request Id */
+            request_id: string;
+            /**
+             * Track Id
+             * @description The corrected copy, which the masks follow now.
+             */
+            track_id: string;
+            /**
+             * Replaces
+             * @description The track it replaces, unmasked now.
+             */
+            replaces: string;
+            /**
+             * T
+             * @description The frame's time the correction was stored at.
+             */
+            t: number;
+            /**
+             * Reply
+             * @description What happened, in plain words.
+             */
+            reply: string;
+        };
+        /**
+         * CorrectBoxRequest
+         * @description Where a masked target's box really is on the frame at ``t``.
+         */
+        CorrectBoxRequest: {
+            /**
+             * Track Id
+             * @description The masked track whose box is wrong there.
+             */
+            track_id: string;
+            /**
+             * T
+             * @description Source time of the frame the box was corrected on.
+             */
+            t: number;
+            /**
+             * Box
+             * @description The right box there, normalized [x1, y1, x2, y2].
+             */
+            box: [
+                number,
+                number,
+                number,
+                number
+            ];
+        };
         /**
          * Diarization
          * @description Every speaker turn in a video.
@@ -999,6 +1102,20 @@ export interface components {
              * @enum {string}
              */
             state: "detected" | "tracked" | "uncertain" | "user";
+        };
+        /** MaskEffectBody */
+        MaskEffectBody: {
+            /**
+             * Targets
+             * @description Track ids whose mask effect to change over the whole clip.
+             */
+            targets: string[];
+            /**
+             * Effect
+             * @description The new effect: blur, pixelate or box.
+             * @enum {string}
+             */
+            effect: "blur" | "pixelate" | "box";
         };
         /** MaskSpan */
         MaskSpan: {
@@ -2364,6 +2481,41 @@ export interface operations {
             };
         };
     };
+    set_mask_effect_api_projects__project_id__masks_effect_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MaskEffectBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HistoryReply"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_tracks_api_projects__project_id__tracks_get: {
         parameters: {
             query?: never;
@@ -2706,6 +2858,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TargetReply"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    correct_box_api_projects__project_id__masks_correct_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CorrectBoxRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CorrectBoxReply"];
                 };
             };
             /** @description Validation Error */

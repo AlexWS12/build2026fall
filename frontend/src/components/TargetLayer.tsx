@@ -1,6 +1,6 @@
 import { useState, type CSSProperties, type PointerEvent } from 'react'
 import type { Box, Track } from '../api/types'
-import { CLICK_SLOP, targetsAt, type EffectType } from './targets'
+import { CLICK_SLOP, EFFECTS, targetsAt, type EffectType } from './targets'
 import { trackNames } from './timeline'
 import styles from './TargetLayer.module.css'
 
@@ -108,11 +108,6 @@ function place([x1, y1, x2, y2]: Box): CSSProperties {
   }
 }
 
-const EFFECTS: { type: EffectType; label: string }[] = [
-  { type: 'blur', label: 'Blur' },
-  { type: 'pixelate', label: 'Pixelate' },
-  { type: 'box', label: 'Black box' },
-]
 
 /** What a click or box in target mode does: mask it now (F-14), or point it out for the next
  * chat message (F-66), so "blur this until 0:30" knows what "this" is. */

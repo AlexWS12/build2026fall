@@ -1,6 +1,8 @@
 import type {
   ChatRecord,
   ChatReply,
+  CorrectBoxReply,
+  Effect,
   Diarization,
   ExportReply,
   HistoryEntry,
@@ -16,6 +18,8 @@ import type {
   Transcript,
 } from '../api/types'
 import { formatAt } from '../components/timeline'
+
+type EffectType = Effect['type']
 import { restoredExport, withNotes, type SavedProject } from './saved'
 
 /**
@@ -68,6 +72,9 @@ export type Activity =
   | { kind: 'rejecting' }
   /** A click or a drawn box in the player (F-14): a drawn box is followed, which takes a while. */
   | { kind: 'targeting' }
+  /** Hand fixes on a selected mask (F-42): a new effect, or its box moved on this frame. */
+  | { kind: 'restyling'; label: string; effect: EffectType }
+  | { kind: 'correcting'; label: string }
 
 export type ExportState =
   | { kind: 'none' }
@@ -160,6 +167,20 @@ export type SessionEvent =
   | { type: 'history_settled'; sync: Sync; tracks?: Track[] }
   | { type: 'remove_started'; label: string }
   | { type: 'remove_settled'; sync: Sync }
+  /** A selected mask's effect changed by hand (F-42). */
+  | { type: 'restyle_started'; label: string; effect: EffectType }
+  | { type: 'restyle_settled'; sync: Sync }
+  /** A selected mask's box moved by hand (F-42). Like `target_settled`: the edit is written once
+   * the server replied, so a `sync` or `tracks` that couldn't be read afterwards is null and
+   * `refreshError` says why. `tracks` come back because the correction is a new hand-drawn track. */
+  | { type: 'correct_started'; label: string }
+  | {
+      type: 'correct_settled'
+      reply: CorrectBoxReply
+      sync: Sync | null
+      tracks: Track[] | null
+      refreshError: string | null
+    }
   | { type: 'analysis_started' }
   /**
    * `quiet`: the analysis the UI starts by itself after an upload, on a server that can't analyse.
@@ -310,6 +331,53 @@ function projectTransition(project: OpenProject, event: ProjectEvent): OpenProje
         },
         event.sync,
       )
+    }
+    case 'restyle_started':
+      if (!idle || waiting(project)) return project
+      return {
+        ...project,
+        activity: { kind: 'restyling', label: event.label, effect: event.effect },
+      }
+    case 'restyle_settled': {
+      if (activity.kind !== 'restyling') return project
+      const text = `Changed the mask on ${activity.label} to ${EFFECT_NAME[activity.effect]}. Undo brings the old effect back.`
+      return synced(
+        {
+          ...project,
+          activity: IDLE,
+          chat: [...project.chat, { kind: 'note', id: nextId(project), text }],
+        },
+        event.sync,
+      )
+    }
+    case 'correct_started':
+      if (!idle || waiting(project)) return project
+      return { ...project, activity: { kind: 'correcting', label: event.label } }
+    case 'correct_settled': {
+      if (activity.kind !== 'correcting') return project
+      const text = `Moved the box on ${activity.label} at ${formatAt(event.reply.t)}. Undo puts it back.`
+      const said: OpenProject = {
+        ...project,
+        activity: IDLE,
+        tracks: event.tracks ?? project.tracks,
+        chat: [...project.chat, { kind: 'note', id: nextId(project), text }],
+      }
+      const settled: OpenProject = event.refreshError
+        ? {
+            ...said,
+            chat: [
+              ...said.chat,
+              {
+                kind: 'error',
+                id: nextId(said),
+                text:
+                  "The box is moved, but the player couldn't be refreshed: " +
+                  `${event.refreshError}. Reopen the project to see it.`,
+              },
+            ],
+          }
+        : said
+      return event.sync ? synced(settled, event.sync) : settled
     }
     case 'analysis_started':
       if (!idle || waiting(project)) return project
@@ -518,6 +586,12 @@ function synced(project: OpenProject, sync: Sync): OpenProject {
 
 const nextId = (project: OpenProject) => `e${project.chat.length}`
 
+const EFFECT_NAME: Record<EffectType, string> = {
+  blur: 'a blur',
+  pixelate: 'pixelation',
+  box: 'a black box',
+}
+
 const KIND_LABEL: Record<string, string> = {
   confirm_mask: 'a review confirmation',
   cut: 'a cut',
@@ -551,6 +625,8 @@ function failureText(activity: Activity, message: string): string {
     transcribing: 'Transcription failed',
     reviewing: 'Review failed',
     removing: 'Removing the blur failed',
+    restyling: "Couldn't change the effect",
+    correcting: "Couldn't move the box",
     trimming: 'Trim failed',
     accepting: 'Applying the preview failed',
     rejecting: 'Discarding the preview failed',
@@ -605,6 +681,8 @@ const ACTIVITY_LABEL: Record<Activity['kind'], string | null> = {
   exporting: 'Rendering the export…',
   reviewing: 'Applying review…',
   removing: 'Removing the blur…',
+  restyling: 'Changing the effect…',
+  correcting: 'Moving the box…',
   trimming: 'Trimming…',
   accepting: 'Applying the preview…',
   rejecting: 'Discarding the preview…',

@@ -294,6 +294,30 @@ _HAND_TOOLS = (
         returns="none",
         run=tools.add_mask,
     ),
+    ToolSpec(
+        name="set_mask_effect",
+        kind="edit",
+        description=(
+            "Change the effect (blur, pixelate, box) of masks a person picked (F-42); each "
+            "mask keeps its padding. Hand edits only: it takes literal track ids."
+        ),
+        args=tools.SetMaskEffectArgs,
+        result=tools.EditResult,
+        returns="none",
+        run=tools.set_mask_effect,
+    ),
+    ToolSpec(
+        name="correct_track",
+        kind="edit",
+        description=(
+            "Move every mask of a track onto its corrected copy, a hand-drawn track with a box "
+            "a person fixed (F-42): same stretches, same effects. Hand edits only."
+        ),
+        args=tools.CorrectTrackArgs,
+        result=tools.EditResult,
+        returns="none",
+        run=tools.correct_track,
+    ),
 )
 
 HAND_TOOLS: Mapping[str, ToolSpec] = MappingProxyType({t.name: t for t in _HAND_TOOLS})

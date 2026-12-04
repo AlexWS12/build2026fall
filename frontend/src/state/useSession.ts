@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ApiClient } from '../api'
 import { ApiError } from '../api/client'
 import type {
+  CorrectBoxRequest,
+  Effect,
   HistoryReply,
   PreviewReply,
   ProjectInfo,
@@ -57,6 +59,10 @@ export interface SessionCommands {
   review(itemId: string, action: 'confirm' | 'cut'): Promise<void>
   /** Stop masking these tracks over the whole clip (a hand edit: clicked in the player). */
   removeMasks(trackIds: string[], label: string): Promise<void>
+  /** Change the effect of these tracks' masks over the whole clip (F-42, a hand edit). */
+  setMaskEffect(trackIds: string[], effect: Effect['type'], label: string): Promise<void>
+  /** Move a masked track's box to where it really is on the frame at `t` (F-42, a hand edit). */
+  correctBox(correction: CorrectBoxRequest, label: string): Promise<void>
   /** Keep only `start`..`end` of the source (the timeline's trim handles). */
   trim(start: number, end: number): Promise<void>
   /** Mask the target clicked or boxed in the player (F-14). */
@@ -295,6 +301,32 @@ export function useSession(api: ApiClient): { session: Session; commands: Sessio
           const history = await api.removeMasks(id, trackIds)
           const [timeline, review] = await Promise.all([api.getState(id), reviewOf(id)])
           return { type: 'remove_settled', sync: { history, timeline, ...review, ...NOTHING_WAITING } }
+        }),
+      setMaskEffect: (trackIds, effect, label) =>
+        run({ type: 'restyle_started', label, effect }, async (id) => {
+          const history = await api.setMaskEffect(id, trackIds, effect)
+          const [timeline, review] = await Promise.all([api.getState(id), reviewOf(id)])
+          return {
+            type: 'restyle_settled',
+            sync: { history, timeline, ...review, ...NOTHING_WAITING },
+          }
+        }),
+      correctBox: (correction, label) =>
+        run({ type: 'correct_started', label }, async (id) => {
+          const reply = await api.correctBox(id, correction)
+          // The masks moved once the server replied: a read that fails after this must not say
+          // the correction failed. The corrected box is a new hand-drawn track the player needs.
+          const [synced, read] = await Promise.allSettled([sync(id), api.getTracks(id)])
+          const failed = [synced, read].find(
+            (r): r is PromiseRejectedResult => r.status === 'rejected',
+          )
+          return {
+            type: 'correct_settled',
+            reply,
+            sync: synced.status === 'fulfilled' ? synced.value : null,
+            tracks: read.status === 'fulfilled' ? read.value.tracks : null,
+            refreshError: failed ? errorText(failed.reason) : null,
+          }
         }),
       analyse: () => analyse(false),
       async checkAnalysis() {

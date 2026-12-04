@@ -56,6 +56,11 @@ export type TargetRequest = Omit<Schemas['TargetRequest'], 'effect' | 'label'> &
 export type Selection = Schemas['PointedAt']
 /** What clicking or boxing a target did (F-14). */
 export type TargetReply = Required<Schemas['TargetReply']>
+/** Body of `POST /api/projects/{id}/masks/correct` (F-42): where a masked target's box really
+ * is on the frame at `t`. */
+export type CorrectBoxRequest = Schemas['CorrectBoxRequest']
+/** What correcting a box did: the corrected copy the masks follow now (F-42). */
+export type CorrectBoxReply = Required<Schemas['CorrectBoxReply']>
 
 /** What a proposed edit does to the length (F-44). */
 export type PreviewSummary = Schemas['PreviewSummary']
