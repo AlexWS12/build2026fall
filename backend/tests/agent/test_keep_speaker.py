@@ -115,7 +115,6 @@ def test_numbered_phrasings(text: str, speaker: str) -> None:
     [
         "only keep her voice",
         "keep only his voice",
-        "keep only her",
         "mute everyone except her",
         "mute everyone but the host",
         "silence everybody except the woman",
@@ -322,3 +321,19 @@ def test_a_diarization_that_changed_since_planning_is_refused_whole() -> None:
 
     assert not done.ok and "S3" in (done.error or "")
     assert list(log.ops) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "keep only the person in red",
+        "keep only the man",
+        "keep just the guy on the left",
+        "keep only me",
+        "only keep her",
+        "keep only the woman's face",
+    ],
+)
+def test_keeping_a_person_in_the_picture_is_left_to_the_planner(text: str) -> None:
+    # Without "voice" / "audio", keeping a person is about the picture, not who is heard.
+    assert keep_speaker_request(text) is None

@@ -72,7 +72,7 @@ _PERSON = (
 )
 _TARGET = (
     rf"(?:(?P<main>{_MAIN})|(?P<numbered>{_NUMBERED})|(?P<person>{_PERSON}))"
-    r"(?:['’]s)?(?:\s+(?:own\s+)?(?:voice|audio|speech|talking|sound))?"
+    r"(?:['’]s)?(?P<voice>\s+(?:own\s+)?(?:voice|audio|speech|talking|sound))?"
 )
 _OTHERS = (
     r"(?:everyone|everybody|all\s+(?:of\s+)?(?:the\s+)?(?:other\s+)?(?:speakers|voices|others)"
@@ -86,10 +86,15 @@ _KEEP_ONE = (
         rf"(?:(?:only|just)\s+keep|keep\s+(?:only|just))\s+{_TARGET}(?:\s+only)?\b(?P<rest>.*)"
     ),
     re.compile(rf"keep\s+{_TARGET}\s+only\b(?P<rest>.*)"),
-    re.compile(rf"(?:mute|silence)\s+{_OTHERS}\s+(?:{_EXCEPT}|{_NOT})\s+{_TARGET}\b(?P<rest>.*)"),
+    _MUTE_OTHERS := re.compile(
+        rf"(?:mute|silence)\s+{_OTHERS}\s+(?:{_EXCEPT}|{_NOT})\s+{_TARGET}\b(?P<rest>.*)"
+    ),
 )
 """The request on its own: keep one speaker (only / just), or mute everyone except one. Then
 ``rest`` is what follows, which may only say "for the whole video"."""
+
+_VOICE = re.compile(r"\b(?:voice|audio|speech|talking|sound)\b")
+"""A keep request about a described person is about their voice only when it says so."""
 
 _WHOLE_VIDEO = re.compile(
     r"\s*(?:(?:for|in|over|throughout)\s+(?:the\s+)?(?:whole|entire|full)\s+(?:video|clip)"
@@ -124,6 +129,11 @@ def keep_speaker_request(text: str) -> KeepSpeaker | Clarify | None:
     if match is None:
         return None
     if match["person"] is not None:
+        voiced = match["voice"] is not None or _VOICE.search(match["rest"]) is not None
+        if match.re is not _MUTE_OTHERS and not voiced:
+            # "keep only the man" / "keep only me" is about who stays in the picture, not
+            # whose voice: the planner reads it as before.
+            return None
         return Clarify(question=DESCRIBED_QUESTION, reason=DESCRIBED)
     if not _WHOLE_VIDEO.fullmatch(match["rest"]):
         return Clarify(question=TIMED_QUESTION, reason=TIMED)
