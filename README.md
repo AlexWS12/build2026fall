@@ -191,6 +191,8 @@ npm run lint           # Ruff lint and format check, then oxlint and the TypeScr
 
 `npm run dev` starts the backend with the repo's `.env` when there is one (`scripts/dev-backend.mjs`), so a line such as `VIBE_BACKEND=local` there applies on the next start; `--reload` doesn't re-read it. A variable set in your shell wins over `.env`.
 
+If port 8000 is taken, pick another one in the shell before `npm run dev`, e.g. `$env:VIBE_API_PORT = "8013"` (PowerShell) or `VIBE_API_PORT=8013 npm run dev`: the backend starts on it and the UI's `/api` proxy follows. It must be set in the shell, not in `.env`, because the UI's dev server doesn't read `.env`.
+
 The UI runs against a mock API by default, so it works before the backend's routes exist. Set `VITE_API_MODE=http` to use the real backend through the `/api` proxy. Each side also has its own scripts: `test:backend`, `test:frontend`, `lint:backend`, `lint:frontend`.
 
 The UI's API types are generated from the backend's OpenAPI spec, which is committed as `backend/src/vibe/api/openapi.json` so the frontend never needs Python. After changing a route or a response model, regenerate both and commit them:
