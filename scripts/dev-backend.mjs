@@ -1,6 +1,7 @@
 // `npm run dev:backend`: the backend with --reload, reading the repo's .env when there is one.
 // `uv run --env-file` stops when the file is missing, so it's only passed when .env exists.
 // Variables already set in the shell win over .env. Plain Node, so it runs the same on Windows.
+// The port is VIBE_API_PORT from the shell (default 8000); the Vite proxy reads the same variable.
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -10,9 +11,11 @@ const envFile = fileURLToPath(new URL('../.env', import.meta.url))
 
 const args = ['run', '--directory', 'backend']
 if (existsSync(envFile)) args.push('--env-file', envFile)
-args.push('uvicorn', 'vibe.api.app:app', '--reload', '--port', '8000', ...process.argv.slice(2))
+const port = process.env.VIBE_API_PORT || '8000'
+args.push('uvicorn', 'vibe.api.app:app', '--reload', '--port', port, ...process.argv.slice(2))
 
 console.log(existsSync(envFile) ? 'backend: using .env' : 'backend: no .env, using defaults')
+console.log(`backend: port ${port}`)
 const child = spawn('uv', args, { cwd: root, stdio: 'inherit' })
 
 for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => child.kill(signal))
