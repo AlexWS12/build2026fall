@@ -3,6 +3,7 @@ import type {
   AnalysisReply,
   ChatRecord,
   ChatReply,
+  Diarization,
   ExportReply,
   Health,
   HistoryReply,
@@ -90,6 +91,12 @@ export interface ApiClient {
   exportVideo(projectId: string): Promise<ExportReply>
   /** The video's transcript, made on the server if it isn't cached yet (slow the first time). */
   transcribe(projectId: string): Promise<Transcript>
+  /**
+   * Who spoke when (F-32): the video's cached speaker turns, or null when it has none. The
+   * player silences a muted speaker's turns with them, and the transcript names each line's
+   * speaker.
+   */
+  getSpeakers(projectId: string): Promise<Diarization | null>
   /** Which models plan and judge, the Ollama server, and whether each cloud key is set. */
   getSettings(): Promise<SettingsReply>
   /** Save settings; the server checks them first and refuses (422) any that can't work. */
@@ -236,6 +243,13 @@ export const httpClient: ApiClient = {
   analyse: (projectId) => post(project(projectId, '/analysis')),
   exportVideo: (projectId) => post(project(projectId, '/exports')),
   transcribe: (projectId) => post(project(projectId, '/transcript')),
+  // A 404 is "never diarized": not an error, the player then plays speaker mutes unmuted
+  // (only the export, which refuses without turns, can be wrong about them).
+  getSpeakers: (projectId) =>
+    call<Diarization>(project(projectId, '/speakers')).catch((error: unknown) => {
+      if (error instanceof ApiError && error.status === 404) return null
+      throw error
+    }),
   getSettings: () => call('/api/settings'),
   saveSettings: (update) => put('/api/settings', update),
   getCloud: (projectId) => call(project(projectId, '/cloud')),

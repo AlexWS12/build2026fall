@@ -229,6 +229,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/projects/{project_id}/speakers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Speakers
+         * @description Who spoke when (F-32): the video's cached speaker turns, ids ``S1..Sn`` in order of
+         *     first turn, in source time. The player uses them to preview speaker mutes, and the
+         *     transcript panel to label lines.
+         *
+         *     Cached only, never made here (``python -m vibe.modules.diarize``). 404 when there are none
+         *     (never diarized, or clips playing in another order than they were diarized in); 503 when
+         *     the cached result can't be used (corrupt, or several cached).
+         */
+        get: operations["get_speakers_api_projects__project_id__speakers_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/projects/{project_id}/transcript": {
         parameters: {
             query?: never;
@@ -822,6 +848,26 @@ export interface components {
             allowed: boolean;
         };
         /**
+         * Diarization
+         * @description Every speaker turn in a video.
+         *
+         *     Rules, checked on load so a bad cache file fails loudly instead of muting the wrong voice:
+         *     ``speakers`` is exactly ``S1..Sn`` in order of each one's first turn, every turn's speaker is
+         *     listed, ``turns`` is sorted by start, and one speaker's turns never overlap each other.
+         *     Different speakers' turns may overlap (people talking over each other).
+         */
+        Diarization: {
+            /**
+             * Model
+             * @description What made it: the analysis key, or a fixture's name.
+             */
+            model: string;
+            /** Speakers */
+            speakers: string[];
+            /** Turns */
+            turns: components["schemas"]["SpeakerTurn"][];
+        };
+        /**
          * Effect
          * @description How to hide a visual target. The renderer owns what each setting looks like.
          */
@@ -859,7 +905,7 @@ export interface components {
             duration: number;
             /**
              * Issues
-             * @description What the renderer masked more because of (a lost track, a missing one).
+             * @description What the renderer masked more because of (a lost track, a missing one), and where muting a speaker also silenced someone talking over them (F-32).
              */
             issues: string[];
         };
@@ -1339,6 +1385,27 @@ export interface components {
             op_id: string;
             /** Request Id */
             request_id: string;
+        };
+        /**
+         * SpeakerTurn
+         * @description One stretch of one speaker talking. Start included, end excluded.
+         */
+        SpeakerTurn: {
+            /**
+             * Start
+             * @description Source seconds.
+             */
+            start: number;
+            /**
+             * End
+             * @description Source seconds, excluded.
+             */
+            end: number;
+            /**
+             * Speaker
+             * @description e.g. "S2".
+             */
+            speaker: string;
         };
         /**
          * StepReport
@@ -2094,6 +2161,37 @@ export interface operations {
                 content: {
                     "application/x-subrip": string;
                     "text/vtt": string;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_speakers_api_projects__project_id__speakers_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Diarization"];
                 };
             };
             /** @description Validation Error */

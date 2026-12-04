@@ -1,6 +1,7 @@
 import { useState } from 'react'
-import type { Transcript } from '../api/types'
+import type { Diarization, Transcript } from '../api/types'
 import { Panel } from './Panel'
+import { speakerOf } from './preview'
 import styles from './TranscriptPanel.module.css'
 
 /** "0:07.08": minutes, then seconds to the hundredth. Rounds first, so 59.997 is "1:00.00". */
@@ -23,6 +24,7 @@ export function TranscriptPanel({
   captions,
   className,
   onTranscribe,
+  speakers = null,
 }: {
   transcript: Transcript | null
   /** True until there's a project, or while a chat request is running. */
@@ -33,6 +35,9 @@ export function TranscriptPanel({
   captions?: { srt: string; vtt: string } | null
   className?: string
   onTranscribe: () => void
+  /** Who spoke when (F-32): each line is named by who talks most in it ("Speaker 2"), the
+   * number "mute speaker 2" takes. */
+  speakers?: Diarization | null
 }) {
   const [collapsed, setCollapsed] = useState(false)
   const segments = transcript?.segments.length ?? 0
@@ -82,11 +87,20 @@ export function TranscriptPanel({
       )}
       {transcript && transcript.segments.length > 0 && (
         <ol className={styles.segments} aria-label="Transcript segments">
-          {transcript.segments.map((segment, i) => (
-            <li key={i}>
-              <span className={styles.time}>{clock(segment.start)}</span> {segment.text}
-            </li>
-          ))}
+          {transcript.segments.map((segment, i) => {
+            const speaker = speakerOf(speakers, segment.start, segment.end)
+            return (
+              <li key={i}>
+                <span className={styles.time}>{clock(segment.start)}</span>{' '}
+                {speaker && (
+                  <>
+                    <span className={styles.speaker}>Speaker {speaker.slice(1)}:</span>{' '}
+                  </>
+                )}
+                {segment.text}
+              </li>
+            )
+          })}
         </ol>
       )}
         </>

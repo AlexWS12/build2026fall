@@ -43,6 +43,24 @@
       "license": "Apache 2.0 (N/S/M/L only; XL/2XL and rfdetr[plus] are PML 1.0, avoid)",
       "for": "people and COCO objects; N/S live, L offline (D-015)",
       "min_tier": 1
+    },
+    "pyannote-seg-3.0": {
+      "source": "url",
+      "url": "https://huggingface.co/csukuangfj/sherpa-onnx-pyannote-segmentation-3-0/resolve/main/model.onnx",
+      "file": "sherpa-onnx-pyannote-segmentation-3-0.onnx",
+      "sha256": "220ad67ca923bef2fa91f2390c786097bf305bceb5e261d4af67b38e938e1079",
+      "license": "MIT (pyannote segmentation-3.0, CNRS; same file as sherpa-onnx's GitHub release). Training data includes research-only MSDWild and LDC/ELRA corpora: proposed D-028, docs/research/f32-diarization-model.md",
+      "for": "diarization: who speaks when, with sherpa-onnx (F-32)",
+      "min_tier": 0
+    },
+    "wespeaker-resnet34-lm": {
+      "source": "url",
+      "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/wespeaker_en_voxceleb_resnet34_LM.onnx",
+      "file": "wespeaker_en_voxceleb_resnet34_LM.onnx",
+      "sha256": "e9848563da86f263117134dfd7ad63c92355b37de492b55e325400c9d9c39012",
+      "license": "CC-BY-4.0 per WeSpeaker (follows VoxCeleb, whose own pages license only the metadata, CC BY-SA 4.0): proposed D-028, docs/research/f32-diarization-model.md",
+      "for": "diarization: speaker embeddings, kept in memory by sherpa-onnx, never cached (D-017, F-32)",
+      "min_tier": 0
     }
   }
 }

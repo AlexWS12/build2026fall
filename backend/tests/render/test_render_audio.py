@@ -97,9 +97,11 @@ def test_input_samples_are_not_changed() -> None:
     assert np.array_equal(samples, SAMPLES)
 
 
-def test_speaker_mute_is_refused() -> None:
-    with pytest.raises(UnsupportedEdit, match="F-32"):
-        render_audio(SAMPLES, RATE, state_of(mute(0.0, 1.0, speaker="spk_1")))
+def test_speaker_mute_without_a_diarization_is_refused() -> None:
+    """F-32: without speaker turns the renderer can't tell when they talk, so it refuses
+    rather than leave the voice in (tests/render/test_render_speaker_mute.py has the rest)."""
+    with pytest.raises(UnsupportedEdit, match="no speaker turns"):
+        render_audio(SAMPLES, RATE, state_of(mute(0.0, 1.0, speaker="S1")))
 
 
 # --- Denoise (F-33b) -------------------------------------------------------------------
