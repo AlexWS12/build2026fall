@@ -71,14 +71,21 @@ def test_plain_mask_requests_still_mask_what_was_found(text: str) -> None:
         "blur faces except mine",
     ],
 )
-def test_keeping_the_user_visible_says_it_needs_enrollment(text: str) -> None:
+def test_keeping_the_user_visible_is_identity_not_a_rule(text: str) -> None:
+    # F-52 outside live mode: the editor's tracks carry no identity, so a rule would hide the
+    # user too. It's the identity query and a mask (tests/agent/test_keep_me_visible.py).
     result = plan_request(text)
+    assert isinstance(result, Plan)
+    assert [c.tool for c in result.calls] == ["tracks_not_matching_identity", "add_mask"]
+    assert parse(text) is None  # the templates still decline it
+
+
+def test_an_except_me_request_it_cant_read_whole_says_how_to_ask() -> None:
+    result = plan_request("blur everyone except me and my friend")
     assert isinstance(result, Clarify)
     assert "enroll" in result.question
-    assert "always blur everyone" in result.question
-    # F-52 exists for live mode (`vibe.live --identity`): the editor must not call it unbuilt.
-    assert "live mode" in result.question
-    assert "isn't built" not in result.question
+    assert "blur everyone except me" in result.question
+    assert "isn't built" not in result.question and "live mode" not in result.question
     assert "blur everyone except the person in red" in result.question
 
 
