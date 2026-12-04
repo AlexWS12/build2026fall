@@ -303,6 +303,12 @@ describe('after a cut, times read on screen, as chat reads them (bug 3)', () => 
     expect(screen.getByText(/0:18 after cuts/)).toBeInTheDocument()
   })
 
+  test('the summary keeps tenths instead of rounding a length down (old bug D)', () => {
+    const cut: TimelineState = { ...empty, cuts: [{ start: 1, end: 2.4 }] }
+    render(<TimelineView state={cut} duration={12} />)
+    expect(screen.getByText(/0:12 of source, 0:10\.6 after cuts/)).toBeInTheDocument()
+  })
+
   test('the Trim button reads on-screen time, and the kept note says it is source (dry run 4)', async () => {
     const { fireEvent } = await import('@testing-library/react')
     const { vi } = await import('vitest')
