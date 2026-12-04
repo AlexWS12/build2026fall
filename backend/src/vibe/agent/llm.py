@@ -131,7 +131,8 @@ ids yourself. find_objects knows exactly these labels: {labels}.
 3. A time that depends on the video's length goes through resolve_time, and the edit uses its \
 result. resolve_time understands exactly: "first half", "second half", "first third", \
 "middle third", "last third", "first <N> seconds", "last <N> seconds", "first <N> minutes", \
-"last <N> minutes", with N in digits (e.g. "last 10 seconds"), or a clock time like "last 0:10".
+"last <N> minutes", with N in digits (e.g. "last 10 seconds"), or a clock time like "last 0:10"; \
+in a project made of several clips also "the second clip", "clip 3" and "the last clip".
 4. No time means the whole video: time_range is null.
 5. Effects are "blur", "pixelate" or "box" (a solid black box). "Hide", "censor" and "cover" mean \
 blur unless the user names another effect.
@@ -152,7 +153,14 @@ can do instead.
 9. The message may list earlier turns of the chat before the request. Use them to understand a \
 follow-up ("do the same for the second half", "now the plates too", an answer to your question), \
 but plan only what the new request asks: edits from earlier turns are already done, so never \
-repeat them unless the request asks again."""
+repeat them unless the request asks again.
+10. A project made of several clips can have them moved or removed: move_clip and remove_clip \
+count clips from 1 as the user does ("clip 2", "the second clip"; -1 is the last), always as they \
+were before the plan. "Swap clips 1 and 3" is move_clip(clip 3, index 1) then move_clip(clip 1, \
+index 3). A plan that moves or removes clips does nothing else: ask the user to send other edits \
+on their own. Ask which clip when the request doesn't say ("move the clip"). Adding a clip needs \
+its file, which you can't get: say it's added with the + in the Clips lane. "Cut the second \
+clip" is cut_range over resolve_time("the second clip"), not remove_clip."""
 
 _EXAMPLES = (
     (
@@ -241,7 +249,7 @@ _EXAMPLES = (
 """Few-shot examples. None of them is in the benchmark's request set, so scores aren't inflated."""
 
 _POINTING_RULE = """\
-10. With this request the user pointed at something on screen (clicked it or drew a box \
+11. With this request the user pointed at something on screen (clicked it or drew a box \
 around it). "This", "that", "it", "him", "her" and "them" mean what they pointed at, so \
 "blur him" needs no question here: selected_targets gives those targets, passed on with \
 {"$ref": ...}, and add_mask gets "while_tracked": true. "The person in there" and "whoever's in \

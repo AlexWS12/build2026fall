@@ -10,11 +10,13 @@ from typing import Any
 from pydantic import ValidationError
 
 from vibe.agent.plan import (
+    CLIPS_NOT_MIXED,
     HISTORY_NOT_ALONE,
     TOO_MANY_KEEPS,
     Plan,
     ToolCall,
     as_ref,
+    mixes_clips,
     mixes_history,
     too_many_keeps,
 )
@@ -46,6 +48,8 @@ def validate_plan(plan: Plan, registry: Mapping[str, ToolSpec]) -> list[str]:
         errors.append(TOO_MANY_KEEPS)
     if mixes_history(plan.calls):
         errors.append(HISTORY_NOT_ALONE)
+    if mixes_clips(plan.calls):
+        errors.append(CLIPS_NOT_MIXED)
     if not any(registry[c.tool].kind == "edit" for c in plan.calls if c.tool in registry):
         errors.append("plan has no edit call, so it would change nothing")
     return errors

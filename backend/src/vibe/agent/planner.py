@@ -25,6 +25,9 @@ from vibe.agent.templates import (
     NOISE_WORDS,
     VOICE_WORDS,
     MixedTimeError,
+    SeparateClipChange,
+    is_add_clip,
+    is_vague_clip_change,
     normalize,
     parse,
     points_at_something,
@@ -86,6 +89,26 @@ _MUTE_A_PERSON = re.compile(
 """Muting someone by description. The LLM never hears the voices, so its plan could only mute
 everyone (a plain ``mute``) or guess a speaker id (refused, ``_unnamed_speakers``): asked
 before any model runs. A request that also names a speaker number is planned as usual."""
+
+ADDS_A_CLIP = "adding a clip needs its file"
+"""The clarify reason for "add a clip" (F-62): a chat message carries no file."""
+
+ADD_CLIP_QUESTION = (
+    "Adding a clip needs its file, so it's done in the Clips lane under the timeline: use the + "
+    "there and pick the file. From the chat I can move or remove clips, like 'move clip 3 to the "
+    "start' or 'remove clip 2'."
+)
+
+WHICH_CLIP = "clip not named"
+"""The clarify reason for "move the clip" / "swap the clips" without numbers (F-62)."""
+
+WHICH_CLIP_QUESTION = (
+    "Which clip? Say it by its number in the Clips lane, counted from the left, like 'move clip "
+    "2 to the start', 'move the second clip after the third', 'swap clips 1 and 2' or 'remove "
+    "clip 3'."
+)
+
+CLIPS_MIXED = "clip change mixed with other edits"
 
 INVENTED_CUT = "LLM-invented cut range"
 """The clarify reason when an LLM plan cuts at a time the user didn't give (``grounding``)."""
@@ -210,6 +233,8 @@ def _plan(
         plan = parse(text, selected=selection)
     except MixedTimeError as exc:
         return Clarify(question=str(exc), reason="only part of the request has a time")
+    except SeparateClipChange as exc:
+        return Clarify(question=str(exc), reason=CLIPS_MIXED)
     except TimeParseError as exc:
         return Clarify(question=str(exc), reason="time range can't be used")
     if plan is not None:
@@ -226,6 +251,11 @@ def _plan(
         return Clarify(question=NEEDS_SELECTION_QUESTION, reason=NEEDS_SELECTION)
     if _MUTE_A_PERSON.search(normalize(text)) and not speakers_named(text):
         return Clarify(question=MUTES_A_PERSON_QUESTION, reason=MUTES_A_PERSON)
+    # Clips (F-62): a file can't come through the chat, and "the clip" could be any of them.
+    if is_add_clip(text):
+        return Clarify(question=ADD_CLIP_QUESTION, reason=ADDS_A_CLIP)
+    if is_vague_clip_change(text):
+        return Clarify(question=WHICH_CLIP_QUESTION, reason=WHICH_CLIP)
     if llm is None:
         result: PlannerResult = Clarify(question=_question_for(text), reason=NO_TEMPLATE)
     else:

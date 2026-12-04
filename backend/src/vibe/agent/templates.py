@@ -9,9 +9,12 @@ import re
 from collections.abc import Callable
 from typing import Any, Literal
 
-from vibe.agent.plan import Plan, ToolCall, mixes_history, ref, too_many_keeps
+from vibe.agent.plan import Plan, ToolCall, mixes_clips, mixes_history, ref, too_many_keeps
 from vibe.agent.timeparse import TimeParseError, parse_time_phrase
 from vibe.contract import WHOLE_CLIP, TimeRange
+from vibe.toolbox.timecodes import CLIP as _CLIP
+from vibe.toolbox.timecodes import ORDINALS as _CLIP_ORDINALS
+from vibe.toolbox.timecodes import clip_number
 from vibe.toolbox.tools import ON_SCREEN_LABELS
 
 _EDIT_VERBS = (
@@ -361,12 +364,13 @@ class MixedTimeError(TimeParseError):
 _NO_TIME = object()
 """The clause has no time words: the edit applies to the whole clip."""
 
-Matched = Literal["timed", "untimed", "keep", "history"] | None
+Matched = Literal["timed", "untimed", "keep", "history", "clips"] | None
 """Whether a clause said when (a range, or "for the whole video") or didn't; None: no match.
 
 A request mixing both ("blur faces and mute 0:10 to 0:20") is asked about, because the time
 may have been meant for every part. "keep" edits the whole timeline, so it never takes part;
-neither does "history" (undo, redo), which has to be the whole request."""
+neither does "history" (undo, redo), which has to be the whole request, nor "clips" (moving
+or removing clips, F-62), which can't share a request with other edits either."""
 
 
 def _time(rest: str) -> TimeRange | str | object | None:
@@ -801,7 +805,188 @@ def _history(match: re.Match[str], steps: _Steps) -> Matched:
     return "history"
 
 
+# --- Clips (F-62): "move clip 2 to the start", "swap clips 1 and 3", "remove the last clip" ---
+
+_CLIP_WORD = (
+    rf"(?:the\s+)?(?:{'|'.join(_CLIP_ORDINALS)}|last|\d+(?:st|nd|rd|th)?)(?:\s+(?:clip|video|one))?"
+    r"|clip\s+(?:#|number\s+)?\d+"
+)
+"""A clip as a request names it: "clip 2", "the second clip", "the last one", and in "swap
+clips 1 and 3" or "after the third" a bare number or ordinal."""
+_CLIP_REF = _CLIP.pattern
+"""A clip named in full ("clip 2", "the second clip", "the last clip"), as ``resolve_time``
+reads it, for the clip being moved or removed."""
+
+_MOVE_CLIP = re.compile(rf"(?:move|put|place)\s+(?P<clip>{_CLIP_REF})\s+(?P<where>.+)")
+_MAKE_CLIP = re.compile(
+    rf"make\s+(?P<clip>{_CLIP_REF})\s+(?:the\s+)?(?P<where>first|last)(?:\s+(?:clip|one|video))?"
+)
+_SWAP_CLIPS = re.compile(
+    rf"(?:swap|switch|exchange)\s+(?:(?:the\s+)?clips\s+)?({_CLIP_WORD})\s+(?:and|with)\s+"
+    rf"({_CLIP_WORD})(?:\s+clips)?(?:\s+around)?"
+)
+_REMOVE_VERBS = r"(?:remove|delete|take\s+out|drop|get\s+rid\s+of|throw\s+out)"
+_FROM_PROJECT = r"(?:\s+(?:from|out\s+of)\s+(?:the\s+)?(?:project|video|timeline|edit))?"
+_REMOVE_CLIP = re.compile(rf"{_REMOVE_VERBS}\s+(?P<clip>{_CLIP_REF}){_FROM_PROJECT}")
+_REMOVE_CLIPS = re.compile(rf"{_REMOVE_VERBS}\s+clips\s+(\d+)\s+and\s+(\d+){_FROM_PROJECT}")
+"""Not "cut": "cut the second clip" cuts that clip's footage (a cut, as before F-62's clip
+tools), while "remove" / "delete" takes the clip out of the project."""
+
+_START = re.compile(
+    r"(?:to\s+(?:the\s+)?(?:start|beginning|front)|at\s+the\s+(?:start|beginning|front)"
+    r"|(?:to\s+)?first|to\s+(?:the\s+)?first\s+(?:place|position|spot|slot))"
+)
+_END = re.compile(
+    r"(?:to\s+the\s+(?:end|back)|at\s+the\s+(?:end|back)|(?:to\s+)?last"
+    r"|to\s+(?:the\s+)?last\s+(?:place|position|spot|slot))"
+)
+_PLACE = re.compile(
+    r"(?:to|in(?:to)?)\s+(?:(?:place|position|spot|slot)\s+(?:#|number\s+)?(\d+)"
+    rf"|(?:the\s+)?({'|'.join(_CLIP_ORDINALS)}|\d+(?:st|nd|rd|th))\s+(?:place|position|spot|slot))"
+)
+_NEXT_TO = re.compile(rf"(before|in\s+front\s+of|after|behind)\s+({_CLIP_WORD})")
+
+
+def _clip_word(text: str) -> int | None:
+    """The clip ``text`` names, from 1, or -1 for the last; None if it names none (or clip 0)."""
+    text = re.sub(r"^the\s+", "", text.strip())
+    if match := _CLIP.fullmatch(text):
+        number = clip_number(match)
+        return -1 if number is None else number or None
+    word = re.sub(r"\s+(?:clip|video|one)$", "", text)
+    if word == "last":
+        return -1
+    if word in _CLIP_ORDINALS:
+        return _CLIP_ORDINALS[word]
+    if match := re.fullmatch(r"(\d+)(?:st|nd|rd|th)?", word):
+        return int(match.group(1)) or None
+    return None
+
+
+def _ordinal(word: str) -> int:
+    return _CLIP_ORDINALS.get(word) or int(re.sub(r"\D", "", word))
+
+
+def _clip_place(clip: int, where: str) -> int | None:
+    """Where "move clip ``clip`` ``where``" puts it, from 1 (-1: the end), in the order after
+    the move; None if ``where`` isn't a place or says nothing ("before itself")."""
+    where = where.strip()
+    if _START.fullmatch(where):
+        return 1
+    if _END.fullmatch(where):
+        return -1
+    if match := _PLACE.fullmatch(where):
+        return int(match.group(1)) if match.group(1) else _ordinal(match.group(2))
+    match = _NEXT_TO.fullmatch(where)
+    other = _clip_word(match.group(2)) if match else None
+    if match is None or other is None or other == clip:
+        return None
+    after = match.group(1) in ("after", "behind")
+    if other == -1:  # next to the last clip
+        return -1 if after else -2
+    # Taking a clip out from before ``other`` moves ``other`` one place earlier. The last clip
+    # (-1) is always after it.
+    earlier = clip != -1 and clip < other
+    if after:
+        return other if earlier else other + 1
+    return other - 1 if earlier else other
+
+
+def _move_clip(match: re.Match[str], steps: _Steps) -> Matched:
+    clip = _clip_word(match.group("clip"))
+    index = None if clip is None else _clip_place(clip, match.group("where"))
+    if clip is None or not index:
+        return None
+    steps.add("move_clip", {"clip": clip, "index": index})
+    return "clips"
+
+
+def _make_clip(match: re.Match[str], steps: _Steps) -> Matched:
+    clip = _clip_word(match.group("clip"))
+    if clip is None:
+        return None
+    steps.add("move_clip", {"clip": clip, "index": 1 if match.group("where") == "first" else -1})
+    return "clips"
+
+
+def _swap_clips(match: re.Match[str], steps: _Steps) -> Matched:
+    """Two moves, each counting the clips as they were before the request: "swap clips 1 and
+    3" is clip 3 to place 1, then clip 1 to place 3. Neighbours are swapped by the first move,
+    so the second finds its clip in place and writes nothing."""
+    a, b = _clip_word(match.group(1)), _clip_word(match.group(2))
+    if a is None or b is None or a == b:
+        return None
+    # The last clip (-1) comes after any other; between two numbers, the larger.
+    first, second = (b, a) if a == -1 or (b != -1 and a > b) else (a, b)
+    steps.add("move_clip", {"clip": second, "index": first})
+    steps.add("move_clip", {"clip": first, "index": second})
+    return "clips"
+
+
+def _remove_clip(match: re.Match[str], steps: _Steps) -> Matched:
+    clip = _clip_word(match.group("clip"))
+    if clip is None:
+        return None
+    steps.add("remove_clip", {"clip": clip})
+    return "clips"
+
+
+def _remove_clips(match: re.Match[str], steps: _Steps) -> Matched:
+    """ "remove clips 2 and 3": both numbers count the clips as they were before the request."""
+    a, b = int(match.group(1)), int(match.group(2))
+    if not a or not b or a == b:
+        return None
+    steps.add("remove_clip", {"clip": a})
+    steps.add("remove_clip", {"clip": b})
+    return "clips"
+
+
+class SeparateClipChange(ValueError):
+    """A request that moves or removes clips and also makes another edit: asked about, since
+    the other edit's times would be read in the old clip order (``plan.mixes_clips``)."""
+
+
+SEPARATE_CLIP_CHANGE = (
+    "Moving or removing a clip moves every time after it, so please send that on its own, then "
+    "the other edit: for example 'move clip 2 to the start', then 'mute the first 5 seconds'."
+)
+
+
+_ADD_CLIP = re.compile(
+    r"(?:add|insert|append|attach|upload|import)\s+"
+    r"(?:(?:a\s+new|another|one\s+more|an?|the|this|my|new|more)\s+)?"
+    r"(?:clips?|videos?|files?|photos?|pictures?|images?)"
+    r"(?:\s+(?:to|at|after|before|in|into|from|of|between|here|there)\b.*)?"
+)
+"""Adding a clip needs its file, which a chat message doesn't carry: the planner says where to
+add it (the Clips lane) instead of planning anything. Only the clip itself as the object: "add a
+video filter" is something else."""
+
+_VAGUE_CLIP = re.compile(
+    r"(?:move|put|place)\s+(?:the|this|that|a)\s+(?:clip|video)\b.*"
+    rf"|{_REMOVE_VERBS}\s+(?:the|this|that|a)\s+clip"
+    r"|(?:swap|switch|exchange|reorder|rearrange|shuffle)\s+(?:the\s+)?(?:two\s+)?(?:clips|videos)"
+    r"(?:\s+around)?"
+)
+"""Moving or removing "the clip" without saying which: asked, never guessed."""
+
+
+def is_add_clip(text: str) -> bool:
+    """Whether ``text`` asks to add a clip to the project (F-62)."""
+    return bool(_ADD_CLIP.fullmatch(normalize(text)))
+
+
+def is_vague_clip_change(text: str) -> bool:
+    """Whether ``text`` moves or removes a clip without saying which (F-62)."""
+    return bool(_VAGUE_CLIP.fullmatch(normalize(text)))
+
+
 _TEMPLATES: tuple[tuple[re.Pattern[str], Callable[[re.Match[str], _Steps], Matched]], ...] = (
+    (_MOVE_CLIP, _move_clip),
+    (_MAKE_CLIP, _make_clip),
+    (_SWAP_CLIPS, _swap_clips),
+    (_REMOVE_CLIP, _remove_clip),
+    (_REMOVE_CLIPS, _remove_clips),
     (_RULE_ALWAYS, _rule),
     (_RULE_FROM_NOW, _rule),
     (_RULE_WHENEVER, _rule),
@@ -838,7 +1023,8 @@ def parse(text: str, selected: bool = False) -> Plan | None:
     """A plan if every clause of ``text`` matches a template, else None.
 
     Raises ``TimeParseError`` when a template matches but its time can't be used (e.g. a
-    backwards range), so the planner can ask about that specifically. ``selected``: the user
+    backwards range), so the planner can ask about that specifically, and
+    ``SeparateClipChange`` for a clip change next to another edit. ``selected``: the user
     pointed at something with this request (F-66); without it, "blur this" gives None.
     """
     text = normalize(text)
@@ -857,6 +1043,8 @@ def parse(text: str, selected: bool = False) -> Plan | None:
         return None  # asked about; validate_plan would refuse it too
     if mixes_history(steps.calls):
         return None  # "undo and blur faces": two requests, so asked about
+    if mixes_clips(steps.calls):
+        raise SeparateClipChange(SEPARATE_CLIP_CHANGE)
     if {"untimed", "timed"} <= scopes:
         raise MixedTimeError(
             "Only part of that request has a time. Should the rest cover the whole video, or "

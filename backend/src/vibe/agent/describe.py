@@ -214,7 +214,39 @@ def _sentence(
             return f"Applied the generated look '{args['description']}' ({when})."
         case "undo" | "redo":
             return _history_sentence(step)
+        case "move_clip":
+            return _moved(step.result or {})
+        case "remove_clip":
+            return f"Removed clip {(step.result or {}).get('clip')}, with every edit on it."
     return f"Ran {step.tool}."
+
+
+def _moved(result: dict[str, Any]) -> str:
+    """ "Moved clip 3 to the start." / "... to the end." / "... to place 2.", or "Clip 1 is
+    already at the start." when it was there (nothing written)."""
+    clip, position, clips = result.get("clip"), result.get("position"), result.get("clips")
+    if position == 1:
+        to, at = "to the start", "at the start"
+    elif position == clips:
+        to, at = "to the end", "at the end"
+    else:
+        to, at = f"to place {position}", f"in place {position}"
+    if not result.get("op_ids"):
+        return f"Clip {clip} is already {at}."
+    return f"Moved clip {clip} {to}."
+
+
+def _swapped(done: Execution) -> str | None:
+    """ "Swapped clips 1 and 3." for a request that is two moves exchanging two clips (how the
+    templates plan "swap clips 1 and 3"), else None."""
+    steps = [s for s in done.steps if s.ok and _is_edit(s.tool)]
+    if len(steps) != 2 or any(s.tool != "move_clip" for s in steps):
+        return None
+    a, b = (s.result or {} for s in steps)
+    if a.get("clip") == b.get("position") and b.get("clip") == a.get("position") != a.get("clip"):
+        first, second = sorted((a["clip"], b["clip"]))
+        return f"Swapped clips {first} and {second}."
+    return None
 
 
 def speaker_name(speaker: str) -> str:
@@ -244,6 +276,8 @@ def describe(plan: Plan, done: Execution) -> str:
     if isinstance(plan, KeepSpeakerPlan):  # "keep only the main speaker": one sentence for all
         muted = [s.args["speaker"] for s in done.steps if s.ok and s.tool == "mute"]
         return keep_speaker_reply(plan, muted)
+    if (swapped := _swapped(done)) is not None:
+        return swapped
     steps = {s.step_id: s for s in done.steps}
     return " ".join(
         _sentence(plan, s, steps, done.ops) for s in done.steps if s.ok and _is_edit(s.tool)
