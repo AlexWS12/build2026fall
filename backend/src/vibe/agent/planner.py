@@ -55,6 +55,24 @@ SELECTION_UNUSED_QUESTION = (
     "the request on its own."
 )
 
+MUTES_A_PERSON = "mutes a person, not a speaker number"
+"""The clarify reason for "mute the man" / "mute him" (F-32): who is who isn't known."""
+
+MUTES_A_PERSON_QUESTION = (
+    "I can't tell whose voice is whose from a description: speakers are numbered in the order "
+    "they first talk. Say 'mute speaker 1' or 'mute speaker 2' (a time works too, like 'mute "
+    "speaker 2 for the first half'), or 'mute 0:10 to 0:20' to silence everyone then."
+)
+
+_MUTE_A_PERSON = re.compile(
+    r"\b(?:mute|silence)\s+(?:the\s+|that\s+|this\s+)?(?:[a-z]+\s+)?"
+    r"(?:him|her|man|woman|guy|girl|boy|lady|person|host|guest|interviewer|interviewee|"
+    r"narrator|kid|child|dude)\b"
+)
+"""Muting someone by description. The LLM never hears the voices, so its plan could only mute
+everyone (a plain ``mute``) or guess a speaker id (refused, ``_unnamed_speakers``): asked
+before any model runs. A request that also names a speaker number is planned as usual."""
+
 INVENTED_CUT = "LLM-invented cut range"
 """The clarify reason when an LLM plan cuts at a time the user didn't give (``grounding``)."""
 
@@ -146,6 +164,8 @@ def _plan(
         # Nothing on screen can stand for "him" without a selection: say how to point, before
         # any model guesses from the words alone.
         return Clarify(question=NEEDS_SELECTION_QUESTION, reason=NEEDS_SELECTION)
+    if _MUTE_A_PERSON.search(normalize(text)) and not speakers_named(text):
+        return Clarify(question=MUTES_A_PERSON_QUESTION, reason=MUTES_A_PERSON)
     if llm is None:
         return Clarify(question=_question_for(text), reason=NO_TEMPLATE)
     return plan_with_llm(text, registry, llm, history=history)

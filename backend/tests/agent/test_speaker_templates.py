@@ -226,7 +226,8 @@ def test_an_llm_speaker_the_user_named_is_planned() -> None:
 def test_an_llm_speaker_the_user_never_named_is_refused_then_asked() -> None:
     llm = FakeLlm(mute_plan("S1"), mute_plan("S1"))
 
-    result = plan_request("mute the man on the left", llm=llm)
+    # Not "mute the man ...": that is asked about before the LLM (MUTES_A_PERSON).
+    result = plan_request("make the man on the left quiet", llm=llm)
 
     assert isinstance(result, Clarify)
     assert "isn't named in the request" in result.reason
@@ -251,3 +252,44 @@ def test_an_llm_unmute_with_an_unnamed_speaker_is_refused_too() -> None:
 def test_template_plans_never_reach_the_llm() -> None:
     llm = FakeLlm()  # would fail on pop if called
     assert planned("mute speaker 2", llm) == [{"tool": "mute", "args": {"speaker": "S2"}}]
+
+
+# --- "mute the man": a person by description, asked before any model runs -------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "mute the man",
+        "mute him",
+        "silence her",
+        "mute the guy on the left",
+        "mute the old man",
+        "mute the host",
+        "silence the person talking",
+        "mute him from 0:10 to 0:20",
+    ],
+)
+def test_muting_a_person_by_description_asks_for_a_speaker_number(text: str) -> None:
+    from vibe.agent.planner import MUTES_A_PERSON
+
+    # The LLM is never asked: it can't hear who is who, so it could only mute everyone.
+    llm = FakeLlm(mute_plan(None), mute_plan(None))
+    result = plan_request(text, llm=llm)
+
+    assert isinstance(result, Clarify)
+    assert result.reason == MUTES_A_PERSON
+    assert "speaker 2" in result.question and "everyone" in result.question
+    assert llm.errors == []
+
+
+def test_a_person_with_a_speaker_number_goes_on_as_usual() -> None:
+    llm = FakeLlm(mute_plan("S2"))
+    assert planned("mute the guy, speaker 2, he's loud", llm) == [
+        {"tool": "mute", "args": {"speaker": "S2"}}
+    ]
+
+
+@pytest.mark.parametrize("text", ["mute the audio", "mute 0:10 to 0:20", "mute speaker 2"])
+def test_plain_mutes_are_not_taken_for_a_person(text: str) -> None:
+    assert planned(text) is not None
