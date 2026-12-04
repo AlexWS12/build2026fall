@@ -18,7 +18,7 @@ from vibe.modules.vision import clip_track_id, detector_tracks
 from vibe.storage import Storage
 from vibe.video import VideoReader
 from vibe.video.clips import segment
-from vibe.video.join import MAX_CLIPS, PHOTO_SECONDS
+from vibe.video.join import MAX_CLIPS, PHOTO_SECONDS, JoinError
 
 
 @pytest.fixture
@@ -432,3 +432,248 @@ def test_a_single_clip_project_has_no_second_clip(client: TestClient, dark: Path
     reply = ask(client, pid, "mute the second clip")
     assert reply["status"] != "applied"
     assert "one clip" in reply["reply"]
+
+
+# --- Clip changes from chat (F-62): the same toolbox tools as the Clips lane ----------------
+
+
+def send(client: TestClient, project_id: str, text: str) -> dict:
+    """A chat request, without accepting a preview."""
+    response = client.post(f"/api/projects/{project_id}/requests", json={"text": text})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+@pytest.fixture
+def three(client: TestClient, dark: Path, bright: Path, tmp_path: Path) -> dict:
+    """dark 0-1, bright 1-3, grey 3-4."""
+    grey = make_clip(tmp_path / "grey.mp4", 120)
+    return upload(client, dark, bright, grey)
+
+
+def test_move_a_clip_from_chat_and_undo_it(
+    client: TestClient, storage: Storage, three: dict, tmp_path: Path
+) -> None:
+    pid, (dark, bright, grey) = three["project_id"], ids(three)
+    assert ask(client, pid, "mute the first clip")["status"] == "applied"
+
+    reply = send(client, pid, "move clip 3 to the start")
+
+    assert reply["status"] == "applied", reply
+    assert reply["reply"] == "Moved clip 3 to the start."
+    assert order(client, pid) == [grey, dark, bright]
+    [mute] = state(client, pid)["mutes"]  # dark's mute moved with it
+    assert (mute["start"], mute["end"]) == (pytest.approx(1), pytest.approx(2))
+    assert brightness_now(client, pid, 0.5, tmp_path) == pytest.approx(120, abs=6)
+    [step] = reply["steps"]
+    assert step["tool"] == "move_clip" and step["args"] == {"clip": 3, "index": 1}
+    ops = storage.open_project(pid).log().ops
+    assert ops[-1].kind == "move_clip" and ops[-1].source == "agent"
+
+    assert client.post(f"/api/projects/{pid}/undo").status_code == 200
+    assert order(client, pid) == [dark, bright, grey]
+    [mute] = state(client, pid)["mutes"]
+    assert (mute["start"], mute["end"]) == (0, pytest.approx(1))
+    assert brightness_now(client, pid, 0.5, tmp_path) == pytest.approx(40, abs=6)
+
+
+def test_swap_two_clips_from_chat_is_one_request_one_undo_takes_back(
+    client: TestClient, three: dict
+) -> None:
+    pid, (dark, bright, grey) = three["project_id"], ids(three)
+
+    reply = send(client, pid, "swap clips 1 and 3")
+
+    assert reply["status"] == "applied", reply
+    assert reply["reply"] == "Swapped clips 1 and 3."
+    assert order(client, pid) == [grey, bright, dark]
+    history = client.get(f"/api/projects/{pid}/history").json()["requests"]
+    assert [r["kinds"] for r in history] == [["move_clip", "move_clip"]]
+    assert send(client, pid, "undo")["status"] == "applied"  # from chat too
+    assert order(client, pid) == [dark, bright, grey]
+
+
+def test_remove_a_clip_from_chat_is_previewed_first(
+    client: TestClient, storage: Storage, three: dict, tmp_path: Path
+) -> None:
+    pid, (dark, bright, grey) = three["project_id"], ids(three)
+    assert ask(client, pid, "mute the second clip")["status"] == "applied"
+
+    reply = send(client, pid, "remove the second clip")
+
+    assert reply["status"] == "preview", reply
+    assert reply["reply"] == (
+        "Removed clip 2, with every edit on it. Nothing is changed until you apply it."
+    )
+    assert reply["preview"]["duration_before"] == pytest.approx(4, abs=0.05)
+    assert reply["preview"]["duration_after"] == pytest.approx(2, abs=0.05)
+    assert reply["preview"]["removed"] == [{"start": pytest.approx(1), "end": pytest.approx(3)}]
+    assert order(client, pid) == [dark, bright, grey]  # nothing written yet
+    preview = client.get(f"/api/projects/{pid}/preview").json()
+    # Shown over the video playing now: the clip as a cut where it plays.
+    assert [c["clip_id"] for c in preview["state"]["clips"]] == [dark, bright, grey]
+    assert preview["state"]["cuts"] == [{"start": pytest.approx(1), "end": pytest.approx(3)}]
+
+    accepted = client.post(f"/api/projects/{pid}/preview/accept").json()
+
+    assert accepted["status"] == "applied", accepted
+    assert order(client, pid) == [dark, grey]
+    assert state(client, pid)["mutes"] == [] and state(client, pid)["cuts"] == []
+    assert brightness_now(client, pid, 1.5, tmp_path) == pytest.approx(120, abs=6)
+    client.post(f"/api/projects/{pid}/undo")
+    assert order(client, pid) == [dark, bright, grey]
+    [mute] = state(client, pid)["mutes"]
+    assert (mute["start"], mute["end"]) == (pytest.approx(1), pytest.approx(3))
+
+
+def test_rejecting_a_clip_removal_changes_nothing(
+    client: TestClient, storage: Storage, three: dict
+) -> None:
+    pid = three["project_id"]
+    assert send(client, pid, "delete clip 1")["status"] == "preview"
+    assert client.post(f"/api/projects/{pid}/preview/reject").json()["status"] == "not_applied"
+    assert order(client, pid) == ids(three)
+    assert len(storage.open_project(pid).log()) == 0
+
+
+@pytest.mark.parametrize(
+    ("text", "reply"),
+    [
+        ("move clip 5 to the start", "There's no clip 5: this project has 3 clips."),
+        ("delete clip 4", "There's no clip 4: this project has 3 clips."),
+        ("move clip 1 to position 7", "There's no place 7: this project has 3 clips."),
+    ],
+)
+def test_a_clip_the_project_doesnt_have_is_asked_about(
+    client: TestClient, storage: Storage, three: dict, text: str, reply: str
+) -> None:
+    pid = three["project_id"]
+    answer = send(client, pid, text)
+    assert answer["status"] == "clarify", answer
+    assert answer["reply"] == f"{reply} Nothing was changed."
+    assert len(storage.open_project(pid).log()) == 0
+    assert client.get(f"/api/projects/{pid}/preview").json() is None
+
+
+@pytest.mark.parametrize("text", ["move clip 2 to the start", "remove the second clip"])
+def test_a_single_video_project_has_no_clips_to_change_from_chat(
+    client: TestClient, storage: Storage, dark: Path, text: str
+) -> None:
+    pid = upload(client, dark)["project_id"]
+    answer = send(client, pid, text)
+    assert answer["status"] == "clarify", answer
+    assert answer["reply"].startswith("This project is one video, not several clips")
+    assert len(storage.open_project(pid).log()) == 0
+
+
+def test_a_move_to_where_the_clip_is_writes_nothing(
+    client: TestClient, storage: Storage, three: dict
+) -> None:
+    pid = three["project_id"]
+    answer = send(client, pid, "move clip 1 to the start")
+    assert answer["status"] == "not_applied"
+    assert answer["reply"] == "Clip 1 is already at the start. Nothing was changed."
+    assert len(storage.open_project(pid).log()) == 0
+
+
+def drawn_box(storage: Storage, project_id: str) -> None:
+    drawn = Track(
+        track_id="usr_1",
+        label="person",
+        source="user",
+        keyframes=[{"t": 0, "box": (0.1, 0.1, 0.5, 0.5), "conf": 1, "state": "user"}],
+    )
+    storage.open_project(project_id).save_user_tracks([drawn])
+
+
+@pytest.mark.parametrize(
+    "text", ["move clip 2 to the start", "swap clips 1 and 2", "delete clip 1"]
+)
+def test_clips_dont_move_from_chat_while_boxes_drawn_by_hand_exist(
+    client: TestClient, storage: Storage, three: dict, text: str
+) -> None:
+    pid = three["project_id"]
+    drawn_box(storage, pid)
+
+    answer = send(client, pid, text)
+
+    assert answer["status"] == "clarify", answer
+    assert answer["reply"].startswith("This project has boxes drawn by hand")
+    assert answer["reply"].endswith("Nothing was changed.")
+    assert len(storage.open_project(pid).log()) == 0
+    assert client.get(f"/api/projects/{pid}/preview").json() is None
+
+
+def test_a_removal_previewed_before_a_box_was_drawn_isnt_applied(
+    client: TestClient, storage: Storage, three: dict
+) -> None:
+    pid = three["project_id"]
+    assert send(client, pid, "delete clip 1")["status"] == "preview"
+    drawn_box(storage, pid)  # e.g. from another tab
+
+    answer = client.post(f"/api/projects/{pid}/preview/accept").json()
+
+    assert answer["status"] == "not_applied"
+    assert "boxes drawn by hand" in answer["reply"]
+    assert order(client, pid) == ids(three)
+
+
+def test_a_join_that_fails_leaves_the_timeline_as_it_was(
+    client: TestClient, storage: Storage, three: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pid = three["project_id"]
+
+    def fail(*args, **kwargs):
+        raise JoinError("ffmpeg fell over")
+
+    monkeypatch.setattr(projects, "project_video", fail)
+
+    answer = send(client, pid, "move clip 3 to the start")
+
+    assert answer["status"] == "not_applied"
+    assert answer["reply"].startswith("I couldn't put the clips together in that order")
+    assert len(storage.open_project(pid).log()) == 0
+    # The Clips lane's routes share the same write: the same result, as a 500.
+    response = client.put(f"/api/projects/{pid}/clips", json={"order": ids(three)[::-1]})
+    assert response.status_code == 500
+    assert len(storage.open_project(pid).log()) == 0
+
+
+def test_the_clips_lane_writes_through_the_same_tools(
+    client: TestClient, storage: Storage, three: dict
+) -> None:
+    pid, (dark, bright, grey) = three["project_id"], ids(three)
+    client.put(f"/api/projects/{pid}/clips", json={"order": [grey, dark, bright]})
+    client.delete(f"/api/projects/{pid}/clips/{dark}")
+    ops = storage.open_project(pid).log().ops
+    assert [(op.kind, op.source) for op in ops] == [("move_clip", "user"), ("remove_clip", "user")]
+    assert order(client, pid) == [grey, bright]
+
+
+@pytest.mark.parametrize("text", ["add a clip", "add another video at the end"])
+def test_adding_a_clip_from_chat_points_to_the_clips_lane(
+    client: TestClient, storage: Storage, three: dict, text: str
+) -> None:
+    pid = three["project_id"]
+    answer = send(client, pid, text)
+    assert answer["status"] == "clarify"
+    assert "Clips lane" in answer["reply"]
+    assert len(storage.open_project(pid).log()) == 0
+
+
+def test_a_cut_is_previewed_after_the_clips_moved(
+    client: TestClient, storage: Storage, three: dict
+) -> None:
+    """The preview folds the log with the project's clips: without them a log with a clip op
+    doesn't fold at all (before this, a cut after a move failed to preview)."""
+    pid, (dark, bright, grey) = three["project_id"], ids(three)
+    assert send(client, pid, "move clip 3 to the start")["status"] == "applied"
+
+    reply = send(client, pid, "cut the first clip")
+
+    assert reply["status"] == "preview", reply
+    assert reply["preview"]["removed"] == [{"start": 0, "end": pytest.approx(1)}]
+    preview = client.get(f"/api/projects/{pid}/preview").json()
+    assert [c["clip_id"] for c in preview["state"]["clips"]] == [grey, dark, bright]
+    assert client.post(f"/api/projects/{pid}/preview/accept").json()["status"] == "applied"
+    assert state(client, pid)["cuts"] == [{"start": 0, "end": pytest.approx(1)}]

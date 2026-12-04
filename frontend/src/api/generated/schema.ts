@@ -97,8 +97,9 @@ export interface paths {
          * Reorder Clips
          * @description Put a multi-clip project's clips in a new order (F-62), before or after edits.
          *
-         *     Written as ``move_clip`` ops in one request, so undo puts the old order back, and every edit
-         *     moves with its clip (D-032). The clips are joined in the new order now, which takes a while.
+         *     ``move_clip`` calls through the toolbox, as the user, in one request (the same tool the chat
+         *     uses), so undo puts the old order back, and every edit moves with its clip (D-032). The
+         *     clips are joined in the new order now, which takes a while.
          */
         put: operations["reorder_clips_api_projects__project_id__clips_put"];
         /**
@@ -128,8 +129,9 @@ export interface paths {
         post?: never;
         /**
          * Remove Clip
-         * @description Take a clip out of a multi-clip project, with every edit on it. A ``remove_clip`` op:
-         *     undo brings the clip and its edits back. A project keeps one clip at least (400).
+         * @description Take a clip out of a multi-clip project, with every edit on it: ``remove_clip`` through
+         *     the toolbox, as the user (the chat's tool too). Undo brings the clip and its edits back. A
+         *     project keeps one clip at least (400).
          */
         delete: operations["remove_clip_api_projects__project_id__clips__clip_id__delete"];
         options?: never;
