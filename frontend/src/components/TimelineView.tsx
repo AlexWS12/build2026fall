@@ -197,7 +197,7 @@ export function TimelineView({
       <div className={styles.timeline}>
         {state.cuts.length > 0 && duration !== null && (
           <p className={styles.summary}>
-            {formatTime(total)} of source, {formatTime(output)} after cuts. Times are after cuts,
+            {formatAt(total)} of source, {formatAt(output)} after cuts. Times are after cuts,
             as chat reads them.
           </p>
         )}
