@@ -21,6 +21,7 @@ from dataclasses import dataclass, replace
 from typing import Literal
 
 from vibe.contract import TimelineState
+from vibe.modules.diarize import Diarization, speaker_spans
 from vibe.modules.transcribe import Transcript
 
 _NO_SPACE_LANGUAGES = frozenset({"zh", "ja", "th", "lo", "km", "my"})
@@ -68,20 +69,23 @@ def make_cues(
     duration: float | None = None,
     limits: CaptionLimits = DEFAULT_LIMITS,
     muted_placeholder: str | None = None,
+    diarization: "Diarization | None" = None,
 ) -> list[Cue]:
     """Cut the transcript into cues, in order. The same input always gives the same cues.
 
     With a ``state``, cut words are dropped and cues break at cuts. ``timing="output"`` gives
     times in the cut video, ``"source"`` keeps source times (for captions over the original).
     ``duration`` is the source length: no cue runs past it. Words overlapping a mute are dropped,
-    or with ``muted_placeholder`` each run of them becomes one cue word with that text.
+    or with ``muted_placeholder`` each run of them becomes one cue word with that text. A speaker
+    mute (F-32) drops only words that speaker's turns overlap, which needs ``diarization``;
+    without it, a speaker mute hides every word in its range (fail closed).
     """
     sep = "" if _language(transcript) in _NO_SPACE_LANGUAGES else " "
     words = _words(transcript, sep)
     cuts = []
     if state is not None:
         cuts = [(c.start, _until(c.end)) for c in state.cuts]
-        words = _remove_cuts(_hide_muted(words, state, muted_placeholder), cuts)
+        words = _remove_cuts(_hide_muted(words, state, muted_placeholder, diarization), cuts)
     groups = _group(words, sep, limits)
     spans = []
     for i, group in enumerate(groups):
@@ -192,15 +196,33 @@ def _words(transcript: Transcript, sep: str) -> list[_Word]:
     return words
 
 
-def _hide_muted(words: list[_Word], state: TimelineState, placeholder: str | None) -> list[_Word]:
+def _hide_muted(
+    words: list[_Word],
+    state: TimelineState,
+    placeholder: str | None,
+    diarization: Diarization | None = None,
+) -> list[_Word]:
     """Drop the words that overlap a mute, even by a little. With a ``placeholder``, a run of
-    them is replaced by one word with that text."""
-    mutes = [(m.start, _until(m.end)) for m in state.mutes]
+    them is replaced by one word with that text. A speaker mute only hides the words that
+    speaker's turns overlap, when there's a ``diarization`` to tell; without one it hides every
+    word in its range, as a plain mute does (a caption must not show what the audio hides)."""
+    mutes = [(m.start, _until(m.end), m.speaker) for m in state.mutes]
+
+    def muted(word: _Word) -> bool:
+        for a, b, speaker in mutes:
+            if not (word.start < b and word.end > a):
+                continue
+            if speaker is None or diarization is None:
+                return True
+            if speaker_spans(diarization, speaker, word.start, word.end):
+                return True
+        return False
+
     kept: list[_Word] = []
     carry = False  # a dropped word began a segment, so the next kept word does
     in_run = False
     for word in words:
-        if not any(word.start < b and word.end > a for a, b in mutes):
+        if not muted(word):
             kept.append(replace(word, new_cue=word.new_cue or carry))
             carry = in_run = False
         elif placeholder is None:

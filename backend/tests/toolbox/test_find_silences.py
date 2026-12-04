@@ -170,6 +170,28 @@ def test_the_quiet_either_side_of_an_earlier_cut_is_one_pause() -> None:
     assert spans(found) == [(3.15, 3.6), (5.0, 5.45)]
 
 
+def test_words_already_cut_dont_split_the_pause_beside_the_cut() -> None:
+    # Dry run 4: a word inside an earlier cut, at its edge (3.62-4.0), still got its padding,
+    # which reached back onto the quiet before the cut, split the pause, and it was missed.
+    log = OpLog()
+    earlier(log, 3.6, 5.0)
+    gone_word = Transcript(
+        model="stub",
+        language="en",
+        segments=[
+            Segment(
+                start=3.62,
+                end=4.0,
+                text="weather",
+                words=[Word(start=3.62, end=4.0, text="weather", probability=0.9)],
+            )
+        ],
+    )
+    values = levels(10, [(3.0, 3.6), (5.0, 5.6)])
+
+    assert spans(find(values, log=log, transcript=gone_word)) == [(3.15, 3.6), (5.0, 5.45)]
+
+
 @pytest.mark.parametrize("duration", [10.0, 9.99])  # 9.99: the last hop is a part one
 def test_everything_left_being_silent_is_refused(duration: float) -> None:
     log = OpLog()
