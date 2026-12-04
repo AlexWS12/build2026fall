@@ -613,6 +613,49 @@
         }
       }
     },
+    "/api/projects/{project_id}/speakers": {
+      "get": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Get Speakers",
+        "description": "Who spoke when (F-32): the video's cached speaker turns, ids ``S1..Sn`` in order of\nfirst turn, in source time. The player uses them to preview speaker mutes, and the\ntranscript panel to label lines.\n\nCached only, never made here (``python -m vibe.modules.diarize``). 404 when there are none\n(never diarized, or clips playing in another order than they were diarized in); 503 when\nthe cached result can't be used (corrupt, or several cached).",
+        "operationId": "get_speakers_api_projects__project_id__speakers_get",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Diarization"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/projects/{project_id}/transcript": {
       "post": {
         "tags": [
@@ -2113,6 +2156,38 @@
         "title": "CorrectBoxRequest",
         "description": "Where a masked target's box really is on the frame at ``t``."
       },
+      "Diarization": {
+        "properties": {
+          "model": {
+            "type": "string",
+            "title": "Model",
+            "description": "What made it: the analysis key, or a fixture's name."
+          },
+          "speakers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Speakers"
+          },
+          "turns": {
+            "items": {
+              "$ref": "#/components/schemas/SpeakerTurn"
+            },
+            "type": "array",
+            "title": "Turns"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "model",
+          "speakers",
+          "turns"
+        ],
+        "title": "Diarization",
+        "description": "Every speaker turn in a video.\n\nRules, checked on load so a bad cache file fails loudly instead of muting the wrong voice:\n``speakers`` is exactly ``S1..Sn`` in order of each one's first turn, every turn's speaker is\nlisted, ``turns`` is sorted by start, and one speaker's turns never overlap each other.\nDifferent speakers' turns may overlap (people talking over each other)."
+      },
       "Effect": {
         "properties": {
           "type": {
@@ -2177,7 +2252,7 @@
             },
             "type": "array",
             "title": "Issues",
-            "description": "What the renderer masked more because of (a lost track, a missing one)."
+            "description": "What the renderer masked more because of (a lost track, a missing one), and where muting a speaker also silenced someone talking over them (F-32)."
           }
         },
         "additionalProperties": false,
@@ -3306,6 +3381,36 @@
           "request_id"
         ],
         "title": "Span"
+      },
+      "SpeakerTurn": {
+        "properties": {
+          "start": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Start",
+            "description": "Source seconds."
+          },
+          "end": {
+            "type": "number",
+            "title": "End",
+            "description": "Source seconds, excluded."
+          },
+          "speaker": {
+            "type": "string",
+            "pattern": "S[1-9][0-9]*",
+            "title": "Speaker",
+            "description": "e.g. \"S2\"."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "start",
+          "end",
+          "speaker"
+        ],
+        "title": "SpeakerTurn",
+        "description": "One stretch of one speaker talking. Start included, end excluded."
       },
       "StepReport": {
         "properties": {

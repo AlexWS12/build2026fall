@@ -4,6 +4,7 @@ Deterministic and built only from the steps that ran: one sentence per edit, wit
 the tools returned, so a reply never claims an edit that isn't in the timeline.
 """
 
+import re
 from collections.abc import Sequence
 from typing import Any
 
@@ -72,7 +73,7 @@ def _left_visible(plan: Plan, step: StepReport, steps: dict[str, StepReport]) ->
     return f", leaving the {one} {found.args['description']} visible"
 
 
-_RANGE_FINDERS = ("find_on_screen", "find_topic")
+_RANGE_FINDERS = ("find_on_screen", "find_topic", "find_silences")
 
 
 def _ranges_found(plan: Plan, step: StepReport, steps: dict[str, StepReport]) -> StepReport | None:
@@ -87,6 +88,8 @@ def _parts(verb: str, plan: Plan, step: StepReport, steps: dict[str, StepReport]
     part about the weather (0:04–0:09)." """
     ranges = step.args["time_ranges"]
     found = _ranges_found(plan, step, steps)
+    if found is not None and found.tool == "find_silences":
+        return _silences(verb, ranges, found)
     part = "the part" if len(ranges) == 1 else f"{len(ranges)} parts"
     where = ""
     label = description = None
@@ -116,6 +119,16 @@ def _parts(verb: str, plan: Plan, step: StepReport, steps: dict[str, StepReport]
         who = nouns[0] if maybe == 1 else nouns[1]
         left_out += f" Left in {maybe} {who} who might also be {description}."
     return f"{verb} {part}{where} ({listed}).{left_out}"
+
+
+def _silences(verb: str, ranges: list[dict[str, Any]], found: StepReport) -> str:
+    """ "Cut 4 silent parts, pauses of 1 s or more (0:03–0:05, ...)." The listed times are what
+    was cut: a little quiet stays beside the words, so each is a bit shorter than its pause."""
+    part = "the silent part" if len(ranges) == 1 else f"{len(ranges)} silent parts"
+    least = float((found.result or {}).get("min_seconds", 0))
+    pauses = f", pauses of {least:g} s or more" if least else ""
+    listed = ", ".join(_when(r) for r in ranges)
+    return f"{verb} {part}{pauses} ({listed})."
 
 
 def _sentence(
@@ -153,8 +166,8 @@ def _sentence(
             return f"Kept only {when}; the rest is cut."
         case "mute" | "unmute":
             verb = "Muted" if step.tool == "mute" else "Unmuted"
-            who = f" speaker {args['speaker']}" if args.get("speaker") else ""
-            still = (step.result or {}).get("still_muted") or []
+            who = f" {speaker_name(args['speaker'])}" if args.get("speaker") else ""
+            still = [speaker_name(s) for s in (step.result or {}).get("still_muted") or []]
             more = f" Still muted there: {', '.join(still)}." if still else ""
             return f"{verb}{who} {when}.{more}"
         case "denoise":
@@ -173,6 +186,11 @@ def _sentence(
         case "undo" | "redo":
             return _history_sentence(step)
     return f"Ran {step.tool}."
+
+
+def speaker_name(speaker: str) -> str:
+    """``"S2"`` -> ``"speaker 2"``, how the user says it (F-32). Other ids are shown as they are."""
+    return f"speaker {speaker[1:]}" if re.fullmatch("S[1-9][0-9]*", speaker) else speaker
 
 
 def _history_sentence(step: StepReport) -> str:

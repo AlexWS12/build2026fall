@@ -22,6 +22,7 @@ from vibe.agent.templates import (
     normalize,
     parse,
     points_at_something,
+    speakers_named,
 )
 from vibe.agent.timeparse import TimeParseError
 from vibe.agent.validate import validate_plan
@@ -53,6 +54,24 @@ SELECTION_UNUSED_QUESTION = (
     "something like 'blur this' or 'pixelate him until 0:30', or remove the selection to send "
     "the request on its own."
 )
+
+MUTES_A_PERSON = "mutes a person, not a speaker number"
+"""The clarify reason for "mute the man" / "mute him" (F-32): who is who isn't known."""
+
+MUTES_A_PERSON_QUESTION = (
+    "I can't tell whose voice is whose from a description: speakers are numbered in the order "
+    "they first talk. Say 'mute speaker 1' or 'mute speaker 2' (a time works too, like 'mute "
+    "speaker 2 for the first half'), or 'mute 0:10 to 0:20' to silence everyone then."
+)
+
+_MUTE_A_PERSON = re.compile(
+    r"\b(?:mute|silence)\s+(?:the\s+|that\s+|this\s+)?(?:[a-z]+\s+)?"
+    r"(?:him|her|man|woman|guy|girl|boy|lady|person|host|guest|interviewer|interviewee|"
+    r"narrator|kid|child|dude)\b"
+)
+"""Muting someone by description. The LLM never hears the voices, so its plan could only mute
+everyone (a plain ``mute``) or guess a speaker id (refused, ``_unnamed_speakers``): asked
+before any model runs. A request that also names a speaker number is planned as usual."""
 
 INVENTED_CUT = "LLM-invented cut range"
 """The clarify reason when an LLM plan cuts at a time the user didn't give (``grounding``)."""
@@ -145,6 +164,8 @@ def _plan(
         # Nothing on screen can stand for "him" without a selection: say how to point, before
         # any model guesses from the words alone.
         return Clarify(question=NEEDS_SELECTION_QUESTION, reason=NEEDS_SELECTION)
+    if _MUTE_A_PERSON.search(normalize(text)) and not speakers_named(text):
+        return Clarify(question=MUTES_A_PERSON_QUESTION, reason=MUTES_A_PERSON)
     if llm is None:
         return Clarify(question=_question_for(text), reason=NO_TEMPLATE)
     return plan_with_llm(text, registry, llm, history=history)
@@ -188,7 +209,7 @@ def plan_with_llm(
         except ValidationError as exc:
             failures.append(f"not a valid plan: {exc}")
             continue
-        errors = validate_plan(plan, registry)
+        errors = validate_plan(plan, registry) or _unnamed_speakers(plan, text)
         if not errors:
             if confirm_cuts and (invented := invented_cuts(user_words, plan)):
                 logger.info("LLM plan for %r cuts at times not given: %s", text, invented)
@@ -200,6 +221,24 @@ def plan_with_llm(
         question=_question_for(text),
         reason="LLM plan invalid twice: " + " | ".join(failures),
     )
+
+
+def _unnamed_speakers(plan: Plan, text: str) -> list[str]:
+    """Errors for speaker ids the user didn't name ("speaker 2" is ``S2``; F-32).
+
+    The LLM never sees who is who, so an id it picked for "mute the man" would be a guess, and
+    a guess that happens to exist mutes the wrong voice. Only ids from the user's own words
+    pass; the retry is told so, then the user is asked."""
+    named = speakers_named(text)
+    errors = []
+    for call in plan.calls:
+        speaker = call.args.get("speaker")
+        if speaker is not None and speaker not in named:
+            errors.append(
+                f"{call.step_id}: speaker {speaker!r} isn't named in the request; use a speaker "
+                'id only when the user says it ("speaker 2" is "S2"), else leave it null'
+            )
+    return errors
 
 
 _KEEP_NEGATIONS = frozenset({"except", "but", "not", "without", "apart", "don't", "dont"})
@@ -279,6 +318,11 @@ def _question_for(text: str) -> str:
         return (
             "Which part should I keep? Give one time range like 0:10 to 0:20, and I'll cut "
             "everything around it."
+        )
+    if verb in ("mute", "silence", "unmute") and not {"speaker", "speakers"}.isdisjoint(words):
+        return (
+            "Which speaker? Say it by number, like 'mute speaker 2' or 'mute speaker 2 from "
+            "0:10 to 0:20'."
         )
     if names_a_sound and verb in ("mute", "silence"):
         return (

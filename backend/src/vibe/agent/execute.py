@@ -25,6 +25,7 @@ from vibe.storage import Project, Storage
 from vibe.toolbox import (
     TOOLS,
     Describer,
+    Loudness,
     Returns,
     ToolContext,
     ToolError,
@@ -38,6 +39,7 @@ if TYPE_CHECKING:
     # Type checkers only: planning and running a plan need no media or model code (a toolbox
     # test checks that importing vibe.agent loads none). ``execute_request`` imports what it
     # needs to read a stored video when it's called.
+    from vibe.modules.diarize import Diarization
     from vibe.modules.transcribe import Transcript
 
 logger = logging.getLogger(__name__)
@@ -191,8 +193,10 @@ def execute_plan(
     clips: Sequence[tuple[float, float]] | None = None,
     tracks: Sequence[Track] | None = None,
     transcript: "Transcript | None" = None,
+    diarization: "Diarization | None" = None,
     describer: Describer | None = None,
     topics: TopicJudge | None = None,
+    loudness: Loudness | None = None,
     registry: Mapping[str, ToolSpec] = TOOLS,
     screen_time: bool | None = None,
     commit: bool = True,
@@ -207,7 +211,9 @@ def execute_plan(
     tools know about the video (``ToolContext``): ``tracks=None`` means it was never analysed,
     so a step that looks for targets fails and nothing gets masked by guesswork. ``describer``
     looks at the video for ``find_by_description`` (F-13); without one that step fails too.
-    ``topics`` reads the transcript for ``find_topic`` (F-21), the same way. ``selection`` is the
+    ``diarization`` is who spoke when (F-32); without one a speaker mute fails.
+    ``topics`` reads the transcript for ``find_topic`` (F-21), the same way, and ``loudness``
+    hears the video for ``find_silences`` (F-23). ``selection`` is the
     tracks the user pointed at (F-66): with it, ``selected_targets`` joins ``registry``.
 
     ``screen_time`` (default: for the agent's requests, not for hand edits): the plan's time
@@ -233,9 +239,11 @@ def execute_plan(
         clips=clips,
         tracks=tracks,
         transcript=transcript,
+        diarization=diarization,
         describer=describer,
         topics=topics,
         selection=selection,
+        loudness=loudness,
     )
     screen = (
         ScreenTime(scratch.state(), duration)
@@ -321,10 +329,13 @@ def execute_request(
     The duration comes from probing the stored video. The tracks are the video's cached
     analysis plus the project's hand-drawn ones, or ``None`` if it was never analysed, so
     masking fails closed. The transcript is the cached one (F-31), or ``None`` if the video was
-    never transcribed, so ``find_speech`` says to transcribe first. An analysis that's there but
-    can't be used counts as none, and a step that needed it says so.
+    never transcribed, so ``find_speech`` says to transcribe first. The diarization is the
+    video's one cached result (F-32), or ``None``, so a speaker mute is refused. An analysis
+    that's there but can't be used counts as none, and a step that needed it says so.
     """
     from vibe.modules import ModuleError
+    from vibe.modules.diarize import project_diarization
+    from vibe.modules.loudness import ProjectLoudness
     from vibe.modules.transcribe import project_transcript
     from vibe.modules.vision import CacheError, project_describer, project_tracks
     from vibe.settings import judge_for, topic_judge_for
@@ -351,6 +362,12 @@ def execute_request(
         logger.warning("transcript for project %s can't be used: %s", project.id, exc)
         transcript = None
 
+    try:
+        diarization = project_diarization(storage, project, state)
+    except ModuleError as exc:  # corrupt, or several cached (one per video): mute by time only
+        logger.warning("diarization for project %s can't be used: %s", project.id, exc)
+        diarization = None
+
     done = execute_plan(
         plan,
         project,
@@ -361,6 +378,7 @@ def execute_request(
         clips=[(c.start, c.end) for c in state.clips] or None,
         tracks=tracks,
         transcript=transcript,
+        diarization=diarization,
         # Built lazily: on a backend with no description judge yet, only a request that
         # describes someone ("the person in red") fails, and says why.
         # The judge Settings chose, under the project's cloud opt-in (D-017).
@@ -369,6 +387,8 @@ def execute_request(
         # (D-031); building it contacts no server.
         topics=topic_judge_for(storage, project),
         selection=pointed,
+        # Measured only if find_silences asks ("cut the silences"), then cached per video.
+        loudness=ProjectLoudness(storage, project, state),
     )
     if not done.ok and unusable:
         failed = done.steps[-1].tool

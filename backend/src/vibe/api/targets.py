@@ -50,7 +50,7 @@ from vibe.contract import Keyframe, Track, new_id
 from vibe.contract.common import EffectType, Model, TimeRange
 from vibe.modules.vision.detection import iou
 from vibe.modules.vision.follow import FollowSettings, follow_box
-from vibe.render.geometry import TrackPath
+from vibe.render.geometry import MAX_GAP_SECONDS, TrackPath
 from vibe.storage import Project, Storage
 from vibe.toolbox import UI_TOOLS
 from vibe.video import FrameIndex, VideoError
@@ -199,6 +199,15 @@ def correct_box(project_id: str, body: CorrectBoxRequest, storage: StorageDep) -
         spans = project.state().masks.get(track.track_id, [])
         if not any(span.contains(at) for span in spans):
             raise HTTPException(status_code=400, detail=f"that target isn't masked at {clock(at)}")
+        if (gap := lost_gap_around(track, at, tolerance)) is not None:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"the target was lost from {clock(gap[0])} to {clock(gap[1])}, and a box "
+                    "corrected inside that stretch could unmask it elsewhere in it; draw a box "
+                    "with Target instead"
+                ),
+            )
         corrected = corrected_track(track, at, body.box, tolerance)
         try:
             drawn = project.user_tracks()
@@ -232,6 +241,19 @@ def _frame_time(index: FrameIndex, t: float) -> tuple[float, float]:
     gaps = [at - index.time_of(i - 1)] if i > 0 else []
     gaps.append((index.time_of(i + 1) if i + 1 < len(index) else index.end) - at)
     return at, min(gaps) / 2
+
+
+def lost_gap_around(track: Track, t: float, tolerance: float = 0.0) -> tuple[float, float] | None:
+    """The detector gap ``t`` falls in, if it is longer than ``MAX_GAP_SECONDS``.
+
+    Across such a gap the renderer masks the whole area between the two keyframes (the target
+    was lost); a correction inside it would split the gap into short ones drawn as straight
+    lines, unmasking area on frames nobody corrected (#109 review). So it's refused."""
+    before = [k.t for k in track.keyframes if k.t < t - tolerance]
+    after = [k.t for k in track.keyframes if k.t > t + tolerance]
+    if before and after and after[0] - before[-1] > MAX_GAP_SECONDS:
+        return before[-1], after[0]
+    return None
 
 
 def corrected_track(track: Track, t: float, box: Box, tolerance: float = 0.0) -> Track:

@@ -2,6 +2,7 @@ import { useEffect, useImperativeHandle, useRef, useState, type CSSProperties, t
 import type {
   Box,
   CorrectBoxRequest,
+  Diarization,
   Selection,
   TargetRequest,
   TimelineState,
@@ -49,6 +50,7 @@ export function Player({
   previewWaiting = false,
   captionsSrc,
   captionsLang,
+  speakers = null,
 }: {
   src: string | null
   /** Width over height of the picture, when the server knows it. */
@@ -86,6 +88,8 @@ export function Player({
   captionsSrc?: string | null
   /** Language of the subtitles, e.g. 'en'. */
   captionsLang?: string
+  /** Who spoke when (F-32), so a speaker mute is heard while that speaker talks. */
+  speakers?: Diarization | null
 }) {
   const video = useRef<HTMLVideoElement>(null)
   const [mode, setMode] = useState<Mode>('preview')
@@ -125,7 +129,7 @@ export function Player({
         }
         element.currentTime = t
       }
-      const silent = mutedAt(state, t)
+      const silent = mutedAt(state, t, speakers)
       if (silent && !element.muted) {
         element.muted = true
         forcedMute.current = true

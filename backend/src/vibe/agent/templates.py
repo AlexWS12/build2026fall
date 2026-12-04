@@ -82,6 +82,42 @@ _MUTE = re.compile(
 )
 """No "it": "mute it" may mean a person or a sound the user is pointing at, not the whole clip,
 so it goes to the LLM or gets asked about, like other pronouns ("mute him")."""
+_NUMBER_WORDS = {
+    w: i + 1 for i, w in enumerate("one two three four five six seven eight nine ten".split())
+}
+_SPEAKER_NUMBER = rf"([1-9][0-9]*|{'|'.join(_NUMBER_WORDS)})"
+_SPEAKER = re.compile(rf"(?:the\s+)?speaker\s+(?:number\s+|#\s*)?{_SPEAKER_NUMBER}\b(.*)")
+"""After mute / silence / unmute (F-32): "speaker 2", "speaker two", "speaker #2", "the speaker
+number 2", then an optional time. Numbers only: "the second speaker" is asked about, since
+"second" is also a time word, and "mute him" stays declined like every pronoun."""
+_SPEAKER_MENTION = re.compile(
+    rf"\bspeaker\s+(?:number\s+|#\s*)?{_SPEAKER_NUMBER}\b|\bs([1-9][0-9]*)\b"
+)
+
+
+def _speaker_number(word: str) -> int:
+    return _NUMBER_WORDS.get(word) or int(word)
+
+
+def speakers_named(text: str) -> set[str]:
+    """The speaker ids a request names in so many words: "speaker 2" or "s2" is ``S2``.
+
+    The planner refuses an LLM plan that mutes any other speaker (F-32): the LLM never sees
+    who is who, so "mute the man" must not become a guessed id."""
+    found = set()
+    for number, short in _SPEAKER_MENTION.findall(normalize(text)):
+        found.add(f"S{_speaker_number(number) if number else int(short)}")
+    return found
+
+
+def _speaker(rest: str) -> tuple[str, str] | None:
+    """``("S2", "from 0:10 to 0:20")`` for "speaker 2 from 0:10 to 0:20", else None."""
+    match = _SPEAKER.fullmatch(rest.strip())
+    if match is None:
+        return None
+    return f"S{_speaker_number(match.group(1))}", match.group(2)
+
+
 _UNMUTE = re.compile(
     r"(?:unmute(?:\s+(?:the\s+)?(?:audio|sound|video|clip)(?!\s+(?:#|number\s+)?\d))?"
     r"|restore\s+(?:the\s+)?(?:audio|sound))\b(.*)"
@@ -506,6 +542,20 @@ def _spoken(rest: str, steps: _Steps, bare_words: bool = False) -> dict[str, Any
     return {"time_range": ref(steps.add("find_speech", {"text": words}))}
 
 
+def _for_speaker(tool: str, rest: str, steps: _Steps) -> Matched:
+    """``tool`` for one speaker over an optional time, or None if ``rest`` isn't "speaker N
+    [time]". The id is checked against the video's diarization when the tool runs."""
+    found = _speaker(rest)
+    if found is None:
+        return None
+    speaker, rest = found
+    when = _time(rest)
+    if when is None:
+        return None
+    steps.add(tool, {"speaker": speaker} | _time_args(when, steps))
+    return _scope(when)
+
+
 def _topic(rest: str, steps: _Steps) -> dict[str, Any] | None:
     """``{"time_ranges": $ref}`` to a ``find_topic`` step for "where she talks about X", for
     ``cut_ranges`` or ``mute_ranges``, else None. "the first / last time ..." picks one stretch
@@ -593,6 +643,8 @@ def _stop_rule(match: re.Match[str], steps: _Steps) -> Matched:
 
 
 def _mute(match: re.Match[str], steps: _Steps) -> Matched:
+    if _speaker(match.group(1)) is not None:
+        return _for_speaker("mute", match.group(1), steps)
     if (spoken := _spoken(match.group(1), steps, bare_words=True)) is not None:
         steps.add("mute", spoken)
         return "timed"
@@ -607,6 +659,8 @@ def _mute(match: re.Match[str], steps: _Steps) -> Matched:
 
 
 def _unmute(match: re.Match[str], steps: _Steps) -> Matched:
+    if _speaker(match.group(1)) is not None:
+        return _for_speaker("unmute", match.group(1), steps)
     when = _time(match.group(1))
     if when is None:
         return None
@@ -687,6 +741,50 @@ def _cut(match: re.Match[str], steps: _Steps) -> Matched:
     return "timed"
 
 
+# --- "cut the silences" (F-23) -----------------------------------------------------------
+
+_QUIET_THING = r"(?:parts?|bits?|sections?|moments?|stretch(?:es)?|spots?|gaps?|pauses?)"
+_SILENCE_NUMBER = r"(\d+(?:\.\d+)?|half an?|an?|one|two|three|four|five|six|seven|eight|nine|ten)"
+_SILENCE_SECONDS = rf"{_SILENCE_NUMBER}\s*(?:seconds?|secs?|s)\b"
+_SILENCE = re.compile(
+    r"(?:cut|remove|delete|trim|get rid of|take out|skip|drop)(?:\s+out)?\s+"
+    r"(?:(?:all|every)\s+(?:of\s+)?)?(?:the\s+)?"
+    r"(?:(?:(?:long|awkward|empty)\s+)?(?:silences?|pauses?|dead\s+(?:air|space)"
+    rf"|(?:silent|quiet)\s+{_QUIET_THING})"
+    r"|gaps\s+in\s+the\s+(?:audio|speech|conversation|talking)"
+    r"|(?:(?:parts?|bits?|moments?)\s+)?(?:where|wherever|when)\s+(?:nobody|no\s+one)\s+(?:is\s+)?"
+    r"(?:talk(?:s|ing)|speak(?:s|ing)|says\s+anything|saying\s+anything))"
+    r"(?:\s+(?:that\s+are\s+|which\s+are\s+|that\s+last\s+)?(?:longer\s+than|over|more\s+than"
+    rf"|above|at\s+least|of\s+(?:more\s+than|over|at\s+least))\s+{_SILENCE_SECONDS}(?:\s+long)?"
+    rf"|\s+(?:of\s+)?{_SILENCE_SECONDS}\s+or\s+(?:longer|more))?"
+    r"(.*)"
+)
+"""Cuts where nobody is heard: "cut the silences", "remove the dead air", "cut the pauses longer
+than 2 seconds", "trim the silent parts in the first half". ``find_silences`` then ``cut_ranges``,
+so it is always previewed. "trim" is fine here: trimming silence only ever means cutting it.
+Bare "gaps" isn't taken ("remove the gaps between clips" is about something else)."""
+_SILENCE_WORDS = {"half a": 0.5, "half an": 0.5, "a": 1, "an": 1, "one": 1, "two": 2, "three": 3}
+_SILENCE_WORDS |= {"four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10}
+
+
+def _silences(match: re.Match[str], steps: _Steps) -> Matched:
+    said = match.group(1) or match.group(2)
+    args: dict[str, Any] = {}
+    if said is not None:
+        seconds = float(_SILENCE_WORDS.get(said, 0) or said)
+        if not 0.2 <= seconds <= 600:  # find_silences' bounds: asked about, never clamped
+            return None
+        args["min_seconds"] = seconds
+    when = _time(match.group(3))
+    if when is None:
+        return None
+    args |= _time_args(when, steps)
+    find = steps.add("find_silences", args)
+    steps.add("cut_ranges", {"time_ranges": ref(find)})
+    # Untimed like "blur faces": "cut the silences and blur faces" needs no time question.
+    return _scope(when)
+
+
 def _keep(match: re.Match[str], steps: _Steps) -> Matched:
     when = _time(match.group(1))
     if when is None or when is _NO_TIME or when == WHOLE_CLIP:  # never guess what to keep
@@ -714,6 +812,7 @@ _TEMPLATES: tuple[tuple[re.Pattern[str], Callable[[re.Match[str], _Steps], Match
     (_SOUNDS, _sounds),
     (_ISOLATE, _isolate),
     (_DENOISE, _denoise),
+    (_SILENCE, _silences),
     (_CUT, _cut),
     (_KEEP, _keep),
     (_HISTORY, _history),

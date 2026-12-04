@@ -135,6 +135,7 @@ def run_realtime(
     stop: threading.Event | None = None,
     clock: Callable[[], float] = time.monotonic,
     drop_when_full: bool = True,
+    between_frames: Callable[[], None] | None = None,
 ) -> LiveMetrics:
     """Run ``source`` through ``pipeline`` into ``sink`` in real time, and return the metrics.
 
@@ -155,6 +156,10 @@ def run_realtime(
     ``drop_when_full`` chooses what a full queue does: True (live input) drops the oldest frame;
     False (an offline file) makes the capture thread wait, so nothing is dropped. A stop or an
     error still ends the run, since the waiting thread gives up within ``QUEUE_POLL_S``.
+
+    ``between_frames``, if given, is called on the main thread before each frame is pushed: the
+    one point where the pipeline holds no half-handled frame (F-55 swaps rules in there). If it
+    raises, the error is logged and the run goes on with whatever it left in place.
     """
     if queue_size < 1:
         raise ValueError(f"queue_size must be at least 1, got {queue_size}")
@@ -166,7 +171,7 @@ def run_realtime(
     capture.start()
     try:
         try:
-            _pump(frames, pipeline, sink, metrics, clock, captured_at, stop)
+            _pump(frames, pipeline, sink, metrics, clock, captured_at, stop, between_frames)
         except KeyboardInterrupt:
             logger.info("live run interrupted; flushing the pipeline and stopping")
         _finish(pipeline, sink, metrics, clock, captured_at)
@@ -198,6 +203,7 @@ def _pump(
     clock: Callable[[], float],
     captured_at: dict[int, float],
     stop: threading.Event | None,
+    between_frames: Callable[[], None] | None = None,
 ) -> None:
     """Push frames through the pipeline until the source ends or ``stop`` is set."""
     while stop is None or not stop.is_set():
@@ -209,6 +215,11 @@ def _pump(
             return
         frame, taken_at = item
         captured_at[frame.index] = taken_at
+        if between_frames is not None:
+            try:
+                between_frames()
+            except Exception:
+                logger.exception("the between-frames hook failed; the run goes on")
         with metrics.time("pipeline"):
             outs = pipeline.push(frame)
         _write(outs, sink, metrics, clock, captured_at)

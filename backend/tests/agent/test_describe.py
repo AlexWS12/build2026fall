@@ -5,6 +5,7 @@ import pytest
 from vibe.agent import Plan, ToolCall, execute_plan, plan_request
 from vibe.agent.describe import clock, describe, explain_failure
 from vibe.contract import Cut, OpLog, TimeRange, Track
+from vibe.modules.diarize import Diarization, SpeakerTurn
 from vibe.toolbox import UI_TOOLS
 
 
@@ -85,15 +86,25 @@ def test_a_review_confirmation_is_described_as_checked() -> None:
 
 def test_unmute_says_who_is_still_muted() -> None:
     log = OpLog()
-    for speaker in (None, "spk_2"):
+    speakers = Diarization(
+        model="test",
+        speakers=["S1", "S2"],
+        turns=[
+            SpeakerTurn(start=0, end=90, speaker="S1"),
+            SpeakerTurn(start=5, end=90, speaker="S2"),
+        ],
+    )
+    for speaker in (None, "S2"):
         args = {"time_range": {"start": 10, "end": 20}, "speaker": speaker}
         mute = Plan(calls=(ToolCall(step_id="s1", tool="mute", args=args),))
-        done = execute_plan(mute, log, request_id=f"r_{speaker}", duration=90.0)
-        assert describe(mute, done) == f"Muted{' speaker spk_2' if speaker else ''} 0:10–0:20."
+        done = execute_plan(
+            mute, log, request_id=f"r_{speaker}", duration=90.0, diarization=speakers
+        )
+        assert describe(mute, done) == f"Muted{' speaker 2' if speaker else ''} 0:10–0:20."
 
     assert said("unmute 0:12 to 0:15", log) == (
         True,
-        "Unmuted 0:12–0:15. Still muted there: spk_2.",
+        "Unmuted 0:12–0:15. Still muted there: speaker 2.",
     )
 
 

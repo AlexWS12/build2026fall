@@ -268,3 +268,29 @@ def test_correcting_a_box_on_a_busy_project_is_409(
 def test_an_unknown_project_is_404(client: TestClient) -> None:
     assert effect(client, "nope", ["t"]).status_code == 404
     assert correct(client, "nope", "t").status_code == 404
+
+
+# --- #109 review: no correction inside a long detector gap ------------------------------------
+
+
+def _track_with_keyframes_at(*times: float):
+    from vibe.contract import Keyframe, Track
+
+    keys = [Keyframe(t=t, box=(0.1, 0.1, 0.2, 0.2), conf=0.9, state="detected") for t in times]
+    return Track(track_id="trk_gap", label="face", source="detector", keyframes=keys)
+
+
+def test_a_correction_inside_a_long_gap_is_found_and_refused() -> None:
+    from vibe.api.targets import lost_gap_around
+
+    # Keyframes at 0 s and 2 s: the renderer masks the whole area between them across the gap.
+    # Correcting at 1 s would split it into two straight 1 s lines and unmask that area.
+    assert lost_gap_around(_track_with_keyframes_at(0.0, 2.0), 1.0) == (0.0, 2.0)
+
+
+def test_a_correction_between_close_keyframes_or_at_the_ends_is_allowed() -> None:
+    from vibe.api.targets import lost_gap_around
+
+    assert lost_gap_around(_track_with_keyframes_at(0.0, 0.5, 1.0), 0.7) is None
+    assert lost_gap_around(_track_with_keyframes_at(0.0, 2.0), 3.0) is None  # after the last
+    assert lost_gap_around(_track_with_keyframes_at(0.0, 2.0), 2.0, tolerance=0.02) is None

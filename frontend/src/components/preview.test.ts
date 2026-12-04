@@ -1,6 +1,14 @@
 import { expect, test } from 'vitest'
-import type { Box, Rule, TimelineState, Track } from '../api/types'
-import { boxAt, cutAt, HOLD_SECONDS, masksAt, mutedAt, outputDuration } from './preview'
+import type { Box, Diarization, Rule, TimelineState, Track } from '../api/types'
+import {
+  boxAt,
+  cutAt,
+  HOLD_SECONDS,
+  masksAt,
+  mutedAt,
+  outputDuration,
+  speakerOf,
+} from './preview'
 
 const empty: TimelineState = {
   schema_version: 1,
@@ -93,10 +101,60 @@ test('finds the cut a time falls in; ranges exclude their end', () => {
   expect(cutAt(cutAndMuted, 55)).toEqual({ start: 50, end: null })
 })
 
-test('only an all-audio mute silences the preview', () => {
+test('without speaker turns, only an all-audio mute silences the preview', () => {
   expect(mutedAt(cutAndMuted, 15)).toBe(true)
   expect(mutedAt(cutAndMuted, 35)).toBe(false)
   expect(mutedAt(cutAndMuted, 25)).toBe(false)
+})
+
+// --- Speaker mutes (F-32): the speaker's turns inside the mute, as render/audio.py ----------
+
+/** S1 0.5-4.0, S2 3.5-6.0, S1 6.5-8.0, S2 8.0-9.5 (tests/modules/diarization_two_speakers.json). */
+const twoSpeakers: Diarization = {
+  model: 'fixture',
+  speakers: ['S1', 'S2'],
+  turns: [
+    { start: 0.5, end: 4.0, speaker: 'S1' },
+    { start: 3.5, end: 6.0, speaker: 'S2' },
+    { start: 6.5, end: 8.0, speaker: 'S1' },
+    { start: 8.0, end: 9.5, speaker: 'S2' },
+  ],
+}
+
+const speaker2Muted: TimelineState = {
+  ...empty,
+  mutes: [{ start: 0, end: null, op_id: 'op_1', request_id: 'r_1', speaker: 'S2' }],
+}
+
+test("a speaker mute silences the preview while that speaker talks, and only then", () => {
+  expect(mutedAt(speaker2Muted, 5, twoSpeakers)).toBe(true) // S2 alone
+  expect(mutedAt(speaker2Muted, 9, twoSpeakers)).toBe(true)
+  expect(mutedAt(speaker2Muted, 2, twoSpeakers)).toBe(false) // S1 alone still sounds
+  expect(mutedAt(speaker2Muted, 7, twoSpeakers)).toBe(false)
+  expect(mutedAt(speaker2Muted, 6.2, twoSpeakers)).toBe(false) // nobody talks
+  // Talking over each other: both go quiet, as in the export (fail closed).
+  expect(mutedAt(speaker2Muted, 3.8, twoSpeakers)).toBe(true)
+})
+
+test("a speaker mute stays inside its own time range", () => {
+  const firstHalf: TimelineState = {
+    ...empty,
+    mutes: [{ start: 0, end: 5, op_id: 'op_1', request_id: 'r_1', speaker: 'S2' }],
+  }
+  expect(mutedAt(firstHalf, 4.5, twoSpeakers)).toBe(true)
+  expect(mutedAt(firstHalf, 9, twoSpeakers)).toBe(false) // S2 talks, but after the range
+})
+
+test("without speaker turns a speaker mute plays unmuted (the export refuses it)", () => {
+  expect(mutedAt(speaker2Muted, 5)).toBe(false)
+  expect(mutedAt(speaker2Muted, 5, null)).toBe(false)
+})
+
+test('a line belongs to whoever talks most in it', () => {
+  expect(speakerOf(twoSpeakers, 1, 3)).toBe('S1')
+  expect(speakerOf(twoSpeakers, 3, 6)).toBe('S2') // S1 0.5 s against S2 2.5 s
+  expect(speakerOf(twoSpeakers, 6.1, 6.4)).toBeNull() // nobody talks
+  expect(speakerOf(null, 1, 3)).toBeNull()
 })
 
 test('the output is the source without its cuts', () => {

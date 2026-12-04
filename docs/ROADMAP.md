@@ -44,13 +44,14 @@ Status: `idea` → `planned` → `in progress` → `done` (or `dropped`, with a 
 | F-20 | Cut / keep a time range | Must | F-04 | done | Source→output time mapping in the derived state |
 | F-21 | Cut by transcript ("cut where she talks about X") | Should | F-31 | in progress | Words: paul, merged with F-31 (#26): `find_speech`, "cut / mute where he says X". Topics: christopher, `chris/f21-cut-transcript`: `find_topic` + `cut_ranges` / `mute_ranges` (D-030's shape), every stretch unless "the first / last time …"; keyword stub, Gemma judge on `local` (quality not measured). Ready for review |
 | F-22 | Cut by on-screen content ("cut the part with the dog") | Stretch | F-10 | in review | paulallain, `paulallain/f22-cut-by-content`: `find_on_screen` + `cut_ranges` (D-030), always previewed (F-44); detector labels only. Feature freeze: the lead's call |
+| F-23 | Cut the silences ("cut the dead air", "cut the pauses longer than 2 seconds") | Stretch | F-03, F-44 | in review | alex, `claude/cut-silences-e8bc4e`: `find_silences` + `cut_ranges` (D-034, Proposed), from the sound's levels (cached per video), words in the transcript kept; always previewed. A new feature during the freeze: the lead's call |
 
 ### Audio
 | ID | Feature | Priority | Depends on | Status | Notes |
 |---|---|---|---|---|---|
 | F-30 | Mute a time range | Must | F-04 | done | eduardo, `eduardo/f30-mute` |
 | F-31 | Transcription with word timestamps | Should | F-03 | done | Whisper family. paul, `paul/f31-transcribe`: module (an F-08 `Analysis`, so stub / local / remote), CLI, `POST /api/projects/{id}/transcript` and the Transcript panel |
-| F-32 | Who spoke when (diarization) + mute a specific speaker | Should | F-31 | idea | Needs separation if speakers overlap |
+| F-32 | Who spoke when (diarization) + mute a specific speaker | Should | F-31 | in review | jonathan, `jonathan/f32-diarization`, finished on `alex/f32-diarization` (main merged in): "mute speaker 2" from chat to export, the player previews it, transcript lines name speakers, "mute the man" asks for a number. Stub fixture works; the local model (sherpa-onnx, D-028 proposed) under-splits on real clips. Overlapped speech is muted with the speaker (no separation) |
 | F-33 | Background noise reduction | Must | F-03 | in progress | nickolas, `nickolas/f33-denoise` |
 | F-34 | Remove a specific sound ("the fan noise", "the music") | Stretch | F-33 | in progress | nickolas, `nickolas/f34-isolate-voice` (on F-33b): phase A `isolate_voice` keeps the voices and turns down taps, clicks and fans (stub). Phase B, keeping only the main speaker, needs F-32. Review nits from #41 (sound words getting the noise question, filter merge over time phrases): `nickolas/f34-review-nits` |
 
@@ -71,7 +72,7 @@ Status: `idea` → `planned` → `in progress` → `done` (or `dropped`, with a 
 | F-52 | Identity enrollment + "only I am visible" (everyone else masked, unsure = masked) | Stretch★ | F-10 | in review | eduardo, `eduardo/f52-identity`: live first. `python -m vibe.modules.identity enroll` stores a local template (SFace, D-015/D-017); `vibe.live --identity id_me` spares only that person, everyone unsure is masked. Works on a Mac webcam with SFace (face rule, me + one bystander: no leak in a frame-by-frame scan); person rule on a real camera and false-accept rates not measured yet. Next: offline/app, `add_rule` + planner. In review, PR #84 |
 | F-53 | Live pipeline: capture → per-frame analysis → render → delay buffer | Stretch★ | F-50, F-51 | in review | paulallain, `paulallain/f53-live-pipeline`: `python -m vibe.live` (file or webcam → detect every N frames → raw-frame delay buffer as lookahead → standing rules via `FrameRenderer` → MP4), fail closed; faster renderer blur (D-028). Not run on the RTX 5070 yet |
 | F-54 | Virtual camera output for OBS / streaming apps | Stretch★ | F-53 | in review | paulallain, `paulallain/f54-virtual-camera`: `--sink vcam` sends the masked live feed to OBS Virtual Camera (pyvirtualcam, opt-in `vcam` extra, D-029), black when unsure, optional MP4 recording; run on Windows with a webcam. For the live demo segment, the lead's call |
-| F-55 | Set or change rules mid-stream from chat | Stretch★ | F-05, F-53 | idea | The LLM is never on the per-frame path |
+| F-55 | Set or change rules mid-stream from chat | Stretch★ | F-05, F-53 | in review | alex, `claude/f55-live-rules-from-chat-c15504`: `vibe.live ... --log rules.jsonl --watch` re-reads the file and swaps checked rules in between frames; `python -m vibe.live say "always blur faces"` / "stop blurring faces" / "undo" / "make sure only I am visible, blur everyone else" (with `--identity`) plans with the templates and toolbox and replaces the file in one step (D-033, Proposed). Fail closed: held frames keep the old rules merged with the new, a bad change is refused. The LLM is never on the per-frame path. Stub detector and generated clips only; not run on a webcam or OBS |
 
 ### Other stretches
 | ID | Feature | Priority | Depends on | Status | Notes |
@@ -286,7 +287,7 @@ Recorded on 2026-11-30 from merged PRs and handoffs.
 | F-10 Analyse on upload, ByteTrack one-frame copies fix | luis | luis/f10-analysis-on-upload | Analysis starts after upload | done (#47 via #55) |
 | Demo dry run, Windows fixes, demo-path bug fixes | alex | alex/demo-dry-run, alex/windows-fixes, alex/demo-fixes | Runbook + ranked bugs; bugs 1, 2, 5 fixed | done (#52, #53, #54) |
 | F-15 Segmentation masks (spike) | luis | luis/f15-shapes | | draft PR #49, after the demo |
-| F-32 Diarization + mute a speaker | jonathan | | | in progress (Trello) |
+| F-32 Diarization + mute a speaker | jonathan, alex | jonathan/f32-diarization, alex/f32-diarization | "mute speaker 2" end to end | in review |
 | F-21 Cut by transcript (topics) | _open_ | | | in progress (Trello) |
 | F-53 Live pipeline | paulallain | paulallain/f53-live-pipeline | `python -m vibe.live` masks a clip played as a camera, no GPU | in review |
 | F-60 Photos as one-frame videos | jean | | | planned (Trello) |

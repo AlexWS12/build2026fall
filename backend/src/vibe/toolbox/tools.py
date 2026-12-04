@@ -652,7 +652,10 @@ class KeepRangeArgs(Model):
 
 class MuteArgs(Model):
     time_range: TimeRange | None = Field(default=None, description="Null = the whole clip.")
-    speaker: str | None = Field(default=None, description="Speaker id; null = all audio.")
+    speaker: str | None = Field(
+        default=None,
+        description='Speaker id from diarization, e.g. "S2" for speaker 2; null = all audio.',
+    )
 
 
 class MuteRangesArgs(Model):
@@ -1172,7 +1175,28 @@ def _uncut_seconds(start: float, end: float, cuts: Sequence[TimeRange]) -> float
     return left
 
 
+def _check_speaker(tool: str, speaker: str, r: TimeRange | None, ctx: ToolContext) -> None:
+    """Refuse a speaker mute the video's diarization (F-32) can't back: none yet, an id it
+    doesn't have, or a range where that speaker never talks (it would mute nothing and still
+    report success)."""
+    d = ctx.diarization
+    if d is None:
+        raise ToolError(
+            f"{tool}: this video has no speaker turns yet (who spoke when), so one speaker "
+            "can't be muted; mute a time range instead"
+        )
+    if speaker not in d.speakers:
+        known = ", ".join(d.speakers) or "none"
+        raise ToolError(f"{tool}: this video has no speaker {speaker!r} (speakers: {known})")
+    if r is not None:
+        stop = math.inf if r.end is None else r.end
+        if not any(t.speaker == speaker and t.end > r.start and t.start < stop for t in d.turns):
+            raise ToolError(f"{tool}: {speaker} doesn't speak from {_range(r)}")
+
+
 def mute(args: MuteArgs, ctx: ToolContext) -> EditResult:
+    if args.speaker is not None:
+        _check_speaker("mute", args.speaker, args.time_range, ctx)
     op = Mute(
         request_id=ctx.request_id,
         source=ctx.source,
@@ -1185,6 +1209,11 @@ def mute(args: MuteArgs, ctx: ToolContext) -> EditResult:
 def mute_ranges(args: MuteRangesArgs, ctx: ToolContext) -> EditResult:
     """Mute several ranges as one request: one ``Mute`` op per range, written together, so undo
     takes them all back (``cut_ranges``' twin)."""
+    if args.speaker is not None:
+        # Same checks as ``mute``: a speaker the diarization can't back is refused here, not
+        # reported as done and refused later at export (#108 review).
+        for r in args.time_ranges:
+            _check_speaker("mute_ranges", args.speaker, r, ctx)
     ops = [
         Mute(request_id=ctx.request_id, source=ctx.source, time_range=r, speaker=args.speaker)
         for r in args.time_ranges
@@ -1211,6 +1240,12 @@ def unmute(args: UnmuteArgs, ctx: ToolContext) -> UnmuteResult:
         {m.speaker for m in mutes if m.speaker is not None and m.speaker != args.speaker}
     )
     if not any(m.speaker == args.speaker for m in mutes):
+        d = ctx.diarization
+        if args.speaker is not None and d is not None and args.speaker not in d.speakers:
+            known = ", ".join(d.speakers) or "none"
+            raise ToolError(
+                f"unmute: this video has no speaker {args.speaker!r} (speakers: {known})"
+            )
         where = "anywhere" if args.time_range is None else f"from {_range(args.time_range)}"
         who = "all audio" if args.speaker is None else f"speaker {args.speaker!r}"
         hint = f"; only {', '.join(others)} muted there, say which to unmute" if others else ""
@@ -1269,6 +1304,13 @@ class AddRuleArgs(Model):
     )
     effect: Effect
     time_range: TimeRange | None = Field(default=None, description="Null = the whole clip.")
+    except_identities: list[Annotated[str, Field(min_length=1)]] = Field(
+        default_factory=list,
+        description=(
+            'Enrolled identity ids kept visible, e.g. ["id_me"] (F-52). Only a live run with '
+            "that identity checks them; anywhere else they're masked like everyone. Usually empty."
+        ),
+    )
 
 
 class RemoveRuleArgs(Model):
@@ -1282,7 +1324,8 @@ class RemoveRuleResult(EditResult):
 def add_rule(args: AddRuleArgs, ctx: ToolContext) -> EditResult:
     """A standing rule: mask every track with this label on every frame, from now on.
 
-    Nobody is excepted: keeping someone visible needs identity enrollment (F-52). A rule masks
+    ``except_identities`` keeps enrolled people visible where a live run checks identity (F-52,
+    F-55); a track whose identity is unknown or unsure is still masked. A rule masks
     whatever the detectors found, so it's refused where they can't have looked: on a video that
     wasn't analysed, and for a label no detector found (hand-drawn boxes don't count). The
     renderer refuses the same (``render.frame.check_rule_coverage``), so nothing is written that
@@ -1304,7 +1347,12 @@ def add_rule(args: AddRuleArgs, ctx: ToolContext) -> EditResult:
             check_range(args.time_range, ctx.duration)
         except TimeRangeError as exc:
             raise TimeRangeError(f"add_rule: {exc}") from None
-    rule = Rule(category=args.category, effect=args.effect, time_range=args.time_range)
+    rule = Rule(
+        category=args.category,
+        effect=args.effect,
+        time_range=args.time_range,
+        except_identities=list(args.except_identities),
+    )
     op = AddRule(request_id=ctx.request_id, source=ctx.source, rule=rule)
     return _write("add_rule", [op], ctx)
 

@@ -212,6 +212,12 @@ class LivePipeline:
         """A snapshot of the counts so far."""
         return replace(self._stats, masked_whole=dict(self._stats.masked_whole))
 
+    @property
+    def newest_t(self) -> float | None:
+        """Stream time of the newest frame pushed so far, or None before the first. A rule change
+        between frames keeps the old rules for frames up to this time (F-55)."""
+        return self._buffer.newest_t
+
     def set_masker(self, masker: Masker) -> None:
         """Use ``masker`` for frames that leave from now on."""
         self._masker = masker

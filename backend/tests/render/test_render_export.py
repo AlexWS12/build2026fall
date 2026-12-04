@@ -229,7 +229,7 @@ def test_mask_without_a_track_hides_the_whole_frame(pattern_clip: Path, tmp_path
 
 def test_speaker_mute_is_refused_and_writes_nothing(pattern_clip: Path, tmp_path: Path) -> None:
     state = state_of(Mute(request_id="r", source="agent", speaker="spk_1"))
-    with pytest.raises(UnsupportedEdit, match="F-32"):
+    with pytest.raises(UnsupportedEdit, match="no speaker turns"):
         export(pattern_clip, state, [], tmp_path / "out.mp4")
     assert list(tmp_path.iterdir()) == []
 

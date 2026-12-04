@@ -49,6 +49,13 @@
   color: var(--faint);
 }
 
+/* "Speaker 2:", the number "mute speaker 2" takes (F-32). */
+.speaker {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
 .downloads {
   display: flex;
   gap: 14px;

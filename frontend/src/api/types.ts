@@ -33,6 +33,8 @@ export type ReviewAction = Schemas['ReviewAction']
 export type ExportReply = Required<Schemas['ExportReply']>
 /** The video's transcript with word timestamps (`POST /api/projects/{id}/transcript`, F-31). */
 export type Transcript = Schemas['Transcript']
+export type Diarization = Schemas['Diarization']
+export type SpeakerTurn = Schemas['SpeakerTurn']
 /** The Settings page: planner, description judge, Ollama server and keys (`GET /api/settings`). */
 export type SettingsReply = Schemas['SettingsReply']
 export type SettingsUpdate = Schemas['SettingsUpdate']
