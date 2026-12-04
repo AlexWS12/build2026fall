@@ -96,6 +96,17 @@ class LlmError(RuntimeError):
     errors in this, so the user is asked to retry. Any other exception is a bug and raises."""
 
 
+class LlmUnreachable(LlmError):
+    """The model server didn't answer at all: nothing listening, or the connection timed out
+    (Ollama not started, on the local planner). The reply says so instead of "try again", since
+    retrying won't help until it's started. ``server`` names it for the user, e.g. "the local
+    model (Ollama)"."""
+
+    def __init__(self, message: str, server: str) -> None:
+        super().__init__(message)
+        self.server = server
+
+
 HISTORY_TURNS = 6
 """How many earlier chat turns the planner LLM sees, newest kept. Enough for a follow-up ("do
 the same for the second half", an answer to its question), short enough to keep calls cheap."""
@@ -224,6 +235,14 @@ def plan_with_llm(
     for _ in range(LLM_ATTEMPTS):
         try:
             raw = llm.plan(text, registry, failures[-1] if failures else None, history=history)
+        except LlmUnreachable as exc:
+            logger.warning("LLM planner unreachable on %r: %s", text, exc)
+            return Clarify(
+                question=f"{exc.server[:1].upper()}{exc.server[1:]} isn't answering, so I "
+                "couldn't plan that. Start it, or pick another planner in Settings. Meanwhile, "
+                f"try something like {EXAMPLES}.",
+                reason="LLM call failed",
+            )
         except LlmError:
             logger.exception("LLM planner failed on %r", text)
             return Clarify(
@@ -376,10 +395,10 @@ def _question_for(text: str) -> str:
         )
     if _KEEP_ME_VISIBLE.search(" ".join(words)):
         return (
-            "Keeping you visible needs identity enrollment (F-52), which isn't built yet, so I "
-            "can't tell you apart from anyone else. For now I can hide everyone ('always blur "
-            "everyone'), or everyone except a person I can describe ('blur everyone except the "
-            "person in red')."
+            "Keeping you visible by who you are (identity enrollment, F-52) works only in live "
+            "mode for now. In the editor I can't tell you apart from anyone else, so I can hide "
+            "everyone ('always blur everyone'), or everyone except a person I can describe "
+            "('blur everyone except the person in red')."
         )
     if verb in ("blur", "pixelate", "hide"):
         return (
