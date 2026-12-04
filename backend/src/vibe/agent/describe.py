@@ -9,6 +9,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from vibe.agent.execute import Execution, StepReport
+from vibe.agent.identity import IDENTITY_TOOL
 from vibe.agent.plan import Plan, as_ref
 from vibe.agent.speakers import KeepSpeakerPlan, keep_speaker_reply
 from vibe.contract import AddMask, Op
@@ -50,7 +51,7 @@ def _counted(label: str | None, count: int) -> str:
     return f"{count} {one if count == 1 else many}"
 
 
-_FINDERS = ("find_objects", "find_by_description")
+_FINDERS = ("find_objects", "find_by_description", IDENTITY_TOOL)
 
 
 def _found(plan: Plan, step: StepReport, steps: dict[str, StepReport]) -> StepReport | None:
@@ -63,7 +64,43 @@ def _found(plan: Plan, step: StepReport, steps: dict[str, StepReport]) -> StepRe
 def _label(plan: Plan, step: StepReport, steps: dict[str, StepReport]) -> str | None:
     """The label a mask's targets were found by ("face", "person"), if a finder found them."""
     found = _found(plan, step, steps)
+    if found is not None and found.tool == IDENTITY_TOOL:  # "people" for people and faces
+        labels = found.args.get("labels") or ["person"]
+        return "person" if "person" in labels else labels[0]
     return found.args.get("label") if found is not None else None
+
+
+def _tally(by_label: dict[str, int]) -> str:
+    """ "2 people and 3 faces", people first; "nobody" for none."""
+    order = sorted(by_label, key=lambda label: (label != "person", label != "face", label))
+    parts = [_counted(label, by_label[label]) for label in order if by_label[label]]
+    if not parts:
+        return "nobody"
+    return parts[0] if len(parts) == 1 else f"{', '.join(parts[:-1])} and {parts[-1]}"
+
+
+def _everyone_but_you(step: StepReport, found: StepReport) -> str:
+    """ "Blurred everyone but you: 2 people and 3 faces (the whole video). Kept 1 person and 1
+    face visible: I'm sure that's you. 1 of them I couldn't tell for sure, so it's hidden to be
+    safe." (F-52)"""
+    args, result = step.args, found.result or {}
+    effect = args["effect"]["type"]
+    tail = " with a black box" if effect == "box" else ""
+    masked = _tally(dict(result.get("masked_by_label") or {}))
+    kept = dict(result.get("kept_by_label") or {})
+    if sum(kept.values()):
+        visible = f"Kept {_tally(kept)} visible: I'm sure that's you."
+    else:
+        visible = "I couldn't find you for sure anywhere, so nobody was kept visible."
+    unsure = len(result.get("unsure") or [])
+    if unsure:
+        so = "it's" if unsure == 1 else "they're"
+        doubt = f" {unsure} of them I couldn't tell for sure, so {so} hidden to be safe."
+    else:
+        doubt = " Anyone I can't tell for sure is hidden too."
+    when = _when(args.get("time_range"))
+    verb = _MASKED.get(effect, "Hid")
+    return f"{verb} everyone but you{tail}: {masked} ({when}). {visible}{doubt}"
 
 
 def _left_visible(plan: Plan, step: StepReport, steps: dict[str, StepReport]) -> str:
@@ -171,6 +208,8 @@ def _sentence(
             # whole range even when asked to follow it, so only say "while on screen" if so.
             follow = ", while it's on screen" if _shorter(ops, args) else ""
             return f"{_MASKED.get(effect, 'Hid')} what you pointed at{tail}{follow} ({when})."
+        case "add_mask" if (found := _found(plan, step, steps)) and found.tool == IDENTITY_TOOL:
+            return _everyone_but_you(step, found)
         case "add_mask":
             what = _counted(_label(plan, step, steps), len(args["targets"]))
             effect = args["effect"]["type"]

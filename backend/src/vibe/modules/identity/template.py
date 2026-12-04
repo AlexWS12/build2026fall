@@ -16,6 +16,7 @@ template.
 
 import os
 import re
+import shutil
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -107,7 +108,12 @@ def enrolled(folder: Path | None = None) -> list[str]:
 
 
 def remove(identity: str, folder: Path | None = None) -> bool:
+    """Delete the template, and the verdicts videos were checked with against it
+    (``offline``'s cache, ``matches/<id>/``). True if there was a template."""
     path = _path(identity, folder)
+    matches = (folder or identity_dir()) / "matches" / identity
+    if matches.is_dir():
+        shutil.rmtree(matches)
     if path.is_file():
         path.unlink()
         return True

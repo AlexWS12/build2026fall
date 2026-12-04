@@ -33,6 +33,18 @@ _TOOLS = (
         run=tools.find_by_description,
     ),
     ToolSpec(
+        name="tracks_not_matching_identity",
+        kind="query",
+        description="Every track with the labels (default person and face) except the ones "
+        "that surely are the enrolled person ('id_me' is 'me'), checked against the face they "
+        "enrolled on this machine: for 'blur everyone except me' or 'only I am visible'. "
+        "Unsure tracks are included, so they get masked. Refused if nobody is enrolled.",
+        args=tools.TracksNotMatchingIdentityArgs,
+        result=tools.TracksNotMatchingIdentityResult,
+        returns="track_ids",
+        run=tools.tracks_not_matching_identity,
+    ),
+    ToolSpec(
         name="resolve_time",
         kind="query",
         description="Turn a phrase like 'first half' into a time range, using the duration.",

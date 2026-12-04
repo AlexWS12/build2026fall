@@ -56,6 +56,26 @@ class Describer(Protocol):
     ) -> Mapping[str, Verdict]: ...
 
 
+class IdentityError(Exception):
+    """An identity matcher couldn't check who is who (no enrolled face, a template from another
+    embedder, missing weights, an unreadable video). The tool turns it into a ``ToolError``:
+    "couldn't tell" never becomes "nobody is you". The message is for the user and names no
+    files. Defined here so the toolbox needs no media or model code."""
+
+
+class IdentityMatcher(Protocol):
+    """Checks tracks against an enrolled face (F-52 outside live mode), so a tool doesn't have
+    to: is each track the enrolled person ``identity`` (``id_me``)? ``scene`` is every track of
+    the video, so a person track can take the verdict of the face in their head area. Returns a
+    verdict per track id (``yes``: surely them; ``no``: surely someone else; ``unsure``) and
+    raises :class:`IdentityError` if it can't check at all.
+    ``vibe.modules.identity.offline.VideoIdentity`` fits."""
+
+    def match(
+        self, tracks: Sequence[Track], identity: str, scene: Sequence[Track]
+    ) -> Mapping[str, Verdict]: ...
+
+
 class TopicJudgeError(Exception):
     """A topic judge couldn't answer (no server, a reply it can't read, a topic with no words to
     look for). The tool turns it into a ``ToolError``: "couldn't tell" never becomes "not about
@@ -120,6 +140,10 @@ class ToolContext:
     matched track, or a box followed just now. Kept as tracks, not ids, so ``add_mask`` knows
     them even on a video never analysed (``tracks`` is then ``None``). ``None`` means nothing was
     pointed at, so "blur this" fails instead of guessing."""
+    identity: IdentityMatcher | None = None
+    """Answers ``tracks_not_matching_identity`` ("blur everyone except me", F-52). ``None``
+    means nothing here can check faces against an enrolled one, so that request fails instead
+    of guessing."""
     loudness: Loudness | None = None
     """The video's sound level over time, for ``find_silences`` ("cut the silences"). ``None``
     means nothing here can listen to the video, so that request fails instead of guessing."""
