@@ -858,8 +858,8 @@ LOOK_PREVIEW_SECONDS = 5.0
 def _generated_look(storage: Storage, project: Project, plan: Plan, request_id: str) -> ChatReply:
     """F-65 phase 2 (``VIBE_CODEGEN`` on): write code for a whole-frame look, check it, keep it
     with the project by hash, and render a short silent preview with the project's masks drawn
-    over the look. It is never applied: no op can carry a generated look yet, so the reply is
-    ``not_applied`` and the timeline is untouched. Every refusal says why."""
+    before and after the look. It is never applied: no op can carry a generated look yet, so
+    the reply is ``not_applied`` and the timeline is untouched. Every refusal says why."""
 
     def refused(text: str) -> ChatReply:
         return ChatReply(
@@ -920,7 +920,7 @@ def _generated_look(storage: Storage, project: Project, plan: Plan, request_id: 
     url = f"/api/projects/{project.id}/exports/{name}"
     return refused(
         f"Here's a preview of a generated look for that (the first {LOOK_PREVIEW_SECONDS:g} "
-        f"seconds, silent, your masks drawn on top): {url}. Generated looks can't be added to "
+        f"seconds, silent, with your masks): {url}. Generated looks can't be added to "
         f"the timeline yet, so it isn't applied (code {stored.sha256[:12]}, {generated.backend})."
     )
 

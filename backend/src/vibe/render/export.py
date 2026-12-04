@@ -7,8 +7,9 @@ no ffmpeg install. Sound is encoded in step with the picture and the file's inde
 start, so a browser can play it while it downloads. The file is written under a temporary name
 and renamed once complete, so a failed render never leaves a half-written export behind.
 
-A whole-frame ``look`` (F-65's generated code, run in its sandbox) may be passed in. It is applied
-to batches of frames **before** the masks, so a look can never undo a privacy mask, and if it
+A whole-frame ``look`` (F-65's generated code, run in its sandbox) may be passed in. The masks are
+drawn **before and after** it: before, so a look that moves pixels (a mirror, a roll, a crop) has
+no unmasked pixels of a target to move; after, so a look can't paint over a mask. If the look
 fails the export fails: nothing is written with the look on only part of the clip. Nothing in
 the timeline asks for a look yet (that needs an op: docs/ARCHITECTURE.md, "Generated tools").
 """
@@ -16,7 +17,7 @@ the timeline asks for a look yet (that needs an op: docs/ARCHITECTURE.md, "Gener
 import os
 import tempfile
 from collections.abc import Callable, Iterable, Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fractions import Fraction
 from pathlib import Path
 
@@ -130,7 +131,8 @@ def export(
     output timing, as ``make_cues(transcript, state)`` makes them. ``None`` (the default) draws
     nothing.
 
-    ``look``, if given, changes every frame that isn't cut, before its masks are drawn. If it
+    ``look``, if given, changes every frame that isn't cut. The frame's masks are drawn before it
+    (with a second ``FrameRenderer``, since one keeps per-frame state) and again after it. If it
     fails or returns the wrong thing, ``LookFailed`` is raised and no file is left behind.
 
     Raises ``UnsupportedEdit`` before anything is written if the timeline has an edit this
@@ -148,6 +150,8 @@ def export(
     speaker_mutes = resolve_speaker_mutes(state, diarization)
     state = speaker_mutes.state  # from here on, every mute silences all the audio
     renderer = FrameRenderer(state, tracks, analysed=analysed)
+    # Its own renderer: FrameRenderer tracks issues frame to frame, so one instance per pass.
+    premask = FrameRenderer(state, tracks, analysed=analysed) if look is not None else None
     check_rule_coverage(state, tracks)
     info = probe(source)
     index = FrameIndex.build(source)
@@ -162,7 +166,7 @@ def export(
     tmp = Path(name)
     try:
         frames, duration = _write(
-            source, info, index, state, renderer, tmp, profile, captions, look
+            source, info, index, state, renderer, tmp, profile, captions, look, premask
         )
         os.replace(tmp, out_path)
     except BaseException:
@@ -216,6 +220,7 @@ def _write(
     profile: NoiseProfile | None,
     captions: Sequence[Cue] | None = None,
     look: Look | None = None,
+    premask: FrameRenderer | None = None,
 ) -> tuple[int, float]:
     width, height = encodable_size(info.width, info.height)
     burner = CaptionBurner(captions, width, height) if captions is not None else None
@@ -232,12 +237,15 @@ def _write(
                 sound = _AudioWriter(out, source, info.audio, index.end, state, profile)
 
             frames, last_pts = 0, -1
-            kept = (f for f in reader.iter_frames() if not state.is_cut(f.time))
+            kept: Iterable[Frame] = (f for f in reader.iter_frames() if not state.is_cut(f.time))
+            if look is not None:
+                if premask is None:
+                    raise ValueError("a look needs a second renderer to mask before it")
+                kept = masked_first(kept, premask, index)
             for frame, looked in with_look(kept, look):
-                following = frame.index + 1
-                until = index.time_of(following) if following < len(index) else index.end
-                # The look first, then the masks: generated code never sees or undoes a mask.
-                image = renderer.render(looked, frame.time, until)[:height, :width]
+                # Masks again after the look, so it can't paint over one either.
+                image = renderer.render(looked, frame.time, until_next(index, frame))
+                image = image[:height, :width]
                 output_time = state.source_to_output(frame.time)
                 if burner is not None:
                     image = burner.draw(image, output_time)
@@ -257,6 +265,23 @@ def _write(
     except av.error.FFmpegError as e:
         raise RenderError(f"encoding {path.name} failed: {e}") from e
     return frames, state.source_to_output(index.end)
+
+
+def until_next(index: FrameIndex, frame: Frame) -> float:
+    """When the next frame replaces ``frame``: the end of the clip for the last one."""
+    following = frame.index + 1
+    return index.time_of(following) if following < len(index) else index.end
+
+
+def masked_first(
+    frames: Iterable[Frame], renderer: FrameRenderer, index: FrameIndex
+) -> Iterator[Frame]:
+    """Each frame with its masks already drawn, which is what a look is given: a look that moves
+    pixels then has no unmasked pixels of a target to move. ``renderer`` must be a renderer of
+    its own (it keeps per-frame state), not the one drawing the masks after the look."""
+    for frame in frames:
+        image = renderer.render(frame.image, frame.time, until_next(index, frame))
+        yield replace(frame, image=image)
 
 
 def with_look(

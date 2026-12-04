@@ -1,8 +1,8 @@
 """Generated tools (F-65, stretch, off by default): for a request the toolbox can't do, a model
 writes a per-frame function, which is checked against an allowlist, run in a separate process,
 and shown as a preview. Phase 2 keeps checked code with its project (``store``) and previews it
-with the project's masks drawn on top (``render_masked``). Nothing here writes to the edit
-timeline: that needs an op, which is the open blocker.
+with the project's masks drawn before and after the look (``render_masked``). Nothing here writes
+to the edit timeline: that needs an op, which is the open blocker.
 
 Design and limits: docs/ARCHITECTURE.md, "Generated tools"; decision D-025 (Proposed).
 """

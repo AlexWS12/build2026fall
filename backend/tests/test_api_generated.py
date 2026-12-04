@@ -1,6 +1,7 @@
 """F-65 phase 2 through the API: a look request with ``VIBE_CODEGEN`` on is written as code,
-checked, kept with the project by hash and previewed with the masks on top. It is never applied:
-the timeline, the history and F-44's waiting preview stay as they were. Off by default.
+checked, kept with the project by hash and previewed with the masks drawn before and after the
+look. It is never applied: the timeline, the history and F-44's waiting preview stay as they
+were. Off by default.
 """
 
 # ruff: noqa: F811  (the fixtures come from test_api_projects and are used by name)

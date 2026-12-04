@@ -1,6 +1,7 @@
 """F-65 phase 2: a whole-frame look (generated code, run in its sandbox) in the export and the
-app's preview. The look comes first and the masks are drawn over it, so generated code can never
-undo a privacy mask; a look that fails stops the render and leaves no file."""
+app's preview. The masks are drawn before the look and again after it: before, so a look that
+moves pixels (a mirror, a roll) has no unmasked pixels to move; after, so a look can't paint
+over a mask. A look that fails stops the render and leaves no file."""
 
 from pathlib import Path
 
@@ -133,4 +134,90 @@ def test_the_preview_refuses_what_export_refuses(pattern_clip: Path, tmp_path: P
     )
     with pytest.raises(UnsupportedEdit):  # a rule with no analysis would show everyone
         render_masked(WHITE, pattern_clip, tmp_path / "p.mp4", boxed(rule), TRACKS, analysed=False)
+    assert list(tmp_path.iterdir()) == []
+
+
+# --- A look that moves pixels: masks before the look too (review of #116) --------------------
+
+MIRROR = check("def edit_frame(frame, t):\n    return frame[:, ::-1]\n")  # the stub's mirror
+LEFT = Track.model_validate(
+    {
+        "track_id": "trk_left",
+        "label": "person",
+        "source": "detector",
+        "keyframes": [
+            {"t": t, "box": (0.05, 0.1, 0.35, 0.5), "conf": 0.9, "state": "detected"}
+            for t in (0.0, 1.0, 2.0, 3.0)
+        ],
+    }
+)
+LEFT_REGION = (slice(24, 120), slice(16, 112))  # the box in pixels (rows, columns), no padding
+
+
+def masked_left(effect: str) -> TimelineState:
+    log = OpLog()
+    log.append(
+        AddMask(request_id="r_1", source="agent", targets=["trk_left"], effect=Effect(type=effect))
+    )
+    return log.state()
+
+
+def small_gray(image: np.ndarray) -> np.ndarray:
+    """Grayscale at a quarter of the size: enough to find a patch, cheap to slide."""
+    gray = image.astype(np.float64).mean(axis=2)
+    h, w = gray.shape[0] // 4 * 4, gray.shape[1] // 4 * 4
+    return gray[:h, :w].reshape(h // 4, 4, w // 4, 4).mean(axis=(1, 3))
+
+
+def best_match(patch: np.ndarray, image: np.ndarray) -> float:
+    """The smallest mean difference between ``patch`` (or its mirror image) and any same-size
+    window of ``image``: low means the patch's pixels show up somewhere."""
+    windows = np.lib.stride_tricks.sliding_window_view(image, patch.shape)
+    found = np.inf
+    for candidate in (patch, patch[:, ::-1]):
+        found = min(found, float(np.abs(windows - candidate).mean(axis=(2, 3)).min()))
+    return found
+
+
+def source_and_output(source: Path, out: Path, t: float) -> tuple[np.ndarray, np.ndarray]:
+    with VideoReader(source) as reader:
+        before = reader.read_at(t).image
+    with VideoReader(out) as reader:
+        after = reader.read_at(t).image
+    return before, after
+
+
+@pytest.mark.parametrize("effect", ["box", "blur"])
+def test_a_mirror_look_shows_no_pixel_of_a_masked_target_anywhere(
+    pattern_clip: Path, tmp_path: Path, effect: str
+) -> None:
+    out = tmp_path / "mirrored.mp4"
+    export(pattern_clip, masked_left(effect), [LEFT], out, look=sandbox_look(MIRROR))
+
+    for t in (0.2, 1.5, 2.8):
+        before, after = source_and_output(pattern_clip, out, t)
+        rows, cols = LEFT_REGION
+        patch = small_gray(before[rows, cols])
+        # Sanity: the patch is findable in the source, so a leak would be found too.
+        assert best_match(patch, small_gray(before)) < 1
+        assert best_match(patch, small_gray(after)) > 10, f"masked pixels leaked at {t} s"
+
+
+def test_the_preview_shows_no_pixel_of_a_masked_target_under_a_mirror(
+    pattern_clip: Path, tmp_path: Path
+) -> None:
+    out = tmp_path / "preview.mp4"
+    render_masked(MIRROR, pattern_clip, out, masked_left("blur"), [LEFT], analysed=True, seconds=1)
+
+    before, after = source_and_output(pattern_clip, out, 0.5)
+    rows, cols = LEFT_REGION
+    assert best_match(small_gray(before[rows, cols]), small_gray(after)) > 10
+
+
+def test_a_preview_of_a_stretch_that_is_all_cut_writes_no_file(
+    pattern_clip: Path, tmp_path: Path
+) -> None:
+    out = tmp_path / "preview.mp4"
+    state = boxed(Cut(request_id="x", source="agent", time_range=TimeRange(start=0, end=2)))
+    assert render_masked(WHITE, pattern_clip, out, state, TRACKS, analysed=True, seconds=1) == 0
     assert list(tmp_path.iterdir()) == []
