@@ -13,8 +13,8 @@ import { Panel } from './Panel'
 import styles from './Player.module.css'
 import { boxAt, cutAt, masksAt, mutedAt, outputDuration, type PreviewMask } from './preview'
 import { TargetBar, TargetLayer, type TargetAction } from './TargetLayer'
-import { EFFECTS, type EffectType } from './targets'
-import { formatTime, toScreen, trackNames } from './timeline'
+import { EFFECTS, lostGapAround, type EffectType } from './targets'
+import { formatAt, formatTime, toScreen, trackNames } from './timeline'
 
 export interface PlayerHandle {
   /** Move the playhead to a source time, in seconds. */
@@ -191,6 +191,16 @@ export function Player({
   const [fixing, setFixing] = useState<{ trackId: string; t: number; box: Box } | null>(null)
   const correcting =
     fixing && selected === fixing.trackId && Math.abs(time - fixing.t) < 1e-3 ? fixing : null
+  /** Where the selected target was lost around this frame: Move box can't fix a box there (the
+   * server refuses it on Save), so it's off and says why up front. */
+  const lostGap = selectedTrack ? lostGapAround(selectedTrack, time) : null
+  const masked = new Set(
+    Object.entries(state?.masks ?? {})
+      .filter(([, spans]) => spans.length > 0)
+      .map(([trackId]) => trackId),
+  )
+  /** A time as the viewer reads it: on screen (after cuts) in preview, as chat replies say it. */
+  const shown = (t: number) => formatAt(previewing && state ? toScreen(state, t) : t)
   // In target mode clicks go to the target layer (F-14), so masks aren't selectable under it;
   // while a box is corrected, they go to the box editor.
   const clickable = !!onRemoveMasks && previewing && !targeting && !correcting
@@ -221,7 +231,7 @@ export function Player({
   }
 
   function startFixing() {
-    if (!selected || !selectedTrack) return
+    if (!selected || !selectedTrack || lostGap) return
     // A box is corrected on one frame: hold the picture still.
     video.current?.pause()
     const t = video.current?.currentTime ?? time
@@ -442,6 +452,7 @@ export function Player({
               {targeting && (
                 <TargetLayer
                   tracks={tracks ?? []}
+                  masked={masked}
                   time={time}
                   disabled={!pointing && !editable}
                   onPoint={(point) => target({ point })}
@@ -499,14 +510,18 @@ export function Player({
                   type="button"
                   className={styles.quiet}
                   onClick={startFixing}
-                  disabled={!editable}
-                  title="Drag the box to where the target really is on this frame"
+                  disabled={!editable || !!lostGap}
+                  title={
+                    lostGap
+                      ? "The target was lost here, so its box can't be moved on this frame"
+                      : 'Drag the box to where the target really is on this frame'
+                  }
                 >
                   Move box
                 </button>
               )}
               <button type="button" onClick={remove} disabled={!editable}>
-                Remove blur
+                {REMOVE_LABEL[selectedMask?.effect.type ?? 'blur']}
               </button>
               <button type="button" className={styles.quiet} onClick={() => setPicked(null)}>
                 Cancel
@@ -515,6 +530,13 @@ export function Player({
                 {previewWaiting
                   ? 'Apply or discard the preview first.'
                   : 'Delete removes it, Esc cancels. Undo brings it back.'}
+                {onCorrectBox && selectedTrack && lostGap && !previewWaiting && (
+                  <>
+                    {' '}
+                    The target was lost from {shown(lostGap[0])} to {shown(lostGap[1])}, so Move
+                    box can&apos;t fix it here; draw a box with Target instead.
+                  </>
+                )}
               </span>
             </div>
           )}
@@ -567,6 +589,13 @@ function maskStyle({ box }: PreviewMask): CSSProperties {
 }
 
 /** How far from its frame the pointed-at box is still drawn: it only marks that one frame. */
+/** The selection bar's remove button, by the mask's effect (dry run 4, bug 4). */
+const REMOVE_LABEL: Record<EffectType, string> = {
+  blur: 'Remove blur',
+  pixelate: 'Remove pixelation',
+  box: 'Remove black box',
+}
+
 const POINTED_SHOWN_S = 0.25
 
 function pointedStyle(selection: Selection): CSSProperties {

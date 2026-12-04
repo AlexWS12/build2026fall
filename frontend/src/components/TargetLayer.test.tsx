@@ -1,10 +1,10 @@
 // F-14: click or draw a box to target, in the player.
-import { fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, test, vi } from 'vitest'
 import type { TimelineState, Track } from '../api/types'
 import { Player } from './Player'
 import { TargetBar, TargetLayer } from './TargetLayer'
-import { targetsAt } from './targets'
+import { currentTracks, lostGapAround, targetsAt } from './targets'
 
 const person: Track = {
   track_id: 'trk_1',
@@ -135,6 +135,52 @@ describe('TargetLayer', () => {
     drag(surface, [10, 10], [100, 80])
     expect(onPoint).not.toHaveBeenCalled()
     expect(onBox).not.toHaveBeenCalled()
+  })
+
+  test('after Move box, one "person 1" is outlined: the copy carrying the masks (dry run 4)', () => {
+    const copy: Track = { ...person, track_id: 'trk_1.fix_a', source: 'user' }
+    const outlined = (masked: Set<string>) => {
+      const { surface } = layer({ tracks: [person, copy], masked })
+      const shown = [...surface.querySelectorAll('[data-track]')].map((o) => [
+        o.getAttribute('data-track'),
+        o.textContent,
+      ])
+      cleanup()
+      return shown
+    }
+    expect(outlined(new Set(['trk_1.fix_a']))).toEqual([['trk_1.fix_a', 'person 1']])
+    // After an undo the masks are back on the original: that one is outlined.
+    expect(outlined(new Set(['trk_1']))).toEqual([['trk_1', 'person 1']])
+  })
+})
+
+describe('currentTracks', () => {
+  const copy = (id: string): Track => ({ ...person, track_id: id })
+
+  test('keeps the newest of a family that carries a mask, else the newest, and every other track', () => {
+    const tracks = [person, drawn, copy('trk_1.fix_a'), copy('trk_1.fix_b')]
+    const ids = (masked: string[]) => currentTracks(tracks, new Set(masked)).map((t) => t.track_id)
+    expect(ids(['trk_1.fix_a'])).toEqual(['usr_1', 'trk_1.fix_a'])
+    expect(ids([])).toEqual(['usr_1', 'trk_1.fix_b'])
+    expect(currentTracks([person, drawn], new Set()).map((t) => t.track_id)).toEqual(['trk_1', 'usr_1'])
+  })
+})
+
+describe('lostGapAround', () => {
+  const gappy: Track = {
+    ...person,
+    keyframes: [
+      { t: 0, box: [0.1, 0.1, 0.3, 0.5], conf: 0.9, state: 'detected' },
+      { t: 0.5, box: [0.1, 0.1, 0.3, 0.5], conf: 0.9, state: 'detected' },
+      { t: 3, box: [0.1, 0.1, 0.3, 0.5], conf: 0.9, state: 'detected' },
+    ],
+  }
+
+  test('finds a gap longer than MAX_GAP_SECONDS, like the server', () => {
+    expect(lostGapAround(gappy, 1.5)).toEqual([0.5, 3])
+    expect(lostGapAround(gappy, 0.25)).toBeNull() // between close keyframes
+    expect(lostGapAround(gappy, 3)).toBeNull() // on the keyframe after it
+    expect(lostGapAround(gappy, 4)).toBeNull() // past the last
   })
 })
 

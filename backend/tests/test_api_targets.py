@@ -389,3 +389,74 @@ def test_a_target_waits_while_a_preview_waits(
     assert "preview" in blocked.json()["detail"]
     assert log_bytes(storage, project_id) == before
     assert storage.open_project(project_id).user_tracks() == []
+
+
+# --- Dry run 4: replies read on-screen time, and a corrected box is picked as its copy -------
+
+
+def test_after_a_cut_the_follow_reply_reads_on_screen_time(
+    client: TestClient, target_clip: Path
+) -> None:
+    project_id = upload(client, target_clip)["project_id"]
+    trimmed = client.post(f"/api/projects/{project_id}/trim", json={"start": 1.0, "end": 3.0})
+    assert trimmed.status_code == 200, trimmed.text
+
+    response = target(client, project_id, t=2.0, box=at(40))
+
+    assert response.status_code == 200, response.text
+    reply = response.json()
+    # Followed over the whole source (0 to 2.9 s); the first second is cut, so on screen it's
+    # 0:00 to 0:01.9. The fields stay in source time, like the contract.
+    assert reply["reply"] == "Blurred your box and followed it from 0:00 to 0:01.9."
+    assert reply["followed"]["start"] == pytest.approx(0.0)
+    assert reply["followed"]["end"] == pytest.approx((FPS * SECONDS - 2) / FPS)
+
+
+def test_where_the_follower_stopped_reads_on_screen_time() -> None:
+    def first_second_cut(t: float) -> float:
+        return max(0.0, t - 1.0)
+
+    text = targets._where_it_stopped((1.5, 2.5), (False, True), first_second_cut)
+
+    assert "lost it before 0:00.5" in text
+    assert "stopped following it after 0:01.5" in text
+
+
+def test_after_a_correction_a_click_picks_the_copy_that_carries_the_masks(
+    client: TestClient, storage: Storage, long_clip: Path
+) -> None:
+    from test_api_projects import ask
+
+    project_id = upload(client, long_clip)["project_id"]
+    track_id = analysed(storage, project_id)
+    assert ask(client, project_id, "blur faces")["status"] == "applied"
+    fixed = client.post(
+        f"/api/projects/{project_id}/masks/correct",
+        json={"track_id": track_id, "t": 0.2, "box": [0.05, 0.1, 0.45, 0.6]},
+    ).json()["track_id"]
+
+    # At 0 s the face and its corrected copy have the same box: the copy is the one picked.
+    reply = target(client, project_id, t=0.0, point=[0.5, 0.5]).json()
+
+    assert reply["track_id"] == fixed
+    masked = {k for k, v in get(client, project_id, "state")["masks"].items() if v}
+    assert masked == {fixed}  # the old track stays unmasked
+
+
+def test_one_track_per_correction_family_is_current() -> None:
+    from vibe.contract import Track
+
+    def track(track_id: str) -> Track:
+        keyframes = [{"t": 0, "box": (0.1, 0.1, 0.2, 0.2), "conf": 0.9, "state": "detected"}]
+        return Track.model_validate(
+            {"track_id": track_id, "label": "face", "source": "detector", "keyframes": keyframes}
+        )
+
+    def ids(kept: list[Track]) -> list[str]:
+        return [t.track_id for t in kept]
+
+    tracks = [track("trk_1"), track("trk_2"), track("trk_1.fix_a"), track("trk_1.fix_b")]
+    assert ids(targets.current_tracks(tracks, {"trk_1.fix_a"})) == ["trk_2", "trk_1.fix_a"]
+    assert ids(targets.current_tracks(tracks, {"trk_1"})) == ["trk_1", "trk_2"]  # after an undo
+    assert ids(targets.current_tracks(tracks, set())) == ["trk_2", "trk_1.fix_b"]
+    assert ids(targets.current_tracks(tracks[:2], set())) == ["trk_1", "trk_2"]

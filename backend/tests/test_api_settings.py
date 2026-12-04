@@ -173,6 +173,27 @@ def test_the_ollama_listing_says_why_it_failed(client: TestClient) -> None:
     assert reply["local_models_error"].startswith(f"no answer from {CLOSED}")
 
 
+def test_an_ollama_that_never_answers_doesnt_hold_the_settings_page() -> None:
+    """Dry run 4, bug 7: with no Ollama, Settings showed "Loading…" for ~4 s. A server that takes
+    the connection and never answers is given up on within a second."""
+    import socket
+    import time
+
+    from vibe.api import settings as settings_api
+
+    # ``localhost`` can be tried on two addresses (::1, then 127.0.0.1), each up to the timeout.
+    assert 2 * settings_api.OLLAMA_TIMEOUT_S <= 1.0
+    with socket.socket() as silent:
+        silent.bind(("127.0.0.1", 0))
+        silent.listen()
+        url = f"http://127.0.0.1:{silent.getsockname()[1]}"
+        started = time.perf_counter()
+        models, error = settings_api._ollama_models(url)
+        waited = time.perf_counter() - started
+    assert models == [] and error is not None and error.startswith(f"no answer from {url}")
+    assert waited < 1.0
+
+
 # --- the project's opt-in ---------------------------------------------------------------------
 
 

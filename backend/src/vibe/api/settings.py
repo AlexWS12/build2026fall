@@ -45,7 +45,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/settings", tags=["settings"])
 project_router = APIRouter(prefix="/api/projects", tags=["settings"])
 
-OLLAMA_TIMEOUT_S = 2.0
+OLLAMA_TIMEOUT_S = 0.5
 
 CLOUD_JUDGES: tuple[tuple[str, str, CloudProvider], ...] = (
     ("claude-opus-5-5", "Claude Opus 5.5", "anthropic"),

@@ -25,6 +25,7 @@ contract"), and an unmasked track changes nothing in the render.
 """
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 from uuid import uuid4
@@ -196,14 +197,19 @@ def correct_box(project_id: str, body: CorrectBoxRequest, storage: StorageDep) -
         if track is None:
             raise HTTPException(status_code=400, detail="that target isn't followed any more")
         at, tolerance = _frame_time(index, body.t)
-        spans = project.state().masks.get(track.track_id, [])
+        state = project.state()
+        screen = state.source_to_output  # replies read on-screen time (bug 3)
+        spans = state.masks.get(track.track_id, [])
         if not any(span.contains(at) for span in spans):
-            raise HTTPException(status_code=400, detail=f"that target isn't masked at {clock(at)}")
+            raise HTTPException(
+                status_code=400, detail=f"that target isn't masked at {clock(screen(at))}"
+            )
         if (gap := lost_gap_around(track, at, tolerance)) is not None:
+            lost_from, lost_to = clock(screen(gap[0])), clock(screen(gap[1]))
             raise HTTPException(
                 status_code=400,
                 detail=(
-                    f"the target was lost from {clock(gap[0])} to {clock(gap[1])}, and a box "
+                    f"the target was lost from {lost_from} to {lost_to}, and a box "
                     "corrected inside that stretch could unmask it elsewhere in it; draw a box "
                     "with Target instead"
                 ),
@@ -229,7 +235,9 @@ def correct_box(project_id: str, body: CorrectBoxRequest, storage: StorageDep) -
             track_id=corrected.track_id,
             replaces=track.track_id,
             t=at,
-            reply=f"Moved the box on the {track.label} at {clock(at)}. Undo puts it back.",
+            reply=(
+                f"Moved the box on the {track.label} at {clock(screen(at))}. Undo puts it back."
+            ),
         )
 
 
@@ -344,8 +352,12 @@ def resolve_target(
         raise HTTPException(
             status_code=400, detail=f"{clock(where.t)} is past the end of the video"
         )
+    # A box corrected by hand (F-42) leaves the track and its copy, both called "face 1" in the
+    # UI: only the one carrying the masks can be clicked or matched, as only it is outlined.
+    masked = {track_id for track_id, spans in project.state().masks.items() if spans}
+    pickable = current_tracks(tracks, masked)
     if where.point is not None:
-        track = _under(tracks, where.t, where.point)
+        track = _under(pickable, where.t, where.point)
         if track is None:
             raise HTTPException(
                 status_code=400,
@@ -353,10 +365,24 @@ def resolve_target(
             )
         return Resolved(track=track, how="picked", tracks=tracks)
     assert where.box is not None
-    track = _matching(tracks, where.t, where.box)
+    track = _matching(pickable, where.t, where.box)
     if track is not None:
         return Resolved(track=track, how="matched", tracks=tracks)
     return _follow(storage, project, tracks, index, where, label)
+
+
+def current_tracks(tracks: list[Track], masked: set[str]) -> list[Track]:
+    """``tracks`` with one track per correction family (a track and the copies a corrected box
+    made of it, F-42): the newest that carries a mask, else the newest. Every other track stays.
+    Mirrors ``currentTracks`` in frontend/src/components/targets.ts."""
+    family: dict[str, list[Track]] = {}
+    for track in tracks:
+        family.setdefault(track.track_id.split(CORRECTED, 1)[0], []).append(track)
+    keep: set[str] = set()
+    for members in family.values():
+        carrying = [tr for tr in members if tr.track_id in masked]
+        keep.add((carrying or members)[-1].track_id)
+    return [tr for tr in tracks if tr.track_id in keep]
 
 
 def _seen_at(tracks: list[Track], t: float) -> list[tuple[Track, Box]]:
@@ -482,8 +508,24 @@ def _mask(
         followed=TimeRange(start=first, end=last) if how == "followed" else None,
         lost_before=lost[0],
         lost_after=lost[1],
-        reply=_say(how, track, body.effect, lost, capped),
+        reply=_say(how, track, body.effect, lost, capped, on_screen(project)),
     )
+
+
+ToScreen = Callable[[float], float]
+"""Source time to on-screen (output) time, for replies: the user reads times with earlier cuts
+gone, as chat replies and the ruler say them (bug 3, dry runs 2 and 4). The reply's fields stay
+in source time, like every time in the contract."""
+
+
+def on_screen(project: Project) -> ToScreen:
+    """``project``'s source-to-output time; the identity if its timeline can't be read (the
+    edit has been written by then, so a reply in source time beats a 500)."""
+    try:
+        return project.state().source_to_output
+    except (OSError, ValueError):
+        logger.exception("reading the timeline of project %s for a reply failed", project.id)
+        return lambda t: t
 
 
 def _say(
@@ -492,6 +534,7 @@ def _say(
     effect: str,
     lost: tuple[float | None, float | None],
     capped: tuple[bool, bool] = (False, False),
+    to_screen: ToScreen = lambda t: t,
 ) -> str:
     done = _EFFECT_WORDS.get(effect, "Masked")
     article = "with a black box " if effect == "box" else ""
@@ -499,26 +542,31 @@ def _say(
         return f"{done} the {track.label} you clicked {article}while it's on screen."
     if how == "matched":
         return f"{done} the {track.label} in your box {article}while it's on screen."
-    first, last = track.keyframes[0].t, track.keyframes[-1].t
+    first, last = (to_screen(track.keyframes[i].t) for i in (0, -1))
     text = f"{done} your box {article}and followed it from {clock(first)} to {clock(last)}."
-    return text + _where_it_stopped(lost, capped)
+    return text + _where_it_stopped(lost, capped, to_screen)
 
 
-def follow_note(found: Resolved) -> str:
+def follow_note(found: Resolved, to_screen: ToScreen = lambda t: t) -> str:
     """For a chat reply (F-66): where a box followed for the request was seen, and where the
-    follower stopped. Empty unless the box was followed just now."""
+    follower stopped, in on-screen time. Empty unless the box was followed just now."""
     if found.how != "followed":
         return ""
-    first, last = found.track.keyframes[0].t, found.track.keyframes[-1].t
+    first, last = (to_screen(found.track.keyframes[i].t) for i in (0, -1))
     text = f" I followed your box from {clock(first)} to {clock(last)}."
-    return text + _where_it_stopped(found.lost, found.capped)
+    return text + _where_it_stopped(found.lost, found.capped, to_screen)
 
 
-def _where_it_stopped(lost: tuple[float | None, float | None], capped: tuple[bool, bool]) -> str:
+def _where_it_stopped(
+    lost: tuple[float | None, float | None],
+    capped: tuple[bool, bool],
+    to_screen: ToScreen = lambda t: t,
+) -> str:
     text = ""
     sides = (("before", lost[0], capped[0]), ("after", lost[1], capped[1]))
-    limited = [f"{side} {clock(at)}" for side, at, limit in sides if at is not None and limit]
-    gone = [f"{side} {clock(at)}" for side, at, limit in sides if at is not None and not limit]
+    stops = [(side, to_screen(at), limit) for side, at, limit in sides if at is not None]
+    limited = [f"{side} {clock(at)}" for side, at, limit in stops if limit]
+    gone = [f"{side} {clock(at)}" for side, at, limit in stops if not limit]
     stops = []
     if limited:
         stops.append(f"stopped following it {' and '.join(limited)}")

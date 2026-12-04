@@ -779,10 +779,12 @@ def send_request(
         found = None
         if body.selection is not None:
             # Lazy: the targets route imports this module.
-            from vibe.api.targets import resolve_target
+            from vibe.api.targets import on_screen, resolve_target
 
             _, tracks = _tracks(storage, project)
             index = _frame_index(storage, project)
+            # The follow note reads on-screen time as it was when the request was typed.
+            screen = on_screen(project)
             found = resolve_target(storage, project, tracks, index, body.selection)
         try:
             selection = [found.track.track_id] if found is not None else None
@@ -798,7 +800,8 @@ def send_request(
         elif found is not None:
             from vibe.api.targets import follow_note
 
-            reply = reply.model_copy(update={"reply": reply.reply + follow_note(found)})
+            note = follow_note(found, screen)
+            reply = reply.model_copy(update={"reply": reply.reply + note})
         _remember(project, body.text, reply)
         return reply
 
