@@ -447,3 +447,58 @@ def test_with_a_look_what_was_covered_is_still_listed(clips, tmp_path: Path) -> 
     out = tmp_path / "looked.mp4"
     result = export(clip, removing(), [track], out, analysed=True, look=sandbox_look(HALF))
     assert rm.CAMERA_MOVES in {i.message for i in result.issues}
+
+
+# --- Shapes (F-15): the fill follows the target's outline where a mask fits ----------------------
+
+SHAPE_BOX = (0.25, 0.25, 0.75, 0.75)
+
+
+def ellipse(box: tuple[float, float, float, float]) -> np.ndarray:
+    ys, xs = np.mgrid[0:H, 0:W]
+    cx, cy = (xs + 0.5) / W, (ys + 0.5) / H
+    rx, ry = (box[2] - box[0]) / 2, (box[3] - box[1]) / 2
+    return ((cx - box[0] - rx) / rx) ** 2 + ((cy - box[1] - ry) / ry) ** 2 <= 1
+
+
+class Lookup:
+    def __init__(self, found: np.ndarray | None = None, fails: bool = False) -> None:
+        self.found, self.fails = found, fails
+
+    def mask(self, track_id: str, t: float, box: tuple) -> np.ndarray | None:
+        if self.fails:
+            raise RuntimeError("decode failed")
+        return self.found
+
+
+def flat_plates(value: int = 7) -> rm.Plates:
+    known = np.ones((H, W), bool)
+    image = np.full((H, W, 3), value, np.uint8)
+    return rm.Plates([rm.Plate(0, 10, True, (0, 0, W, H), image, known, ~known)])
+
+
+def still_square() -> Track:
+    keyframes = [Keyframe(t=t, box=SHAPE_BOX, conf=0.9, state="detected") for t in (0.0, 1.0)]
+    return Track(track_id="trk_p", label="person", source="detector", keyframes=keyframes)
+
+
+def test_with_a_shape_only_the_outline_is_filled() -> None:
+    image = np.full((H, W, 3), 200, np.uint8)
+    lookup = Lookup(ellipse(SHAPE_BOX))
+    renderer = FrameRenderer(removing(), [still_square()], lookup, plates=flat_plates())
+    out = renderer.render(image, 1.0)  # on a keyframe
+    shape = ellipse(SHAPE_BOX)
+    assert (out[shape] == 7).all()
+    x1, y1, _, _ = to_pixels(SHAPE_BOX, 0, W, H)
+    assert (out[y1 : y1 + 3, x1 : x1 + 3] == 200).all()  # the box's corner, outside the outline
+    assert renderer.shape_use["trk_p"].shape == 1 and renderer.issues == []
+
+
+@pytest.mark.parametrize("lookup", [Lookup(None), Lookup(fails=True)])
+def test_without_a_usable_shape_the_padded_box_is_filled(lookup: Lookup) -> None:
+    image = np.full((H, W, 3), 200, np.uint8)
+    renderer = FrameRenderer(removing(), [still_square()], lookup, plates=flat_plates())
+    out = renderer.render(image, 1.0)
+    x1, y1, x2, y2 = to_pixels(SHAPE_BOX, 0.15, W, H)
+    assert (out[y1:y2, x1:x2] == 7).all()
+    assert renderer.shape_use["trk_p"].box == 1
