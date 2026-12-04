@@ -6,11 +6,16 @@ are encoded with PyAV (H.264 and AAC, from the ffmpeg libraries in its wheel), s
 no ffmpeg install. Sound is encoded in step with the picture and the file's index goes at its
 start, so a browser can play it while it downloads. The file is written under a temporary name
 and renamed once complete, so a failed render never leaves a half-written export behind.
+
+A whole-frame ``look`` (F-65's generated code, run in its sandbox) may be passed in. It is applied
+to batches of frames **before** the masks, so a look can never undo a privacy mask, and if it
+fails the export fails: nothing is written with the look on only part of the clip. Nothing in
+the timeline asks for a look yet (that needs an op: docs/ARCHITECTURE.md, "Generated tools").
 """
 
 import os
 import tempfile
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
@@ -24,6 +29,7 @@ from av.video.stream import VideoStream
 
 from vibe.contract import TimelineState, Track
 from vibe.modules import denoise, isolate_voice
+from vibe.modules.cache import ModuleError
 from vibe.modules.denoise import NoiseProfile, ProfileSource, learn_noise_from_file
 from vibe.modules.diarize import Diarization, Interval
 from vibe.render.audio import (
@@ -35,10 +41,18 @@ from vibe.render.audio import (
 )
 from vibe.render.burn import CaptionBurner
 from vibe.render.captions import Cue
-from vibe.render.errors import NothingToRender, RenderError, UnsupportedEdit
+from vibe.render.errors import LookFailed, NothingToRender, RenderError, UnsupportedEdit
 from vibe.render.frame import FrameRenderer, RenderIssue, check_rule_coverage
 from vibe.render.mask_report import MaskAudit, audit_masks
-from vibe.video import AudioInfo, FrameIndex, VideoInfo, VideoReader, iter_audio_chunks, probe
+from vibe.video import (
+    AudioInfo,
+    Frame,
+    FrameIndex,
+    VideoInfo,
+    VideoReader,
+    iter_audio_chunks,
+    probe,
+)
 
 VIDEO_CODEC = "libx264"
 PIX_FMT = "yuv420p"
@@ -56,6 +70,14 @@ FALLBACK_SAMPLE_RATE = 48000
 
 AUDIO_CHUNK_SECONDS = 0.1
 """How much sound is decoded, edited and encoded at a time."""
+
+Look = Callable[[Sequence[tuple[np.ndarray, float]]], Sequence[np.ndarray]]
+"""A whole-frame look: (image, source time) pairs in, the same images changed out, in order and
+the same shapes. F-65's ``codegen.sandbox_look`` is one. It runs before the masks."""
+
+LOOK_BATCH = 24
+"""Frames handed to a look at once: each call may start a process, and a batch is held in
+memory."""
 
 
 @dataclass(frozen=True)
@@ -90,6 +112,7 @@ def export(
     *,
     analysed: bool | None = None,
     captions: Sequence[Cue] | None = None,
+    look: Look | None = None,
 ) -> RenderResult:
     """Render ``source`` with ``state`` and ``tracks`` into an MP4 at ``out_path``.
 
@@ -106,6 +129,9 @@ def export(
     ``captions`` burns those cues into the picture (F-61, ``vibe.render.burn``): give them in
     output timing, as ``make_cues(transcript, state)`` makes them. ``None`` (the default) draws
     nothing.
+
+    ``look``, if given, changes every frame that isn't cut, before its masks are drawn. If it
+    fails or returns the wrong thing, ``LookFailed`` is raised and no file is left behind.
 
     Raises ``UnsupportedEdit`` before anything is written if the timeline has an edit this
     renderer can't apply yet, ``RenderError`` if the output can't be made (``NothingToRender``
@@ -135,7 +161,9 @@ def export(
     os.close(fd)
     tmp = Path(name)
     try:
-        frames, duration = _write(source, info, index, state, renderer, tmp, profile, captions)
+        frames, duration = _write(
+            source, info, index, state, renderer, tmp, profile, captions, look
+        )
         os.replace(tmp, out_path)
     except BaseException:
         tmp.unlink(missing_ok=True)
@@ -187,6 +215,7 @@ def _write(
     path: Path,
     profile: NoiseProfile | None,
     captions: Sequence[Cue] | None = None,
+    look: Look | None = None,
 ) -> tuple[int, float]:
     width, height = encodable_size(info.width, info.height)
     burner = CaptionBurner(captions, width, height) if captions is not None else None
@@ -203,12 +232,12 @@ def _write(
                 sound = _AudioWriter(out, source, info.audio, index.end, state, profile)
 
             frames, last_pts = 0, -1
-            for frame in reader.iter_frames():
-                if state.is_cut(frame.time):
-                    continue
+            kept = (f for f in reader.iter_frames() if not state.is_cut(f.time))
+            for frame, looked in with_look(kept, look):
                 following = frame.index + 1
                 until = index.time_of(following) if following < len(index) else index.end
-                image = renderer.render(frame.image, frame.time, until)[:height, :width]
+                # The look first, then the masks: generated code never sees or undoes a mask.
+                image = renderer.render(looked, frame.time, until)[:height, :width]
                 output_time = state.source_to_output(frame.time)
                 if burner is not None:
                     image = burner.draw(image, output_time)
@@ -228,6 +257,46 @@ def _write(
     except av.error.FFmpegError as e:
         raise RenderError(f"encoding {path.name} failed: {e}") from e
     return frames, state.source_to_output(index.end)
+
+
+def with_look(
+    frames: Iterable[Frame], look: Look | None, batch: int = LOOK_BATCH
+) -> Iterator[tuple[Frame, np.ndarray]]:
+    """Each frame with its image after ``look`` (unchanged without one), in order.
+
+    Frames go to the look ``batch`` at a time. Any failure of the look, or a result that isn't
+    one image of the same shape per frame, raises ``LookFailed``: never a frame without it.
+    """
+    if look is None:
+        for frame in frames:
+            yield frame, frame.image
+        return
+    pending: list[Frame] = []
+    for frame in frames:
+        pending.append(frame)
+        if len(pending) == batch:
+            yield from _apply_look(look, pending)
+            pending = []
+    if pending:
+        yield from _apply_look(look, pending)
+
+
+def _apply_look(look: Look, frames: list[Frame]) -> Iterator[tuple[Frame, np.ndarray]]:
+    try:
+        images = list(look([(f.image, f.time) for f in frames]))
+    except (ModuleError, OSError, ValueError, TypeError) as e:
+        at = f"{frames[0].time:.2f}–{frames[-1].time:.2f} s"
+        raise LookFailed(f"the generated look failed on the frames at {at}: {e}") from e
+    if len(images) != len(frames):
+        raise LookFailed(f"the generated look returned {len(images)} frames for {len(frames)}")
+    for frame, image in zip(frames, images, strict=True):
+        image = np.asarray(image)
+        if image.shape != frame.image.shape or image.dtype != np.uint8:
+            raise LookFailed(
+                f"the generated look returned a {image.dtype} {image.shape} frame at "
+                f"{frame.time:.2f} s, expected uint8 {frame.image.shape}"
+            )
+        yield frame, image
 
 
 def encodable_size(width: int, height: int) -> tuple[int, int]:
