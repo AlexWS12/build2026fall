@@ -225,6 +225,31 @@ test('a rule mask is drawn next to the explicit mask on its track, and is not cl
   drawn.forEach((el) => expect(el.tagName).toBe('SPAN'))
 })
 
+// F-15: an explicit mask with a shape is clipped to it; a rule's mask stays its box, as in the
+// export, which only makes shapes for the tracks the timeline masks by id.
+
+test('only explicit masks are clipped to a shape, and only near its keyframe', () => {
+  const shapes = { trk_face: [{ t: 0, image: 'data:image/png;base64,A' }] }
+  const { container } = render(
+    <Player
+      src="blob:video"
+      state={ruled}
+      tracks={tracks}
+      shapes={shapes}
+      analysed
+      onDuration={() => {}}
+    />,
+  )
+  const clipped = (el: Element) => (el.getAttribute('style') ?? '').includes('base64,A')
+  const blurred = Array.from(container.querySelectorAll('[class*="blur"]'))
+  const pixelated = Array.from(container.querySelectorAll('[class*="pixelate"]'))
+  expect(blurred).toHaveLength(2)
+  expect(blurred.filter(clipped)).toHaveLength(1) // the face's, not the head's
+  expect(blurred.find(clipped)?.className).toMatch(/shaped/)
+  expect(pixelated).toHaveLength(2)
+  expect(pixelated.filter(clipped)).toHaveLength(0) // the rule's masks stay boxes
+})
+
 test('without being told the video was analysed, a rule covers the whole frame', () => {
   const { container } = render(
     <Player src="blob:video" state={ruled} tracks={tracks} onDuration={() => {}} />,
