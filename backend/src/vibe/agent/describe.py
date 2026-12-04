@@ -22,7 +22,12 @@ _NOUNS = {
     "person": ("person", "people"),
     "license_plate": ("license plate", "license plates"),
 }
-_MASKED = {"blur": "Blurred", "pixelate": "Pixelated", "box": "Covered"}
+_MASKED = {"blur": "Blurred", "pixelate": "Pixelated", "box": "Covered", "remove": "Removed"}
+REMOVED_NOTE = (
+    " The export fills where they were with the background (a still camera works best: where "
+    "it can't, they're covered instead and the export says so); the player only marks the spot."
+)
+"""After a removal (F-16): what the user will see where, since the player can't fill it."""
 _RULED = {"blur": "blurred", "pixelate": "pixelated", "box": "covered with a black box"}
 
 
@@ -208,7 +213,8 @@ def _sentence(
             # From the ops written, not the arguments: a hand-drawn box stays masked over the
             # whole range even when asked to follow it, so only say "while on screen" if so.
             follow = ", while it's on screen" if _shorter(ops, args) else ""
-            return f"{_MASKED.get(effect, 'Hid')} what you pointed at{tail}{follow} ({when})."
+            note = REMOVED_NOTE if effect == "remove" else ""
+            return f"{_MASKED.get(effect, 'Hid')} what you pointed at{tail}{follow} ({when}).{note}"
         case "add_mask" if (found := _found(plan, step, steps)) and found.tool == IDENTITY_TOOL:
             return _everyone_but_you(step, found)
         case "add_mask":
@@ -218,7 +224,8 @@ def _sentence(
             # A followed mask isn't on for the whole range: each target only while it's seen.
             follow = ", each while on screen" if args.get("while_tracked") else ""
             kept = _left_visible(plan, step, steps)
-            return f"{_MASKED.get(effect, 'Hid')} {what}{tail}{follow}{kept} ({when})."
+            note = REMOVED_NOTE if effect == "remove" else ""
+            return f"{_MASKED.get(effect, 'Hid')} {what}{tail}{follow}{kept} ({when}).{note}"
         case "confirm_mask":
             what = _counted(_label(plan, step, steps), len(args["targets"]))
             return f"Marked {what} as checked ({when})."

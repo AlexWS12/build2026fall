@@ -18,7 +18,7 @@ from vibe.toolbox.timecodes import clip_number
 from vibe.toolbox.tools import BACKGROUND_COLORS, ON_SCREEN_LABELS
 
 _EDIT_VERBS = (
-    r"blur|pixelate|black ?box|box|hide|mute|silence|unmute|restore|cut|remove|delete"
+    r"blur|pixelate|black ?box|box|hide|mute|silence|unmute|restore|cut|remove|delete|erase"
     r"|denoise|reduce|get rid of|take out|filter out|isolate|clean up"
     r"|unblur|black\s*out|blacken|replace|swap|make|turn|paint"
 )
@@ -1020,7 +1020,8 @@ _BG_RESTORE = (
 """Background edits (F-63): blur it, black it out, or replace it with a colour; the people stay
 as they are. A time after it works like a mask's ("for the first 10 seconds"). "Remove the
 background noise" stays audio (``_DENOISE``): restoring needs blur / colour / change after
-"background". "Remove the people in the background" (inpainting, F-16) isn't one of these."""
+"background". "Remove the people in the background" (F-16, ``is_background_people``) isn't
+one of these."""
 
 
 def _change_background(args: dict[str, Any], rest: str, steps: _Steps) -> Matched:
@@ -1046,6 +1047,95 @@ def _bg_color(match: re.Match[str], steps: _Steps) -> Matched:
     return _change_background(args, rest, steps)
 
 
+# --- Removing people (F-16): "remove the man in red", "erase him" -------------------------------
+
+_REMOVE_VERB = r"(?:remove|erase|delete|get\s+rid\s+of|take\s+out|edit\s+out|paint\s+out)"
+_REMOVE_PEOPLE = re.compile(
+    rf"{_REMOVE_VERB}\s+(?:all\s+(?:of\s+)?(?:the\s+)?|the\s+|every\s+)?"
+    r"(people|persons|everyone|everybody)\b(.*)"
+)
+"""Every person ("remove the people", "erase everyone from 0:10 to 0:20"), or the ones a
+description picks ("remove the people in red", "remove everyone except the person in red"),
+like ``_MASK`` for people. "The people in the background" is no description (the word
+"background" says where, not how they look), so it's asked about (``is_background_people``)."""
+_REMOVE_ONE = re.compile(
+    rf"{_REMOVE_VERB}\s+(?:the|that|this|a)\s+"
+    r"(?:person|man|woman|guy|girl|boy|lady|kid|child)\s+((?:in|wearing|with|dressed\s+in)\s+.+)"
+)
+"""One described person: "remove the man in red", "erase the woman wearing a hat after 0:30".
+Only with a description: "remove the man" could be anyone, so it's asked about."""
+_REMOVE_POINTED = re.compile(rf"{_REMOVE_VERB}\s+(?:{_POINTED})\b(.*)")
+"""What the user pointed at (F-66): "erase him", "remove this", "get rid of the selected one".
+Planned only with a selection, like ``_MASK_POINTED``; without one the planner asks to point."""
+
+_BACKGROUND_PEOPLE = re.compile(
+    rf"{_REMOVE_VERB}\s+(?:all\s+(?:of\s+)?)?(?:the\s+|those\s+)?(?:"
+    r"(?:background|other)\s+(?:people|persons|person|folks|crowd|ones|passers-?by)"
+    r"|(?:people|persons|person|everyone|everybody|anyone|anybody|folks|ones|crowd|passers-?by)"
+    r"\s+(?:(?:in|at)\s+the\s+(?:back(?:ground)?|distance)|behind\s+(?:me|us|him|her|them)"
+    r"|walking\s+(?:by|past))"
+    r")(?:\s.*)?"
+)
+"""Removing "the people in the background": nothing yet says who the main person is (no notion
+of the largest or the speaker on screen), so who's background would be a guess. Asked about."""
+
+
+def is_background_people(text: str) -> bool:
+    """Whether ``text`` asks to remove "the people in the background" (F-16)."""
+    return bool(_BACKGROUND_PEOPLE.fullmatch(normalize(text)))
+
+
+def _remove(targets: str, when: object, follow: bool, steps: _Steps) -> Matched:
+    args: dict[str, Any] = {
+        "targets": ref(targets),
+        "effect": {"type": "remove"},
+        **_time_args(when, steps),
+    }
+    if follow:
+        args["while_tracked"] = True
+    steps.add("add_mask", args)
+    return _scope(when)
+
+
+def _remove_people(match: re.Match[str], steps: _Steps) -> Matched:
+    _, rest = match.groups()
+    when = _time(rest)
+    if when is not None:
+        # Each one while they're tracked, as for "blur people".
+        return _remove(steps.add("find_objects", {"label": "person"}), when, True, steps)
+    described = _described(rest, "remove", steps)
+    if described is None:
+        return None
+    targets, when, follow = described
+    return _remove(targets, when, follow, steps)
+
+
+def _remove_one(match: re.Match[str], steps: _Steps) -> Matched:
+    described = _described(match.group(1), "remove", steps)
+    if described is None:
+        return None
+    targets, when, follow = described
+    return _remove(targets, when, follow, steps)
+
+
+def _remove_pointed(match: re.Match[str], steps: _Steps) -> Matched:
+    when = _time(match.group(1))
+    if when is None:
+        return None  # "remove this clip", "remove it from the timeline": not a time
+    return _remove(steps.add("selected_targets", {}), when, True, steps)
+
+
+def _points_to_remove(clause: str) -> bool:
+    """ "erase him", "remove this after 0:30": a removal of what the user points at."""
+    match = _REMOVE_POINTED.fullmatch(clause)
+    if match is None:
+        return False
+    try:
+        return _time(match.group(1)) is not None
+    except TimeParseError:
+        return True  # it points at someone; the time gets asked about once they have
+
+
 def _bg_restore(match: re.Match[str], steps: _Steps) -> Matched:
     when = _time(match.group(1))
     if when is None:
@@ -1064,6 +1154,8 @@ _TEMPLATES: tuple[tuple[re.Pattern[str], Callable[[re.Match[str], _Steps], Match
     *((p, _bg_black) for p in _BG_BLACK),
     *((p, _bg_color) for p in _BG_COLOR),
     *((p, _bg_restore) for p in _BG_RESTORE),
+    (_REMOVE_PEOPLE, _remove_people),
+    (_REMOVE_ONE, _remove_one),
     (_RULE_ALWAYS, _rule),
     (_RULE_FROM_NOW, _rule),
     (_RULE_WHENEVER, _rule),
@@ -1132,14 +1224,20 @@ def parse(text: str, selected: bool = False) -> Plan | None:
 
 
 def points_at_something(text: str) -> bool:
-    """Whether a clause of ``text`` masks "this" / "him" / "the selected one" (F-66)."""
+    """Whether a clause of ``text`` masks or removes "this" / "him" / "the selected one"
+    (F-66, F-16)."""
     text = re.sub(r"^from now on,\s*", "from now on ", normalize(text))
-    return any(_MASK_POINTED.fullmatch(clause) for clause in _CLAUSE_SPLIT.split(text))
+    return any(
+        _MASK_POINTED.fullmatch(clause) or _points_to_remove(clause)
+        for clause in _CLAUSE_SPLIT.split(text)
+    )
 
 
 def _parse_clause(clause: str, steps: _Steps, selected: bool = False) -> Matched:
     if selected and (pointed := _MASK_POINTED.fullmatch(clause)):
         return _mask_pointed(pointed, steps)
+    if selected and (pointed := _REMOVE_POINTED.fullmatch(clause)):
+        return _remove_pointed(pointed, steps)
     for pattern, build in _TEMPLATES:
         if match := pattern.fullmatch(clause):
             return build(match, steps)
