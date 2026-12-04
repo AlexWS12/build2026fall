@@ -75,6 +75,13 @@ def check_live_rules(state: TimelineState, labels: frozenset[str]) -> None:
             "live mode can't apply generated looks yet (each batch runs in its own process); "
             "the timeline has some: undo them for live mode"
         )
+    if state.background:
+        # F-63's renderer path is per-frame and network-free, so this can lift once it's been run
+        # live: the keep-region would come from the live tracks, like a rule's.
+        raise UnsupportedEdit(
+            "live mode doesn't change the background yet: the timeline has a background edit; "
+            "undo it for live mode"
+        )
     missing = sorted({r.category for r in state.rules} - labels)
     if missing:
         names = ", ".join(m.replace("_", " ") for m in missing)

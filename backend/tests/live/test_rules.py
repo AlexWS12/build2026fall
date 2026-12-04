@@ -214,6 +214,14 @@ def test_cuts_and_audio_are_refused(state_update: dict[str, object]) -> None:
         check_live_rules(state, frozenset({"person"}))
 
 
+def test_a_background_edit_is_refused_for_now() -> None:
+    """F-63's first step is offline only: live mode says so instead of streaming it unchanged."""
+    span = {"start": 0.0, "op_id": "o", "request_id": "r", "keep": "person"}
+    state = TimelineState.model_validate({"background": [{**span, "effect": {"type": "blur"}}]})
+    with pytest.raises(UnsupportedEdit, match="doesn't change the background yet"):
+        check_live_rules(state, frozenset({"person"}))
+
+
 def test_the_example_log_masks_the_person_and_refuses_the_plate_rule() -> None:
     lines = EXAMPLE.read_text(encoding="utf-8").splitlines()
     person_only = OpLog.from_jsonl("\n".join(lines[:2])).state()  # header + the person rule

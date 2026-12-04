@@ -4,7 +4,8 @@
                          ──► segmenter (box prompt) ──► cache/<sha256>/masks/<key>.json
                                                                   └──► MaskSet ──► renderer
 
-Only tracks an ``add_mask`` targets get masks, and only at the keyframes inside its spans (plus
+Only tracks an ``add_mask`` targets get masks, and the tracks a background edit keeps (F-63:
+labelled like its ``keep``, during its spans), and only at the keyframes inside those spans (plus
 one on each side, so the renderer can interpolate). Masks already cached are reused.
 
 Masks live in the analysis cache, never in the op log or the tracks (D-018). The renderer finds
@@ -76,9 +77,12 @@ def masks_key(segmenter: Segmenter, track: Track) -> str:
 
 def wanted_keyframes(state: TimelineState, track: Track) -> list[Keyframe]:
     """The keyframes of ``track`` the renderer can use a mask at: those inside the track's mask
-    spans, plus the one before and the one after each span. ``uncertain`` ones never get a mask
-    (D-018), so they aren't segmented."""
-    spans = state.masks.get(track.track_id)
+    spans and the background edits that keep its label (F-63), plus the one before and the one
+    after each span. ``uncertain`` ones never get a mask (D-018), so they aren't segmented."""
+    spans = [
+        *state.masks.get(track.track_id, []),
+        *(s for s in state.background if s.keep == track.label),
+    ]
     if not spans:
         return []
     times = [k.t for k in track.keyframes]

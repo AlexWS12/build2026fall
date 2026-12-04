@@ -1,4 +1,5 @@
-"""The per-frame path: one frame and its source time in, that frame with its masks applied out.
+"""The per-frame path: one frame and its source time in, that frame with its masks applied out
+(and its background changed, F-63, ``render.background``).
 
 Preview, export and live mode all go through here, so they look the same. It's pure: no files,
 no cache and no network (live mode can't wait on any of them), and the same inputs always give
@@ -12,7 +13,8 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
-from vibe.contract import Effect, Rule, TimelineState, TimeRange, Track
+from vibe.contract import BackgroundSpan, Effect, Rule, TimelineState, TimeRange, Track
+from vibe.render.background import KEEP_PADDING, apply_background
 from vibe.render.effects import apply_effect
 from vibe.render.errors import UnsupportedEdit
 from vibe.render.geometry import HOLD_SECONDS, PlacedBox, Rect, TrackPath, to_pixels
@@ -60,6 +62,12 @@ def check_video(state: TimelineState, analysed: bool | None = None) -> None:
             f"the timeline has standing rules (mask every {labels}), but the video hasn't been "
             "analysed, so nobody can be found to mask"
         )
+    if state.background and analysed is not True:
+        # F-63: without detections every pixel would count as background, the people included.
+        raise UnsupportedEdit(
+            "the timeline changes the background, but the video hasn't been analysed, so the "
+            "people can't be told apart from it; analyse it first"
+        )
 
 
 def check_rule_coverage(state: TimelineState, tracks: Iterable[Track]) -> None:
@@ -77,6 +85,15 @@ def check_rule_coverage(state: TimelineState, tracks: Iterable[Track]) -> None:
         raise UnsupportedEdit(
             f"no {names} was detected in this video, so a detector for it may not have run "
             "and a standing rule can't be checked"
+        )
+    # F-63: the same for a background edit's keep label. Zero people could mean nobody is there
+    # or that no person detector ran; changing the whole frame would be a guess.
+    missing = sorted({span.keep for span in state.background} - found)
+    if missing:
+        names = ", ".join(m.replace("_", " ") for m in missing)
+        raise UnsupportedEdit(
+            f"no {names} was detected in this video, so the background can't be told apart "
+            "from them"
         )
 
 
@@ -116,6 +133,11 @@ class FrameRenderer:
     masks explicitly, only the target's shape, grown by a margin, is hidden; everywhere else
     (standing rules, held or lost boxes, any doubt) the padded box is, as without masks
     (``render.shape``). ``masks`` must already be in memory: this path reads no files.
+
+    A background edit (F-63) is drawn after the masks, from the masked frame: everything except
+    the tracks labelled like its ``keep`` changes, each kept by its padded box, or by its shape
+    where one fits (``masks``). ``background=False`` leaves it out (the pass after a generated
+    look, which already ran on a changed background).
     """
 
     def __init__(
@@ -125,16 +147,19 @@ class FrameRenderer:
         masks: MaskLookup | None = None,
         *,
         analysed: bool | None = None,
+        background: bool = True,
     ) -> None:
         check_video(state, analysed)
         self.state = state
         self._shapes = masks
         self._shape_use: dict[str, ShapeUse] = {}
+        self._background = background and bool(state.background)
+        self._keep_use = ShapeUse()
         tracks = list(tracks)
         self._paths: dict[str, list[TrackPath]] = {}
         for track in tracks:
             self._paths.setdefault(track.track_id, []).append(TrackPath(track))
-        self._by_label = _index(tracks) if state.rules else {}
+        self._by_label = _index(tracks) if state.rules or self._background else {}
         self._issues: list[RenderIssue] = []
         self._ongoing: dict[str, int] = {}  # track id -> its issue, if the last frame had one
 
@@ -143,6 +168,12 @@ class FrameRenderer:
         """Per explicitly masked track, frames hidden by shape vs by box. Empty without
         ``masks``."""
         return {track_id: replace(use) for track_id, use in self._shape_use.items()}
+
+    @property
+    def keep_shape_use(self) -> ShapeUse:
+        """For background edits (F-63): how often a kept person was kept by their shape vs by
+        their padded box, counted per person per frame."""
+        return replace(self._keep_use)
 
     @property
     def issues(self) -> list[RenderIssue]:
@@ -165,7 +196,8 @@ class FrameRenderer:
         reach a frame. Without it (live doesn't know yet), only masks in effect at ``t`` apply.
 
         Explicit masks are drawn first, sorted by track id, then standing rules, sorted by rule
-        id. ``tracks``, if given, replaces the tracks rules match against for this frame only
+        id, then the background edit (F-63), if any. ``tracks``, if given, replaces the tracks
+        rules and the background's keep-region match against for this frame only
         (live mode: what the detectors and tracker know now). Pass tracks whose keyframes cover
         at least ``[t - HOLD_SECONDS, t]``: a track missing from one frame is then still held,
         while one-frame detections would flicker unmasked on every miss.
@@ -195,7 +227,62 @@ class FrameRenderer:
                 rect = to_pixels(box.box, padding, width, height)
                 if not shaped or not self._hide_shape(out, track_id, box, rect, effect):
                     apply_effect(out, rect, effect)
+        if self._background:
+            span = self._background_span(t, until)
+            if span is not None:
+                apply_background(out, self._keep_region(span, t, until, by_label, out), span.effect)
         return out
+
+    def _background_span(self, t: float, until: float | None) -> BackgroundSpan | None:
+        """The background edit on this frame: the one in effect at ``t``, else one starting
+        while the frame is on screen (as for masks)."""
+        span = self.state.background_at(t)
+        if span is None and until is not None:
+            span = next((s for s in self.state.background if t < s.start < until), None)
+        return span
+
+    def _keep_region(
+        self,
+        span: BackgroundSpan,
+        t: float,
+        until: float | None,
+        by_label: dict[str, tuple[list[float], list[_Candidate]]],
+        out: np.ndarray,
+    ) -> np.ndarray:
+        """Where the frame stays as it is: every track labelled ``span.keep`` that counts on this
+        frame (a standing rule's window), by its shape where one fits, else its padded box."""
+        height, width = out.shape[:2]
+        keep = np.zeros((height, width), dtype=bool)
+        los, candidates = by_label.get(span.keep, ([], []))
+        end = bisect_right(los, t) if until is None else bisect_left(los, until)
+        for c in candidates[:end]:
+            if c.hi < t:
+                continue
+            box = c.path.at(max(t, c.lo))
+            rect = to_pixels(box.box, KEEP_PADDING + box.extra_padding, width, height)
+            if self._shapes is not None and self._keep_shape(keep, c.track.track_id, box):
+                self._keep_use.shape += 1
+                continue
+            self._keep_use.box += 1
+            x1, y1, x2, y2 = rect
+            keep[y1:y2, x1:x2] = True
+        return keep
+
+    def _keep_shape(self, keep: np.ndarray, track_id: str, box: PlacedBox) -> bool:
+        """Add the track's shape (grown by half of ``KEEP_PADDING``) to ``keep``. False, with
+        ``keep`` unchanged, when there's no usable mask or it fails: the caller keeps the box."""
+        assert self._shapes is not None
+        height, width = keep.shape
+        try:
+            shape = place_shape(self._shapes, track_id, box, KEEP_PADDING, width, height)
+        except Exception:
+            log.exception("render: %s: its shape failed, so its box is kept", track_id)
+            return False
+        if shape is None:
+            return False
+        (x1, y1, x2, y2), mask = shape
+        keep[y1:y2, x1:x2] |= mask
+        return True
 
     def _hide_shape(
         self, out: np.ndarray, track_id: str, box: PlacedBox, rect: Rect, effect: Effect

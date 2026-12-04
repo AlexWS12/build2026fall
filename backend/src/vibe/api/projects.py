@@ -1652,15 +1652,16 @@ def _shape_masks(
     storage: Storage, project: Project, video: VideoRef, state: TimelineState, tracks: list[Track]
 ) -> tuple[MaskSet | None, str | None]:
     """The F-15 masks for ``video``, when ``VIBE_SEGMENTER`` is set: computed only for the
-    tracks the timeline masks, cached under ``video``'s sha256.
+    tracks the timeline masks and the people a background edit keeps (F-63), cached under
+    ``video``'s sha256.
 
     ``video`` must be the one that's rendered and played (``_video``: a multi-clip project's
     clips joined in their current order), because the tracks' times are project time.
     ``(None, why)`` when the masks can't be made: the export then hides everything by its padded
     box, as before, and says so. ``(None, None)`` when shapes are off (the default) or nothing
-    is masked."""
+    is masked and the background isn't changed."""
     spec = config.segmenter()
-    if spec is None or not state.masks:
+    if spec is None or not (state.masks or state.background):
         return None, None
     try:
         segmenter = _segmenter(spec)
@@ -1670,7 +1671,8 @@ def _shape_masks(
             )
     except Exception:  # bad spec, missing package or weights, GPU out of memory...
         logger.exception("segmenting for project %s failed; exporting with boxes", project.id)
-        return None, "shapes unavailable: masked targets were hidden by their boxes"
+        what = "masked targets were hidden" if state.masks else "people were kept"
+        return None, f"shapes unavailable: {what} by their boxes"
     logger.info("masks for project %s: %s", project.id, report)
     return masks, None
 

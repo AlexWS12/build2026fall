@@ -102,7 +102,13 @@ def _blur(region: np.ndarray, strength: float) -> np.ndarray:
     """
     h, w = region.shape[:2]
     radius = max(2, round(min(h, w) * _lerp(BLUR_RADIUS, strength)))
-    k = blur_factor(min(h, w))
+    return blur_pixels(region, radius, blur_factor(min(h, w)))
+
+
+def blur_pixels(region: np.ndarray, radius: int, k: int) -> np.ndarray:
+    """``region`` blurred with a ``radius`` in pixels, computed at 1/``k`` resolution (``k`` = 1:
+    full resolution). Also the background blur's (F-63, ``render.background``)."""
+    h, w = region.shape[:2]
     if k == 1:
         out = _blur_passes(region.astype(np.float32), radius)
     else:

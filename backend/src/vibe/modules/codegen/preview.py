@@ -96,7 +96,8 @@ def render_masked(
     none (the whole stretch is cut), no file is written either.
     """
     tracks = list(tracks)
-    renderer = FrameRenderer(state, tracks, analysed=analysed)
+    # The background (F-63) is drawn once, before the look, as export does.
+    renderer = FrameRenderer(state, tracks, analysed=analysed, background=False)
     premask = FrameRenderer(state, tracks, analysed=analysed)  # its own per-frame state
     check_rule_coverage(state, tracks)
     if isinstance(look, CheckedCode):
