@@ -53,7 +53,7 @@ Status: `idea` → `planned` → `in progress` → `done` (or `dropped`, with a 
 | F-31 | Transcription with word timestamps | Should | F-03 | done | Whisper family. paul, `paul/f31-transcribe`: module (an F-08 `Analysis`, so stub / local / remote), CLI, `POST /api/projects/{id}/transcript` and the Transcript panel |
 | F-32 | Who spoke when (diarization) + mute a specific speaker | Should | F-31 | done | jonathan, finished by alex (#108): "mute speaker 2" from chat to export, speaker names in the transcript. Stub fixture works; the local model under-splits real clips; overlapped speech is muted with the speaker |
 | F-33 | Background noise reduction | Must | F-03 | done | nickolas: denoise tool (#23), the renderer applies it (#40). Stub reducer; real model quality not measured |
-| F-34 | Remove a specific sound ("the fan noise", "the music") | Stretch | F-33 | done | nickolas: phase A `isolate_voice` (#41 → #42, nits #77). Phase B (keep only the main speaker) not built |
+| F-34 | Remove a specific sound ("the fan noise", "the music") | Stretch | F-33 | done | nickolas: phase A `isolate_voice` (#41 → #42, nits #77). Phase B by alex, `alex/f34-main-speaker`: "keep only the main speaker" / "mute everyone except speaker 1" mutes every other speaker from F-32's turns (no new tool), asks on a tie, one speaker or no turns. Stub-tested only; the real model under-splits (F-32) |
 
 ### Human in the loop
 | ID | Feature | Priority | Depends on | Status | Notes |
