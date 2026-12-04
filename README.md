@@ -101,7 +101,7 @@ Output goes to an MP4 or to a virtual camera that OBS or a video call picks up (
 ### Other stretches
 - Photos, treated as one-frame videos (KnightHacks already did this).
 - Captions and subtitles from the transcript.
-- Multi-clip projects: join clips, reorder.
+- Multi-clip projects: join clips, reorder, add and remove them, from the timeline or the chat ("move clip 2 to the start", "swap clips 1 and 3", "remove the second clip").
 - More generative edits: replace a background, change an object.
 
 ### Out of scope
