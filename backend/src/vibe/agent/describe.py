@@ -10,6 +10,7 @@ from typing import Any
 
 from vibe.agent.execute import Execution, StepReport
 from vibe.agent.plan import Plan, as_ref
+from vibe.agent.speakers import KeepSpeakerPlan, keep_speaker_reply
 from vibe.contract import AddMask, Op
 from vibe.toolbox import UI_TOOLS
 from vibe.toolbox.generated import GENERATED_TOOLS
@@ -240,6 +241,9 @@ def _history_sentence(step: StepReport) -> str:
 
 def describe(plan: Plan, done: Execution) -> str:
     """One sentence per edit step of a plan that ran, e.g. "Muted 0:00–0:05."."""
+    if isinstance(plan, KeepSpeakerPlan):  # "keep only the main speaker": one sentence for all
+        muted = [s.args["speaker"] for s in done.steps if s.ok and s.tool == "mute"]
+        return keep_speaker_reply(plan, muted)
     steps = {s.step_id: s for s in done.steps}
     return " ".join(
         _sentence(plan, s, steps, done.ops) for s in done.steps if s.ok and _is_edit(s.tool)
