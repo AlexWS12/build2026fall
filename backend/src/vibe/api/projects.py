@@ -832,6 +832,9 @@ def _plan_and_run(
             selection=selection is not None,
             history=history,
             codegen=codegen.enabled(),
+            # Read only for "keep only the main speaker" (F-34 phase B); the same turns the
+            # executor gives the mute tool.
+            speakers=lambda: _diarization(storage, project),
         )
         if unavailable and isinstance(result, Clarify) and result.reason == NO_TEMPLATE:
             result = Clarify(
