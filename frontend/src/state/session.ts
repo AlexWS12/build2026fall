@@ -607,6 +607,7 @@ const EFFECT_NAME: Record<EffectType, string> = {
   blur: 'a blur',
   pixelate: 'pixelation',
   box: 'a black box',
+  remove: 'a removal (filled with the background in the export)',
 }
 
 const KIND_LABEL: Record<string, string> = {

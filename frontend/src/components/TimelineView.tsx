@@ -444,6 +444,7 @@ const RULE_EFFECT: Record<Rule['effect']['type'], string> = {
   blur: 'blur',
   pixelate: 'pixelate',
   box: 'black box',
+  remove: 'remove', // a standing rule can't remove (F-16); here so every effect has a name
 }
 
 /** A standing rule (F-51) in plain words: "blur every face (whole video)". */

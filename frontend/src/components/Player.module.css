@@ -84,6 +84,34 @@
   background: #000;
 }
 
+/* F-16: removed targets. The browser can't fill their place with the background (the export
+   does, from frames around it), so the preview hides them under a strong blur and marks the spot
+   with a dashed outline and a label. */
+.remove {
+  border: 1px dashed rgb(255 255 255 / 0.75);
+  background: rgb(255 255 255 / 0.18);
+  backdrop-filter: blur(18px);
+}
+
+.remove::after {
+  content: 'Removed in export';
+  position: absolute;
+  left: 50%;
+  bottom: 4px;
+  transform: translateX(-50%);
+  max-width: calc(100% - 8px);
+  overflow: hidden;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgb(0 0 0 / 0.55);
+  color: #fff;
+  font-size: 10px;
+  line-height: 1.4;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+
 /* F-42: masks a viewer can click to select (and then remove). The overlay itself lets clicks
    through to the video's controls; only the boxes catch them. */
 .pickable {
