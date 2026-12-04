@@ -1,9 +1,14 @@
 """The op log in memory and as JSON Lines. Where the file lives is up to storage (R-2), not here.
 
-File format: the first line is a header ``{"schema_version": 1}``, then one op per line, oldest
+File format: the first line is a header ``{"schema_version": 2}``, then one op per line, oldest
 first. Appending an edit is appending a line. A multi-clip project's header also lists the clips
-it was made with, in order (F-62 phase 2): ``{"schema_version": 1, "clips": [{"clip_id": ...,
+it was made with, in order (F-62 phase 2): ``{"schema_version": 2, "clips": [{"clip_id": ...,
 "duration": ...}]}``. Readers that only look at ``schema_version`` still read the header.
+
+Versions (D-035): this code writes 2 and reads 1 and 2 (``READABLE_VERSIONS``). Version 2 adds
+``apply_look``; a version-1 file that holds one is refused, since no version-1 writer made it.
+``OpLog.version`` is the version a log was read with, so storage can rewrite an old header before
+it appends to the file (``storage.Project.append_many``).
 """
 
 import json
@@ -11,9 +16,15 @@ from collections.abc import Iterable, Iterator, Sequence
 
 from pydantic import TypeAdapter
 
-from vibe.contract.common import SCHEMA_VERSION, ClipLength, ContractError, Source
+from vibe.contract.common import (
+    READABLE_VERSIONS,
+    SCHEMA_VERSION,
+    ClipLength,
+    ContractError,
+    Source,
+)
 from vibe.contract.fold import History, fold, history
-from vibe.contract.ops import OP_ADAPTER, Op, Redo, Undo
+from vibe.contract.ops import OP_ADAPTER, V2_KINDS, Op, Redo, Undo
 from vibe.contract.state import TimelineState
 
 _CLIPS = TypeAdapter(list[ClipLength])
@@ -23,10 +34,19 @@ class OpLog:
     """An append-only list of ops that refuses any op that would break the contract.
 
     ``clips``: a multi-clip project's clips as it was made, in order (F-62); empty for a
-    project that is one video.
+    project that is one video. ``version``: the ``schema_version`` of the file it was read from
+    (``from_jsonl``); a log made in memory is the current one. Writing always writes the current.
     """
 
-    def __init__(self, ops: Iterable[Op] = (), clips: Iterable[ClipLength] = ()) -> None:
+    def __init__(
+        self,
+        ops: Iterable[Op] = (),
+        clips: Iterable[ClipLength] = (),
+        *,
+        version: int = SCHEMA_VERSION,
+    ) -> None:
+        _check_version(version)
+        self._version = version
         self._clips: tuple[ClipLength, ...] = tuple(clips)
         fold([], self._clips)  # checks the clips themselves
         self._ops: list[Op] = []
@@ -42,6 +62,11 @@ class OpLog:
     @property
     def ops(self) -> tuple[Op, ...]:
         return tuple(self._ops)
+
+    @property
+    def version(self) -> int:
+        """The ``schema_version`` this log was read with. ``to_jsonl`` writes ``SCHEMA_VERSION``."""
+        return self._version
 
     @property
     def clips(self) -> tuple[ClipLength, ...]:
@@ -111,10 +136,23 @@ class OpLog:
             raise ContractError("empty op log: expected a schema_version header line")
         header = json.loads(lines[0])
         version = header.get("schema_version") if isinstance(header, dict) else None
-        if version != SCHEMA_VERSION:
-            raise ContractError(
-                f"op log has schema_version {version!r}; this code reads {SCHEMA_VERSION}"
-            )
+        _check_version(version)
+        assert isinstance(version, int)
         if "clips" in header:
             clips = _CLIPS.validate_python(header["clips"])
-        return cls((OP_ADAPTER.validate_json(line) for line in lines[1:]), clips=clips)
+        ops = [OP_ADAPTER.validate_json(line) for line in lines[1:]]
+        if version < 2:
+            newer = sorted({op.kind for op in ops} & V2_KINDS)
+            if newer:
+                raise ContractError(
+                    f"op log has schema_version {version} but holds {', '.join(newer)}, "
+                    "which needs schema_version 2"
+                )
+        return cls(ops, clips=clips, version=version)
+
+
+def _check_version(version: object) -> None:
+    # bool is an int in Python: `true` must not read as version 1.
+    if isinstance(version, bool) or version not in READABLE_VERSIONS:
+        readable = " and ".join(map(str, READABLE_VERSIONS))
+        raise ContractError(f"op log has schema_version {version!r}; this code reads {readable}")

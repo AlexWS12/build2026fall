@@ -2590,6 +2590,82 @@
         ],
         "title": "Keyframe"
       },
+      "LookPreview": {
+        "properties": {
+          "url": {
+            "type": "string",
+            "title": "Url",
+            "description": "Where to GET the preview MP4: the first seconds, silent."
+          },
+          "description": {
+            "type": "string",
+            "title": "Description",
+            "description": "What the look is, in the user's words."
+          },
+          "code_sha256": {
+            "type": "string",
+            "title": "Code Sha256",
+            "description": "The generated code it runs, kept with the project."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "url",
+          "description",
+          "code_sha256"
+        ],
+        "title": "LookPreview",
+        "description": "A generated look waiting for a go-ahead (F-65): the browser's player can't draw it, so\nthe server rendered the start of the video with it."
+      },
+      "LookSpan": {
+        "properties": {
+          "start": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Start"
+          },
+          "end": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End",
+            "description": "Null means until the end of the video."
+          },
+          "op_id": {
+            "type": "string",
+            "title": "Op Id"
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id"
+          },
+          "code_sha256": {
+            "type": "string",
+            "title": "Code Sha256"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "start",
+          "op_id",
+          "request_id",
+          "code_sha256",
+          "description"
+        ],
+        "title": "LookSpan",
+        "description": "Where one ``apply_look`` is in effect (F-65): the generated code to run and what it is."
+      },
       "MaskEffectBody": {
         "properties": {
           "targets": {
@@ -2856,6 +2932,17 @@
             ],
             "title": "Problem",
             "description": "Set when the edit no longer applies to the timeline as it is now: why. The state is then the current one, and the edit can only be discarded."
+          },
+          "look": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LookPreview"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set when the edit is a generated look (F-65): its rendered preview."
           }
         },
         "additionalProperties": false,
@@ -3791,7 +3878,7 @@
           "schema_version": {
             "type": "integer",
             "title": "Schema Version",
-            "default": 1
+            "default": 2
           },
           "masks": {
             "additionalProperties": {
@@ -3852,6 +3939,14 @@
             "type": "object",
             "title": "Rule Provenance",
             "description": "Per active rule id: the op and request that added it."
+          },
+          "looks": {
+            "items": {
+              "$ref": "#/components/schemas/LookSpan"
+            },
+            "type": "array",
+            "title": "Looks",
+            "description": "Generated whole-frame looks (F-65, schema_version 2), in the order they run: log order, then by start. Each runs on the result of the ones before it."
           },
           "clips": {
             "items": {

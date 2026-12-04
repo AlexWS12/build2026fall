@@ -73,6 +73,7 @@ from vibe.agent.describe import clock, describe, explain_failure
 from vibe.agent.heavy import needs_preview
 from vibe.agent.looks import is_generated_plan
 from vibe.api.previews import (
+    LookPreview,
     PreviewReply,
     PreviewSummary,
     candidate_state,
@@ -132,7 +133,8 @@ from vibe.storage import (
     StorageError,
     VideoRef,
 )
-from vibe.toolbox import UI_TOOLS
+from vibe.toolbox import TOOLS, UI_TOOLS
+from vibe.toolbox.generated import APPLY_LOOK, LOOK_TOOLS
 from vibe.video import FrameIndex, NoAudioStream, VideoError, VideoInfo, probe
 from vibe.video.clips import canvas, project_video, segment
 from vibe.video.join import MAX_CLIPS, JoinError, join_clips, render_clip
@@ -852,8 +854,8 @@ def _plan_and_run(
         ) from e
     if isinstance(result, Clarify):
         return ChatReply(request_id=request_id, status="clarify", reply=result.question)
-    if is_generated_plan(result):  # before needs_preview: it can't be applied, only shown
-        return _generated_look(storage, project, result, request_id)
+    if is_generated_plan(result):  # before needs_preview: the code is written first
+        return _generated_look(storage, project, result, request_id, text)
     if needs_preview(result):
         return _propose(storage, project, result, request_id, text, selection)
     return _run(storage, project, result, request_id, selection)
@@ -863,15 +865,18 @@ LOOK_PREVIEW_SECONDS = 5.0
 """How much of the video a generated look's preview shows, from the start."""
 
 
-def _generated_look(storage: Storage, project: Project, plan: Plan, request_id: str) -> ChatReply:
-    """F-65 phase 2 (``VIBE_CODEGEN`` on): write code for a whole-frame look, check it, keep it
-    with the project by hash, and render a short silent preview with the project's masks drawn
-    before and after the look. It is never applied: no op can carry a generated look yet, so
-    the reply is ``not_applied`` and the timeline is untouched. Every refusal says why."""
+def _generated_look(
+    storage: Storage, project: Project, plan: Plan, request_id: str, text: str
+) -> ChatReply:
+    """F-65 (``VIBE_CODEGEN`` on): write code for a whole-frame look, check it, keep it with
+    the project by hash, and propose it (F-44) as ``apply_look`` with that hash (D-035). The
+    proposal comes with a short silent preview: the timeline's looks and the new one, with the
+    masks drawn before and after them, as the export would draw them. Nothing is written until
+    a person applies it (``POST .../preview/accept``). Every refusal says why."""
 
-    def refused(text: str) -> ChatReply:
+    def refused(why: str) -> ChatReply:
         return ChatReply(
-            request_id=request_id, status="not_applied", reply=f"{text} Nothing was changed."
+            request_id=request_id, status="not_applied", reply=f"{why} Nothing was changed."
         )
 
     request = str(plan.calls[0].args.get("request", ""))
@@ -900,16 +905,48 @@ def _generated_look(storage: Storage, project: Project, plan: Plan, request_id: 
         raise HTTPException(
             status_code=500, detail="couldn't keep the generated code. Nothing was changed."
         ) from e
+    look_plan = Plan(
+        calls=(
+            ToolCall(
+                step_id="s1",
+                tool=APPLY_LOOK,
+                args={"code_sha256": stored.sha256, "description": request},
+            ),
+        )
+    )
+    pending = PendingPreview(
+        request_id=request_id, text=text, plan=look_plan.model_dump(mode="json"), at=_now()
+    )
+    try:
+        done, _ = _dry_run(storage, project, pending)
+    except PreviewProblem as e:  # a plan made just now: a bug, not the user's fault
+        logger.exception("proposing the look %s failed: %s", request_id, e)
+        raise HTTPException(
+            status_code=500, detail="couldn't plan this request. Nothing was changed."
+        ) from e
+    if not done.ok:
+        return ChatReply(
+            request_id=request_id,
+            status="not_applied",
+            reply=explain_failure(look_plan, done),
+            steps=list(done.steps),
+        )
+    log = project.log()
     state = project.state()
+    after = candidate_state(log, done.ops)  # the timeline's looks, then this one
+    try:
+        look = codegen.project_look(project.dir / codegen.store.FOLDER, after)
+    except codegen.StoredCodeError as e:  # another look of the timeline: names a hash only
+        return refused(f"I can't preview a look over this timeline: {e}.")
     analysed, tracks = _tracks(storage, project)
     video = _video(storage, project, state)
     name = f"{new_id('export')}.mp4"
     try:
         frames = codegen.render_masked(
-            stored.code,
+            look,
             storage.video_path(video),
             project.exports_dir / name,
-            state,
+            after,
             tracks,
             analysed=analysed,
             seconds=LOOK_PREVIEW_SECONDS,
@@ -930,11 +967,67 @@ def _generated_look(storage: Storage, project: Project, plan: Plan, request_id: 
     # (dry run 5: 3.7 s after a trim from 1.3 s, not "the first 5").
     shown = min(LOOK_PREVIEW_SECONDS, round(frames / float(_probe(storage, project).fps), 1))
     length = "1 second" if shown == 1 else f"{shown:g} seconds"
-    return refused(
-        f"Here's a preview of a generated look for that (the first {length}, "
-        f"silent, with your masks): {url}. Generated looks can't be added to "
-        f"the timeline yet, so it isn't applied (code {stored.sha256[:12]}, {generated.backend})."
+    # Everything that can fail comes before the save, so a failure never leaves one waiting.
+    summary = summarise(fold(log.ops), after, _probe(storage, project).duration)
+    try:
+        project.set_pending(
+            pending.model_copy(update={"ops": comparable(done.ops), "look_preview": name})
+        )
+    except OSError as e:
+        logger.exception("saving the look preview of project %s failed", project.id)
+        raise HTTPException(
+            status_code=500, detail="couldn't keep this preview. Nothing was changed."
+        ) from e
+    return ChatReply(
+        request_id=request_id,
+        status="preview",
+        reply=(
+            f"Here's a preview of a generated look for that (the first {length}, silent, with "
+            f"your masks): {url}. Nothing is changed until you apply it "
+            f"(code {stored.sha256[:12]}, {generated.backend})."
+        ),
+        steps=list(done.steps),
+        preview=summary,
     )
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _is_look(plan: Plan) -> bool:
+    """A generated look's proposal (F-65): ``apply_look``, which only ``LOOK_TOOLS`` has."""
+    return any(call.tool == APPLY_LOOK for call in plan.calls)
+
+
+def _look_preview(project: Project, pending: PendingPreview, plan: Plan) -> LookPreview | None:
+    """A waiting look's rendered preview, for the UI's player (the browser can't draw a look)."""
+    name = pending.look_preview
+    if name is None or not _EXPORT_NAME.fullmatch(name) or not _is_look(plan):
+        return None
+    args = plan.calls[0].args
+    return LookPreview(
+        url=f"/api/projects/{project.id}/exports/{name}",
+        description=str(args.get("description", "")),
+        code_sha256=str(args.get("code_sha256", "")),
+    )
+
+
+def _check_looks(project: Project, state: TimelineState) -> str | None:
+    """Why the timeline's looks can't run here, or None when they can: generated tools turned
+    off on this server, or code that's missing, changed on disk or no longer passes the check."""
+    if not state.looks:
+        return None
+    if not codegen.enabled():
+        return (
+            "it has generated looks, and generated looks are turned off on this server "
+            "(VIBE_CODEGEN); undo them, or turn them on"
+        )
+    try:
+        codegen.load_looks(project.dir / codegen.store.FOLDER, state)
+    except codegen.StoredCodeError as e:  # names a hash, never a path
+        return str(e)
+    return None
 
 
 def _chat_turns(project: Project) -> list[Turn]:
@@ -1427,6 +1520,12 @@ def create_export(
         cues = _burn_cues(storage, project, state) if captions == "burn" else None
         analysed, tracks = _tracks(storage, project)
         diarization = _diarization(storage, project)
+        if (why := _check_looks(project, state)) is not None:
+            raise HTTPException(status_code=422, detail=f"can't export this timeline: {why}")
+        try:
+            look = codegen.project_look(project.dir / codegen.store.FOLDER, state)
+        except codegen.StoredCodeError as e:  # changed between the check and now
+            raise HTTPException(status_code=422, detail=f"can't export this timeline: {e}") from e
         name = f"{new_id('export')}.mp4"
         video = _video(storage, project, state)
         masks, mask_issue = _shape_masks(storage, project, video, state, tracks)
@@ -1442,10 +1541,12 @@ def create_export(
                 diarization=diarization,
                 analysed=analysed,
                 captions=cues,
+                look=look,
                 masks=masks,
             )
-        except (UnsupportedEdit, NothingToRender) as e:
-            # These two only name edits (rule labels, speakers, filters), never files.
+        except (UnsupportedEdit, NothingToRender, LookFailed) as e:
+            # These only name edits (rule labels, speakers, filters, a look's frames), never
+            # files. A look that fails stops the export: never a file without it (F-65).
             raise HTTPException(status_code=422, detail=f"can't export this timeline: {e}") from e
         except (RenderError, VideoError, ModuleError, OSError, ValueError) as e:
             logger.exception("exporting project %s failed", project.id)
@@ -1599,6 +1700,7 @@ def get_preview(project_id: str, storage: StorageDep) -> PreviewReply | None:
         steps=list(done.steps),
         state=after,
         preview=summarise(before, after, duration),
+        look=_look_preview(project, pending, plan),
     )
 
 
@@ -1635,6 +1737,10 @@ def _accept(storage: Storage, project: Project, pending: PendingPreview) -> Chat
         return refused(f"{why} Nothing was changed.", steps)
     if not done.ops:  # never report an edit that wrote nothing
         return refused("That changes nothing, so nothing was written.", steps)
+    if _is_look(plan):  # never write a look that couldn't be exported (F-65)
+        after = candidate_state(project.log(), done.ops)
+        if (why := _check_looks(project, after)) is not None:
+            return refused(f"I couldn't apply this look: {why}. Nothing was changed.", steps)
     try:
         project.append_many(done.ops)  # the very ops the dry run showed, as one batch
     except (OSError, ValueError) as e:
@@ -1850,6 +1956,8 @@ def _dry_run(storage: Storage, project: Project, pending: PendingPreview):
             pending.request_id,
             commit=False,
             selection=pending.selection,
+            # A generated look's plan is apply_look only; every other plan, the planner's tools.
+            registry=LOOK_TOOLS if _is_look(plan) else TOOLS,
         )
         return done, plan
     except PlanError as e:  # e.g. a tool the toolbox no longer has

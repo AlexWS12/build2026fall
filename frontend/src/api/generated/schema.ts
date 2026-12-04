@@ -1134,6 +1134,49 @@ export interface components {
              */
             state: "detected" | "tracked" | "uncertain" | "user";
         };
+        /**
+         * LookPreview
+         * @description A generated look waiting for a go-ahead (F-65): the browser's player can't draw it, so
+         *     the server rendered the start of the video with it.
+         */
+        LookPreview: {
+            /**
+             * Url
+             * @description Where to GET the preview MP4: the first seconds, silent.
+             */
+            url: string;
+            /**
+             * Description
+             * @description What the look is, in the user's words.
+             */
+            description: string;
+            /**
+             * Code Sha256
+             * @description The generated code it runs, kept with the project.
+             */
+            code_sha256: string;
+        };
+        /**
+         * LookSpan
+         * @description Where one ``apply_look`` is in effect (F-65): the generated code to run and what it is.
+         */
+        LookSpan: {
+            /** Start */
+            start: number;
+            /**
+             * End
+             * @description Null means until the end of the video.
+             */
+            end?: number | null;
+            /** Op Id */
+            op_id: string;
+            /** Request Id */
+            request_id: string;
+            /** Code Sha256 */
+            code_sha256: string;
+            /** Description */
+            description: string;
+        };
         /** MaskEffectBody */
         MaskEffectBody: {
             /**
@@ -1259,6 +1302,8 @@ export interface components {
              * @description Set when the edit no longer applies to the timeline as it is now: why. The state is then the current one, and the edit can only be discarded.
              */
             problem?: string | null;
+            /** @description Set when the edit is a generated look (F-65): its rendered preview. */
+            look?: components["schemas"]["LookPreview"] | null;
         };
         /**
          * PreviewSummary
@@ -1694,7 +1739,7 @@ export interface components {
         TimelineState: {
             /**
              * Schema Version
-             * @default 1
+             * @default 2
              */
             schema_version: number;
             /**
@@ -1732,6 +1777,11 @@ export interface components {
             rule_provenance?: {
                 [key: string]: components["schemas"]["RuleSource"];
             };
+            /**
+             * Looks
+             * @description Generated whole-frame looks (F-65, schema_version 2), in the order they run: log order, then by start. Each runs on the result of the ones before it.
+             */
+            looks?: components["schemas"]["LookSpan"][];
             /**
              * Clips
              * @description A multi-clip project's clips in their current order, in project time (F-62). Empty: the project is one video. Every time in this state is project time.

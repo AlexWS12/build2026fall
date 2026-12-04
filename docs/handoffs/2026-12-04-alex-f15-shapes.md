@@ -17,8 +17,8 @@ CSS `mask-image` and the CLI's `--segmenter`. This branch is `origin/luis/f15-sh
 draft #49) with `origin/main` **merged** in (not rebased, so his 3 commits and authorship stay),
 plus the fixes below.
 
-> **Shared files touched: post a heads-up before the PR.** No contract change (`schema_version`
-> stays 1) and no toolbox change. Masks stay a side table in the analysis cache, looked up by
+> **Shared files touched: post a heads-up before the PR.** No contract change from this
+> branch (`schema_version` is main's 2, from #131) and no toolbox change. Masks stay a side table in the analysis cache, looked up by
 > (track id, keyframe time, box); the D-018 question (amend D-018, or add `Keyframe.mask`) is
 > still the team's call and isn't decided here. No dependency change: SAM 2.1 needs
 > `transformers>=4.56` installed by hand, like the detectors.
@@ -53,9 +53,14 @@ plus the fixes below.
   (`test_standing_rules_never_use_shapes`); `shape_use` counts explicit masks only. Held, lost
   and lead-in boxes have no anchors and stay boxes, as in Luis's spike. The preview does the
   same: a rule's mask is never clipped to a shape.
-- **The look's pre-mask uses the shapes too.** `export()` passes `masks` to the second
-  `FrameRenderer` that masks frames before a look (F-65), so the look sees what the export
-  shows (`test_a_look_is_given_frames_masked_by_shape_too`).
+- **Shapes on both sides of a look.** `export()` passes `masks` to both `FrameRenderer`s: the
+  one that masks frames before a look (F-65) and the one after it, so the look sees what the
+  export shows (`test_a_look_is_given_frames_masked_by_shape_too`). A failing shape gives the
+  padded box in both passes (`test_around_a_look_a_broken_shape_gives_the_padded_box_before_and_after`).
+- **Merged main again after #131** (F-65 phase 3, `apply_look`, contract `schema_version` 2).
+  One textual conflict: the export route now passes both `look=` (the timeline's looks,
+  `codegen.project_look`) and `masks=`. `openapi.json` and `schema.ts` were regenerated, not
+  hand-merged. Their diff against main is only the two `/shapes` routes and their models.
 - **Multi-clip fix (F-62).** The spike segmented `project.info.video` and cached under its
   sha256, but on main the export renders `_video(storage, project, state)` (the clips joined in
   their current order) and track times are project time. After a reorder the masks would have
@@ -82,9 +87,9 @@ cd ../frontend
 npm run gen:api && git diff --exit-code src/api/generated
 npm run lint && npm run typecheck && npm test && npm run build
 ```
-Results on this branch (Windows 11, no GPU used, 2026-12-04): ruff check and format clean;
-backend 3820 passed, 10 skipped; generated types clean, lint and typecheck clean, frontend
-331 passed (21 files), build OK.
+Results on this branch after merging #131 (Windows 11, no GPU used, 2026-12-04): ruff check
+and format clean; backend 3883 passed, 10 skipped; generated types clean, lint and typecheck
+clean, frontend 336 passed (22 files), build OK.
 
 To try shapes by hand, with the stub segmenter (an ellipse inside each box, no model):
 ```bash

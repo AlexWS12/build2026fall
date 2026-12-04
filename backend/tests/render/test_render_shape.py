@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 from vibe.contract import AddMask, AddRule, Effect, Keyframe, OpLog, Rule, TimelineState, Track
-from vibe.render import FrameRenderer, MaskLookup, RenderError, export
+from vibe.render import FrameRenderer, MaskLookup, RenderError, ShapeUse, export
 from vibe.render import frame as frame_module
 from vibe.render.__main__ import main
 from vibe.render.geometry import Box, TrackPath
@@ -292,6 +292,39 @@ def test_a_look_is_given_frames_masked_by_shape_too(pattern_clip: Path, tmp_path
     first = seen[10]
     assert first[118:122, 158:162].max() == 0  # the shape is black before the look...
     assert first[64:68, 84:88].max() > 60  # ...and the box's corner isn't
+
+
+def test_around_a_look_a_broken_shape_gives_the_padded_box_before_and_after(
+    pattern_clip: Path, tmp_path: Path
+) -> None:
+    """Both mask passes around a look (F-65) fall back the same way: a mask lookup that fails
+    gives the padded box to the frames the look gets and to the exported frames."""
+    track = Track(
+        track_id="trk_a",
+        label="person",
+        source="detector",
+        keyframes=[Keyframe(t=i / 30, box=BOX, conf=0.9, state="detected") for i in range(90)],
+    )
+
+    class Raises:
+        def mask(self, track_id: str, t: float, box: Box) -> np.ndarray | None:
+            raise ValueError("corrupt RLE")
+
+    seen: list[np.ndarray] = []
+
+    def look(frames: list[tuple[np.ndarray, float]]) -> list[np.ndarray]:
+        seen.extend(image for image, _ in frames)
+        return [np.full_like(image, 255) for image, _ in frames]  # paints over everything
+
+    out = export(
+        pattern_clip, state_of("box"), [track], tmp_path / "look.mp4", masks=Raises(), look=look
+    )
+    assert out.shape_use["trk_a"] == ShapeUse(shape=0, box=out.frames)
+    assert seen[10][64:68, 84:88].max() == 0  # before the look: the whole padded box is black
+    with VideoReader(out.path) as reader:
+        image = reader.read(10).image
+    assert image[64:68, 84:88].max() < 30  # after the look: the box again, not the shape
+    assert image[10:20, 10:20].min() > 200  # outside it, the look's white
 
 
 def test_cli_segments_with_the_stub_and_reports_it(

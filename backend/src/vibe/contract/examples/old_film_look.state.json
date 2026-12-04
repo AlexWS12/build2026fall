@@ -1,0 +1,43 @@
+{
+  "schema_version": 2,
+  "masks": {
+    "trk_1": [
+      {
+        "start": 0.0,
+        "end": null,
+        "op_id": "op_1",
+        "request_id": "r_1",
+        "effect": {
+          "type": "blur",
+          "padding": 0.15,
+          "strength": null
+        }
+      }
+    ]
+  },
+  "reviewed": {},
+  "cuts": [],
+  "mutes": [],
+  "audio_filters": [],
+  "rules": [],
+  "rule_provenance": {},
+  "looks": [
+    {
+      "start": 0.0,
+      "end": null,
+      "op_id": "op_2",
+      "request_id": "r_2",
+      "code_sha256": "0d3c6a7ad11934c65f10e5e6624fa79d7dc32537928c31cc3811b43ee6f2faaf",
+      "description": "make it look like old film"
+    },
+    {
+      "start": 0.0,
+      "end": 5.0,
+      "op_id": "op_3",
+      "request_id": "r_3",
+      "code_sha256": "0d3c6a7ad11934c65f10e5e6624fa79d7dc32537928c31cc3811b43ee6f2faaf",
+      "description": "sepia for the intro"
+    }
+  ],
+  "clips": []
+}

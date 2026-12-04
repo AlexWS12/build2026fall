@@ -10,8 +10,10 @@ and renamed once complete, so a failed render never leaves a half-written export
 A whole-frame ``look`` (F-65's generated code, run in its sandbox) may be passed in. The masks are
 drawn **before and after** it: before, so a look that moves pixels (a mirror, a roll, a crop) has
 no unmasked pixels of a target to move; after, so a look can't paint over a mask. If the look
-fails the export fails: nothing is written with the look on only part of the clip. Nothing in
-the timeline asks for a look yet (that needs an op: docs/ARCHITECTURE.md, "Generated tools").
+fails the export fails: nothing is written with the look on only part of the clip. The
+timeline's ``looks`` (``apply_look`` ops, D-035) are turned into that look by the caller
+(``codegen.project_look``), which loads the checked code; a timeline with looks and no ``look``
+is refused (``UnsupportedEdit``) rather than exported without them.
 """
 
 import os
@@ -154,6 +156,11 @@ def export(
     if source.exists() and out_path.exists() and out_path.samefile(source):
         raise RenderError(f"{out_path} is the source video: exporting there would overwrite it")
     tracks = list(tracks)  # read twice below, and it may be a generator
+    if state.looks and look is None:
+        raise UnsupportedEdit(
+            "the timeline has generated looks, and nothing was given to run them; "
+            "export them with the project's generated code (codegen.project_look)"
+        )
     check_audio(state, diarization)
     speaker_mutes = resolve_speaker_mutes(state, diarization)
     state = speaker_mutes.state  # from here on, every mute silences all the audio

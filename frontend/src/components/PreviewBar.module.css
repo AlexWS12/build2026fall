@@ -68,6 +68,15 @@
   color: var(--text);
 }
 
+/* A generated look's rendered preview (F-65): the player can't draw a look. */
+.look {
+  display: block;
+  width: 100%;
+  max-height: 220px;
+  border-radius: var(--radius-md);
+  background: #000;
+}
+
 .actions {
   display: flex;
   gap: 8px;

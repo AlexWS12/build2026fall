@@ -4,11 +4,11 @@ A preview only: nothing goes into the edit timeline. ``make_preview`` is the pha
 (no masks: it never sees a project). ``render_masked`` is what the app uses: the project's
 current masks are drawn before the look and again after it, through the renderer's per-frame
 path, as export does, so a preview never shows what a mask hides, even when the look moves
-pixels. Wiring a look into the timeline needs an op (docs/ARCHITECTURE.md,
-"Generated tools").
+pixels. The app passes the timeline's looks with the new one (``codegen.timeline``), so the
+preview is what the export would be. Applying it writes an ``apply_look`` op (D-035).
 """
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -30,6 +30,9 @@ from vibe.video import Frame, VideoReader, probe
 
 BATCH = 24  # frames per sandbox process: bounds memory and keeps each run short
 DEFAULT_SECONDS = 5.0
+
+LookFn = Callable[[Sequence[tuple[np.ndarray, float]]], Sequence[np.ndarray]]
+"""Same as ``vibe.render.Look``."""
 
 
 @dataclass(frozen=True)
@@ -69,11 +72,12 @@ def make_preview(
 
 def render(code: CheckedCode, video: Path, out: Path, start: float, seconds: float) -> int:
     """``seconds`` of ``video`` from ``start`` with the look only (no timeline, no masks)."""
-    return _render(code, video, out, start, seconds, renderer=None, premask=None, state=None)
+    look = sandbox_look(code)
+    return _render(look, video, out, start, seconds, renderer=None, premask=None, state=None)
 
 
 def render_masked(
-    code: CheckedCode,
+    look: CheckedCode | LookFn,
     video: Path,
     out: Path,
     state: TimelineState,
@@ -84,7 +88,8 @@ def render_masked(
     seconds: float = DEFAULT_SECONDS,
 ) -> int:
     """Up to ``seconds`` of ``video`` that isn't cut, from ``start``: the timeline's masks, the
-    look, then the masks again, the way an export draws them. Silent.
+    look, then the masks again, the way an export draws them. Silent. ``look`` is checked code,
+    or a look function such as ``codegen.timeline.timeline_look`` (several looks in order).
 
     Refuses what export refuses (``UnsupportedEdit``: rules without an analysis or a detection);
     a look that fails raises ``LookFailed`` and leaves no file. Returns the frames written; with
@@ -94,13 +99,15 @@ def render_masked(
     renderer = FrameRenderer(state, tracks, analysed=analysed)
     premask = FrameRenderer(state, tracks, analysed=analysed)  # its own per-frame state
     check_rule_coverage(state, tracks)
+    if isinstance(look, CheckedCode):
+        look = sandbox_look(look)
     return _render(
-        code, video, out, start, seconds, renderer=renderer, premask=premask, state=state
+        look, video, out, start, seconds, renderer=renderer, premask=premask, state=state
     )
 
 
 def _render(
-    code: CheckedCode,
+    look: LookFn,
     video: Path,
     out: Path,
     start: float,
@@ -128,7 +135,7 @@ def _render(
                 if premask is None:
                     raise ValueError("masking around a look needs a second renderer")
                 frames = masked_first(frames, premask, index)  # masks before the look...
-            for frame, image in with_look(frames, sandbox_look(code), BATCH):
+            for frame, image in with_look(frames, look, BATCH):
                 if renderer is not None:  # ...and after it
                     image = renderer.render(image, frame.time, until_next(index, frame))
                 container.mux(stream.encode(to_bt709(image[:height, :width])))
