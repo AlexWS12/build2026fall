@@ -3,6 +3,9 @@ import type {
   AnalysisReply,
   ChatRecord,
   ChatReply,
+  CorrectBoxReply,
+  CorrectBoxRequest,
+  Effect,
   ExportReply,
   Health,
   HistoryReply,
@@ -77,6 +80,10 @@ export interface ApiClient {
   ): Promise<ReviewReply>
   /** Stop masking these tracks over the whole clip, as a hand edit (F-42). Undo brings them back. */
   removeMasks(projectId: string, trackIds: string[]): Promise<HistoryReply>
+  /** Change the effect of these tracks' masks over the whole clip, as a hand edit (F-42). */
+  setMaskEffect(projectId: string, trackIds: string[], effect: Effect['type']): Promise<HistoryReply>
+  /** Move a masked target's box to where it really is on the frame at `t` (F-42). */
+  correctBox(projectId: string, correction: CorrectBoxRequest): Promise<CorrectBoxReply>
   /** Mask the target clicked or boxed on the frame at `t` (F-14); undo takes it back. */
   addTarget(projectId: string, target: TargetRequest): Promise<TargetReply>
   /** Undo the latest request still in effect. */
@@ -218,6 +225,18 @@ export const httpClient: ApiClient = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ targets: trackIds }),
+    }),
+  setMaskEffect: (projectId, trackIds, effect) =>
+    call(project(projectId, '/masks/effect'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targets: trackIds, effect }),
+    }),
+  correctBox: (projectId, correction) =>
+    call(project(projectId, '/masks/correct'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(correction),
     }),
   addTarget: (projectId, target) =>
     call(project(projectId, '/targets'), {

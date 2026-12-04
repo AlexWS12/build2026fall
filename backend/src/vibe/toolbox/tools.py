@@ -26,6 +26,7 @@ from vibe.contract import (
     RemoveMask,
     RemoveRule,
     Rule,
+    SetEffect,
     TimeRange,
     Track,
     Undo,
@@ -616,6 +617,23 @@ class RemoveMaskArgs(Model):
     )
 
 
+class SetMaskEffectArgs(Model):
+    targets: list[str] = Field(min_length=1, description="Track ids whose mask effect to change.")
+    effect: Effect = Field(description="The new effect. Each mask keeps its own padding.")
+    time_range: TimeRange | None = Field(
+        default=None, description="Where to change it; the whole clip if null."
+    )
+
+
+class CorrectTrackArgs(Model):
+    track_id: str = Field(min_length=1, description="The track whose masks move.")
+    corrected: str = Field(
+        min_length=1,
+        description="Its corrected copy: a hand-drawn track (source user) the caller saved with "
+        "a box fixed by hand. It gets every mask of track_id, same stretches and effects.",
+    )
+
+
 class CutRangeArgs(Model):
     time_range: TimeRange
 
@@ -946,6 +964,101 @@ def remove_mask(args: RemoveMaskArgs, ctx: ToolContext) -> EditResult:
             raise ToolError(f"remove_mask: {target!r} isn't masked {where}")
     op = RemoveMask(request_id=ctx.request_id, source=ctx.source, targets=targets, time_range=r)
     return _write("remove_mask", [op], ctx)
+
+
+def set_mask_effect(args: SetMaskEffectArgs, ctx: ToolContext) -> EditResult:
+    """Change the effect of masks a person picked (F-42), for hand edits: Blur / Pixelate /
+    Black box on a mask selected in the player. Writes ``set_effect``, which never masks
+    anything new.
+
+    Each mask keeps its own padding, so switching the effect never shrinks a mask (privacy fails
+    closed), and its strength while the type stays the same. Refuses a target that isn't masked
+    anywhere in the range, and an edit where every mask already has this effect, so a stale click
+    says so instead of writing an op that changes nothing. Undo brings the old effect back.
+    """
+    if ctx.log is None:
+        raise ToolError("set_mask_effect: needs a timeline to write to")
+    with _timeline_errors("set_mask_effect"):
+        masks = ctx.log.state().masks
+    r = args.time_range
+    targets = list(dict.fromkeys(args.targets))  # drop repeats, keep order
+    ops: list[Op] = []
+    for target in targets:
+        spans = [m for m in masks.get(target, []) if _overlaps(m, r)]
+        if not spans:
+            where = "anywhere" if r is None else f"from {_range(r)}"
+            raise ToolError(f"set_mask_effect: {target!r} isn't masked {where}")
+        for span in spans:
+            if span.effect.type == args.effect.type and (
+                args.effect.strength is None or span.effect.strength == args.effect.strength
+            ):
+                continue
+            same_type = span.effect.type == args.effect.type
+            effect = Effect(
+                type=args.effect.type,
+                padding=max(span.effect.padding, args.effect.padding),
+                strength=args.effect.strength
+                if args.effect.strength is not None
+                else (span.effect.strength if same_type else None),
+            )
+            ops.append(
+                SetEffect(
+                    request_id=ctx.request_id,
+                    source=ctx.source,
+                    targets=[target],
+                    effect=effect,
+                    time_range=_span_within(span, r),
+                )
+            )
+    if not ops:
+        raise ToolError(f"set_mask_effect: already {args.effect.type}; nothing to change")
+    return _write("set_mask_effect", ops, ctx)
+
+
+def _span_within(span: Span, r: TimeRange | None) -> TimeRange:
+    """The part of ``span`` inside ``r`` (all of it if ``r`` is null). They must overlap."""
+    start = span.start if r is None else max(span.start, r.start)
+    ends = [e for e in (span.end, None if r is None else r.end) if e is not None]
+    return TimeRange(start=start, end=min(ends) if ends else None)
+
+
+def correct_track(args: CorrectTrackArgs, ctx: ToolContext) -> EditResult:
+    """Move every mask of a track onto its corrected copy (F-42: a person dragged a box to the
+    right place), in one request: an ``add_mask`` on the copy for each stretch the track is
+    masked, with that stretch's effect, then a ``remove_mask`` on the track.
+
+    Geometry isn't in the op log, so the caller saves the corrected box as a new hand-drawn
+    track first and this edit swaps which track the masks follow. Undo swaps them back. The copy
+    is masked exactly where the track was, so a correction never unmasks a moment (privacy fails
+    closed). Refuses a track that isn't masked anywhere, and a copy the tools don't know or that
+    wasn't drawn by hand, since a mask on a track with no boxes would hide nothing.
+    """
+    tool = "correct_track"
+    if ctx.log is None:
+        raise ToolError(f"{tool}: needs a timeline to write to")
+    if args.corrected == args.track_id:
+        raise ToolError(f"{tool}: the corrected copy must be a new track, not {args.track_id!r}")
+    copy = _known(ctx).get(args.corrected)
+    if copy is None:
+        raise ToolError(f"{tool}: {args.corrected!r} isn't a known track")
+    if copy.source != "user":
+        raise ToolError(f"{tool}: {args.corrected!r} wasn't drawn by hand")
+    with _timeline_errors(tool):
+        spans = ctx.log.state().masks.get(args.track_id, [])
+    if not spans:
+        raise ToolError(f"{tool}: {args.track_id!r} isn't masked anywhere")
+    ops: list[Op] = [
+        AddMask(
+            request_id=ctx.request_id,
+            source=ctx.source,
+            targets=[args.corrected],
+            effect=span.effect,
+            time_range=TimeRange(start=span.start, end=span.end),
+        )
+        for span in spans
+    ]
+    ops.append(RemoveMask(request_id=ctx.request_id, source=ctx.source, targets=[args.track_id]))
+    return _write(tool, ops, ctx)
 
 
 def cut_range(args: CutRangeArgs, ctx: ToolContext) -> EditResult:

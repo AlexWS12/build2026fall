@@ -838,6 +838,59 @@
         }
       }
     },
+    "/api/projects/{project_id}/masks/effect": {
+      "post": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Set Mask Effect",
+        "description": "Change the effect of the given targets' masks over the whole clip, as a hand edit (F-42:\na person selected a mask in the player and picked Blur, Pixelate or Black box). Each mask\nkeeps its padding. Undo brings the old effect back. 400 if a target isn't masked or already\nhas this effect; 409 while the project is busy or a preview waits (F-44).",
+        "operationId": "set_mask_effect_api_projects__project_id__masks_effect_post",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MaskEffectBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HistoryReply"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/projects/{project_id}/tracks": {
       "get": {
         "tags": [
@@ -1346,6 +1399,59 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/TargetReply"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/masks/correct": {
+      "post": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Correct Box",
+        "description": "Move a masked target's box to where it really is on the frame at ``t``, as a hand edit\n(F-42). The track is copied into ``tracks.user.json`` with a ``user`` keyframe there (any\nkeyframe on that frame is replaced), and the hand-only ``correct_track`` moves every mask of\nthe track onto the copy in one request, so undo moves them back. Every other keyframe stays:\nthe box moves in a straight line from the keyframes around it to the correction, and holds\nit where the target was lost (``render/geometry.py``). The copy is masked exactly where the\ntrack was, so a correction never unmasks a moment (fail closed).\n\n400 if the track isn't followed, isn't masked at ``t``, or ``t`` is past the end; 409 while\nthe project is busy or a preview waits (F-44).",
+        "operationId": "correct_box_api_projects__project_id__masks_correct_post",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CorrectBoxRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CorrectBoxReply"
                 }
               }
             }
@@ -1923,6 +2029,90 @@
         ],
         "title": "CloudUpdate"
       },
+      "CorrectBoxReply": {
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "title": "Request Id"
+          },
+          "track_id": {
+            "type": "string",
+            "title": "Track Id",
+            "description": "The corrected copy, which the masks follow now."
+          },
+          "replaces": {
+            "type": "string",
+            "title": "Replaces",
+            "description": "The track it replaces, unmasked now."
+          },
+          "t": {
+            "type": "number",
+            "title": "T",
+            "description": "The frame's time the correction was stored at."
+          },
+          "reply": {
+            "type": "string",
+            "title": "Reply",
+            "description": "What happened, in plain words."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "request_id",
+          "track_id",
+          "replaces",
+          "t",
+          "reply"
+        ],
+        "title": "CorrectBoxReply"
+      },
+      "CorrectBoxRequest": {
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Track Id",
+            "description": "The masked track whose box is wrong there."
+          },
+          "t": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "T",
+            "description": "Source time of the frame the box was corrected on."
+          },
+          "box": {
+            "prefixItems": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "type": "array",
+            "maxItems": 4,
+            "minItems": 4,
+            "title": "Box",
+            "description": "The right box there, normalized [x1, y1, x2, y2]."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "track_id",
+          "t",
+          "box"
+        ],
+        "title": "CorrectBoxRequest",
+        "description": "Where a masked target's box really is on the frame at ``t``."
+      },
       "Effect": {
         "properties": {
           "type": {
@@ -2226,6 +2416,36 @@
           "state"
         ],
         "title": "Keyframe"
+      },
+      "MaskEffectBody": {
+        "properties": {
+          "targets": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Targets",
+            "description": "Track ids whose mask effect to change over the whole clip."
+          },
+          "effect": {
+            "type": "string",
+            "enum": [
+              "blur",
+              "pixelate",
+              "box"
+            ],
+            "title": "Effect",
+            "description": "The new effect: blur, pixelate or box."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "targets",
+          "effect"
+        ],
+        "title": "MaskEffectBody"
       },
       "MaskSpan": {
         "properties": {

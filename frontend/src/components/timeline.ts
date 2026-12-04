@@ -18,12 +18,30 @@ export interface Lane {
 export function trackNames(tracks: Track[]): Map<string, string> {
   const counts = new Map<string, number>()
   const names = new Map<string, string>()
+  const ids = new Set(tracks.map((track) => track.track_id))
   for (const track of tracks) {
+    // A box corrected by hand (F-42) is a copy of its track: it keeps that track's name.
+    const base = correctedFrom(track.track_id)
+    if (base !== track.track_id && ids.has(base)) continue
     const n = (counts.get(track.label) ?? 0) + 1
     counts.set(track.label, n)
     names.set(track.track_id, `${track.label.replaceAll('_', ' ')} ${n}`)
   }
+  for (const track of tracks) {
+    const base = names.get(correctedFrom(track.track_id))
+    if (!names.has(track.track_id) && base) names.set(track.track_id, base)
+  }
   return names
+}
+
+/** What the server adds to a track's id for a copy with a box corrected by hand (F-42),
+ * `CORRECTED` in backend/src/vibe/api/targets.py: `trk_1` corrected is `trk_1.fix_<hex>`. */
+export const CORRECTED = '.fix_'
+
+/** The track a corrected copy was made from; the id itself for any other track. */
+export function correctedFrom(trackId: string): string {
+  const at = trackId.indexOf(CORRECTED)
+  return at > 0 ? trackId.slice(0, at) : trackId
 }
 
 /**

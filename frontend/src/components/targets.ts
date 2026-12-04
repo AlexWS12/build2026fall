@@ -9,6 +9,13 @@ export const CLICK_SLOP = 0.01
 
 export type EffectType = Effect['type']
 
+/** The effects a hand edit offers, in the order the buttons show them. */
+export const EFFECTS: { type: EffectType; label: string }[] = [
+  { type: 'blur', label: 'Blur' },
+  { type: 'pixelate', label: 'Pixelate' },
+  { type: 'box', label: 'Black box' },
+]
+
 /** Whether the server counts `track` as on screen at `t`, so a click on its outline is never
  * answered "nothing is followed there". Like `TrackPath.at(t).lost` in render/geometry.py: a box
  * held more than HOLD_SECONDS from a keyframe is lost, past either end of the track and also in
