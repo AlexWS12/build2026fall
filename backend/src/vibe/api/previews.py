@@ -11,7 +11,7 @@ from typing import Any
 from pydantic import Field
 
 from vibe.agent import StepReport
-from vibe.contract import Op, OpLog, TimelineState, fold
+from vibe.contract import AddClip, MoveClip, Op, OpLog, RemoveClip, TimelineState, fold
 from vibe.contract.common import Model, TimeRange
 
 
@@ -67,8 +67,31 @@ def comparable(ops: Sequence[Op]) -> list[dict[str, Any]]:
 
 
 def candidate_state(log: OpLog, ops: Sequence[Op]) -> TimelineState:
-    """The state after ``ops`` land on ``log``, without writing them."""
-    return fold([*log.ops, *ops])
+    """The state a preview shows: the one after ``ops`` land on ``log``, without writing them.
+
+    It is drawn over the video playing now, so a clip change (F-62) can't be shown as the state
+    after it, which is in another order's time. A removed clip is shown as a cut over where it
+    plays now: the player skips it and the summary counts it as removed. Any other clip change
+    shows the timeline as it is, and the reply says what it does."""
+    if not any(isinstance(op, AddClip | MoveClip | RemoveClip) for op in ops):
+        return fold([*log.ops, *ops], log.clips)  # a multi-clip project's clips too
+    now = log.state()
+    removed = {op.clip_id for op in ops if isinstance(op, RemoveClip)}
+    spans = [TimeRange(start=c.start, end=c.end) for c in now.clips if c.clip_id in removed]
+    return now.model_copy(update={"cuts": _merged([*now.cuts, *spans])})
+
+
+def _merged(ranges: Sequence[TimeRange]) -> list[TimeRange]:
+    """``ranges`` in order, with those that overlap or touch made one, as cuts are kept."""
+    merged: list[TimeRange] = []
+    for r in sorted(ranges, key=lambda r: r.start):
+        last = merged[-1] if merged else None
+        if last is not None and (last.end is None or r.start <= last.end):
+            end = None if last.end is None or r.end is None else max(last.end, r.end)
+            merged[-1] = TimeRange(start=last.start, end=end)
+        else:
+            merged.append(r)
+    return merged
 
 
 def _ends(cut: TimeRange, duration: float) -> float:

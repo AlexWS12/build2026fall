@@ -77,3 +77,22 @@ def mixes_history(calls: Iterable[ToolCall]) -> bool:
     """
     calls = list(calls)
     return len(calls) > 1 and any(call.tool in HISTORY_TOOLS for call in calls)
+
+
+CLIP_TOOLS = frozenset({"move_clip", "remove_clip"})
+"""Tools that change a multi-clip project's clips (F-62)."""
+
+CLIPS_NOT_MIXED = (
+    "move_clip or remove_clip next to another call: a clip change moves every time after it, "
+    "so the other edit's times would be read in the old order. Each is a request of its own"
+)
+
+
+def mixes_clips(calls: Iterable[ToolCall]) -> bool:
+    """A plan that moves or removes clips must do only that (any number of clip calls: "swap
+    clips 1 and 3" is two moves). Every time phrase and range in a request is read against the
+    clips as they were before it, so "move clip 2 first and mute the first 5 seconds" would
+    mute what used to be first. Shared by the template parser and ``validate_plan``."""
+    calls = list(calls)
+    clip = [call.tool in CLIP_TOOLS for call in calls]
+    return any(clip) and not all(clip)

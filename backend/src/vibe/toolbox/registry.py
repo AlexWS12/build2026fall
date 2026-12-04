@@ -229,6 +229,37 @@ _TOOLS = (
         run=tools.remove_rule,
     ),
     ToolSpec(
+        name="move_clip",
+        kind="edit",
+        description=(
+            "In a project made of several clips (F-62), move one clip to another place in the "
+            "order ('move clip 2 to the start', 'put the last clip first'); every edit on it "
+            "moves with it. Clips are counted from 1 as the user sees them, -1 is the last, and "
+            "every call of a plan counts them as they were before the plan, so 'swap clips 1 "
+            "and 3' is move_clip(clip 3, index 1) then move_clip(clip 1, index 3). Refused for a "
+            "project that is one video or a clip it doesn't have. A plan that changes clips "
+            "does nothing else."
+        ),
+        args=tools.MoveClipArgs,
+        result=tools.MoveClipResult,
+        returns="none",
+        run=tools.move_clip,
+    ),
+    ToolSpec(
+        name="remove_clip",
+        kind="edit",
+        description=(
+            "In a project made of several clips (F-62), take one clip out ('delete clip 3'), "
+            "with every edit on it; it's previewed before it's applied. Counted like move_clip. "
+            "A project keeps one clip. Adding a clip needs its file, so no tool adds one: the "
+            "user adds it in the Clips lane."
+        ),
+        args=tools.RemoveClipArgs,
+        result=tools.ClipResult,
+        returns="none",
+        run=tools.remove_clip,
+    ),
+    ToolSpec(
         name="undo",
         kind="edit",
         description=(

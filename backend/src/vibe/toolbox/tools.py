@@ -20,9 +20,11 @@ from vibe.contract import (
     ConfirmMask,
     ContractError,
     Cut,
+    MoveClip,
     Mute,
     Op,
     Redo,
+    RemoveClip,
     RemoveMask,
     RemoveRule,
     Rule,
@@ -1491,3 +1493,121 @@ def redo(args: RedoArgs, ctx: ToolContext) -> RedoResult:
         redone_request_id=targets[0],
         redone_request_ids=targets,
     )
+
+
+# --- move_clip / remove_clip (F-62) ----------------------------------------------------------
+
+ClipNumber = Annotated[
+    int,
+    Field(
+        description="Which clip, counted from 1 as the user counts them when they ask: 1 is the "
+        "first, -1 the last, -2 the one before it. Every call of a plan counts the clips as they "
+        "were before the plan."
+    ),
+]
+
+DRAWN_BOXES_BLOCK_CLIPS = (
+    "this project has boxes drawn by hand, which don't move with clips yet, so a mask on one "
+    "would land on the wrong footage. Remove the drawn boxes first, then change the clips"
+)
+"""Why clips can't move or go while the project has hand-drawn boxes (D-032): those are in
+project time. The API and the CLI check it, since the toolbox doesn't see the drawn boxes."""
+
+
+class MoveClipArgs(Model):
+    clip: ClipNumber
+    index: int = Field(
+        description="Where it goes in the new order, counted the same way: 1 = the start, "
+        "-1 = the end, 2 = second."
+    )
+
+
+class RemoveClipArgs(Model):
+    clip: ClipNumber
+
+
+class ClipResult(EditResult):
+    clip: int = Field(description="The clip's number when the request was made, from 1.")
+    clips: int = Field(description="How many clips were in play when this call ran.")
+
+
+class MoveClipResult(ClipResult):
+    position: int = Field(
+        description="Where it plays now, from 1. Its old place if it was there already, and "
+        "then nothing is written (op_ids is empty)."
+    )
+
+
+def _clips_asked(tool: str, ctx: ToolContext) -> tuple[list[str], list[str]]:
+    """The clip ids as the user numbered them (when the request was made), and as they are now
+    in ``ctx.log`` (an earlier call of the request may have moved or removed some)."""
+    if ctx.log is None:
+        raise ToolError(f"{tool}: needs a timeline to write to")
+    with _timeline_errors(tool):
+        now = [c.clip_id for c in ctx.log.state().clips]
+    asked = list(ctx.clip_ids) if ctx.clip_ids is not None else now
+    if not asked:
+        raise ToolError(
+            f"{tool}: this project is one video, not several clips, so there are no clips to "
+            "move or remove. Clips come from uploading several files together"
+        )
+    return asked, now
+
+
+def _place(number: int, count: int, what: str) -> int:
+    """``number`` (from 1, or from -1 at the end) as a 0-based place among ``count``."""
+    at = number - 1 if number > 0 else count + number
+    if number == 0 or not 0 <= at < count:
+        clips = "1 clip" if count == 1 else f"{count} clips"
+        raise ToolError(f"there's no {what} {number}: this project has {clips}")
+    return at
+
+
+def _clip_asked(tool: str, number: int, asked: list[str], now: list[str]) -> str:
+    try:
+        clip_id = asked[_place(number, len(asked), "clip")]
+    except ToolError as exc:
+        raise ToolError(f"{tool}: {exc}") from None
+    if clip_id not in now:
+        raise ToolError(f"{tool}: clip {number} was already removed by this request")
+    return clip_id
+
+
+def move_clip(args: MoveClipArgs, ctx: ToolContext) -> MoveClipResult:
+    """Move a clip of a multi-clip project to another place: a ``move_clip`` op. Every edit on
+    it moves with it (fold, D-032), and undo puts the old order back.
+
+    The clip is numbered as when the request was made (``ToolContext.clip_ids``), the place in
+    the order as it is now. A clip already there writes nothing: the second move of a swap of
+    two neighbours is already done by the first."""
+    asked, now = _clips_asked("move_clip", ctx)
+    clip_id = _clip_asked("move_clip", args.clip, asked, now)
+    try:
+        index = _place(args.index, len(now), "place")
+    except ToolError as exc:
+        raise ToolError(f"move_clip: {exc}") from None
+    number = asked.index(clip_id) + 1
+    if now.index(clip_id) == index:
+        return MoveClipResult(op_ids=[], clip=number, clips=len(now), position=index + 1)
+    op = MoveClip(request_id=ctx.request_id, source=ctx.source, clip_id=clip_id, index=index)
+    return MoveClipResult(
+        op_ids=_write("move_clip", [op], ctx).op_ids,
+        clip=number,
+        clips=len(now),
+        position=index + 1,
+    )
+
+
+def remove_clip(args: RemoveClipArgs, ctx: ToolContext) -> ClipResult:
+    """Take a clip out of a multi-clip project, with every edit on it: a ``remove_clip`` op.
+    Undo brings the clip and its edits back. A project keeps one clip at least."""
+    asked, now = _clips_asked("remove_clip", ctx)
+    clip_id = _clip_asked("remove_clip", args.clip, asked, now)
+    number = asked.index(clip_id) + 1
+    if len(now) == 1:
+        raise ToolError(
+            f"remove_clip: clip {number} is the only one left, and a project keeps one clip "
+            "at least"
+        )
+    op = RemoveClip(request_id=ctx.request_id, source=ctx.source, clip_id=clip_id)
+    return ClipResult(op_ids=_write("remove_clip", [op], ctx).op_ids, clip=number, clips=len(now))

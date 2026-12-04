@@ -89,7 +89,9 @@ class Timeline(Protocol):
 
 def _scratch(timeline: Timeline | OpLog) -> OpLog:
     """A copy of the timeline's op log in memory, for the dry run."""
-    return OpLog(timeline.ops) if isinstance(timeline, OpLog) else timeline.log()
+    if isinstance(timeline, OpLog):
+        return OpLog(timeline.ops, clips=timeline.clips)
+    return timeline.log()
 
 
 def _ref_value(returns: Returns, result: Model) -> Any:
@@ -191,6 +193,7 @@ def execute_plan(
     source: Source = "agent",
     duration: float | None = None,
     clips: Sequence[tuple[float, float]] | None = None,
+    clip_ids: Sequence[str] | None = None,
     tracks: Sequence[Track] | None = None,
     transcript: "Transcript | None" = None,
     diarization: "Diarization | None" = None,
@@ -215,6 +218,8 @@ def execute_plan(
     ``topics`` reads the transcript for ``find_topic`` (F-21), the same way, and ``loudness``
     hears the video for ``find_silences`` (F-23). ``selection`` is the
     tracks the user pointed at (F-66): with it, ``selected_targets`` joins ``registry``.
+    ``clip_ids``: the clip order "clip 2" is counted in (``move_clip``, ``remove_clip``); by
+    default the timeline's order before the plan runs, so every call counts the same clips.
 
     ``screen_time`` (default: for the agent's requests, not for hand edits): the plan's time
     ranges are what the user sees, earlier cuts taken out. They're turned into source time
@@ -231,12 +236,16 @@ def execute_plan(
 
     scratch = _scratch(timeline)
     before = len(scratch)
+    start = scratch.state()
+    if clip_ids is None:
+        clip_ids = [c.clip_id for c in start.clips] or None
     ctx = ToolContext(
         request_id=request_id,
         source=source,
         log=scratch,
         duration=duration,
         clips=clips,
+        clip_ids=clip_ids,
         tracks=tracks,
         transcript=transcript,
         diarization=diarization,
@@ -246,7 +255,7 @@ def execute_plan(
         loudness=loudness,
     )
     screen = (
-        ScreenTime(scratch.state(), duration)
+        ScreenTime(start, duration)
         if (source == "agent" if screen_time is None else screen_time)
         else None
     )
@@ -380,6 +389,7 @@ def execute_request(
         commit=commit,
         duration=duration,
         clips=[(c.start, c.end) for c in state.clips] or None,
+        clip_ids=[c.clip_id for c in state.clips] or None,
         tracks=tracks,
         transcript=transcript,
         diarization=diarization,

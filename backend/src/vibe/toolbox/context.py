@@ -96,6 +96,11 @@ class ToolContext:
     clips: Sequence[tuple[float, float]] | None = None
     """A multi-clip project's clips (F-62), ``(start, end)`` in the same time as ``duration``,
     for ``resolve_time``'s "the second clip". ``None``: the video is one clip."""
+    clip_ids: Sequence[str] | None = None
+    """The same clips' ids, in the same order, as they were when the request was made, for
+    ``move_clip`` and ``remove_clip``: "clip 2" stays the clip the user called clip 2 for every
+    call of the request, even after an earlier call moved it ("swap clips 1 and 3" is two
+    moves). ``None``: read the order from ``log`` instead (a single call, e.g. the CLI)."""
     tracks: Sequence[Track] | None = None
     """Tracks from the analysis cache (stub: given by the caller; real: F-08 / F-10). ``None``
     means the video hasn't been analysed; ``[]`` means it was and nothing was found."""

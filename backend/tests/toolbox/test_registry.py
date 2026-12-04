@@ -30,6 +30,8 @@ def test_the_registry_has_the_planners_tools() -> None:
         "redo",
         "add_rule",
         "remove_rule",
+        "move_clip",
+        "remove_clip",
     }
 
 

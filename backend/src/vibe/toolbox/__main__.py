@@ -18,10 +18,11 @@ from pydantic import TypeAdapter, ValidationError
 from vibe.contract import OP_ADAPTER, History, Op, OpLog, TimelineState, Track, new_id
 from vibe.modules.topics import topic_judge
 from vibe.modules.transcribe import Transcript
-from vibe.storage import Storage, StorageError
+from vibe.storage import Project, Storage, StorageError
 from vibe.toolbox.context import LoudnessError, OpSink, ToolContext
 from vibe.toolbox.registry import TOOLS, call_tool
 from vibe.toolbox.spec import ToolError, ToolSpec
+from vibe.toolbox.tools import DRAWN_BOXES_BLOCK_CLIPS
 
 _TRACKS = TypeAdapter(list[Track])
 
@@ -45,9 +46,16 @@ EXAMPLES = {
     "unmute": '{"time_range": {"start": 12, "end": 15}}',
     "denoise": '{"time_range": {"start": 10, "end": 20}, "strength": 0.5}',
     "isolate_voice": '{"time_range": {"start": 10, "end": 20}, "strength": 0.8}',
+    "move_clip": '{"clip": 3, "index": 1}',
+    "remove_clip": '{"clip": -1}',
     "undo": '{"count": 3}',
     "redo": '{"count": "all"}',
 }
+
+
+CLIP_TOOLS = ("move_clip", "remove_clip")
+"""Clip changes (F-62). On a project with boxes drawn by hand they're refused, as in the API.
+The project's video is joined in the new order the next time the app plays it."""
 
 
 class CliError(Exception):
@@ -211,10 +219,13 @@ def _run(args: argparse.Namespace) -> str:
             f"{spec.name} is an edit tool: pass --log <timeline.jsonl> or --project <id>"
         )
     tool_args = _load_args(args.args)
+    timeline = _open_timeline(args) if spec.kind == "edit" else None  # query tools don't write
+    if spec.name in CLIP_TOOLS and isinstance(timeline, Project) and timeline.user_tracks():
+        raise CliError(DRAWN_BOXES_BLOCK_CLIPS)
     ctx = ToolContext(
         request_id=args.request_id or new_id("req"),
         source="user",
-        log=_open_timeline(args) if spec.kind == "edit" else None,  # query tools don't write
+        log=timeline,
         duration=args.duration,
         tracks=_load_tracks(args.tracks) if args.tracks is not None else None,
         transcript=_load_transcript(args.transcript) if args.transcript is not None else None,

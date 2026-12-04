@@ -1203,6 +1203,107 @@ describe('multi-clip projects (F-62)', () => {
     )
     expect(screen.getByLabelText('Request')).toBeInTheDocument()
   })
+
+  /** `joining()` with a chat that changes the clips the way the server would, and a count of
+   * the tracks reads. */
+  function chatting(change: {
+    send?: (j: ReturnType<typeof joining>) => Promise<unknown>
+    accept?: (j: ReturnType<typeof joining>) => Promise<unknown>
+    reply: string
+  }) {
+    const j = joining()
+    const getTracks = vi.fn(async () => ({ analysed: true, tracks: [] }))
+    let waiting = false
+    const api: ApiClient = {
+      ...j.api,
+      getTracks,
+      sendRequest: async () => {
+        if (change.send) await change.send(j)
+        waiting = Boolean(change.accept)
+        return {
+          request_id: 'r_clips',
+          status: change.accept ? ('preview' as const) : ('applied' as const),
+          reply: change.reply,
+          steps: [],
+        }
+      },
+      getPreview: async () =>
+        waiting
+          ? {
+              request_id: 'r_clips',
+              text: 'remove the first clip',
+              reply: change.reply,
+              steps: [],
+              state: await j.api.getState('prj_join'),
+              preview: { duration_before: 10, duration_after: 6, removed: [{ start: 0, end: 4 }] },
+            }
+          : null,
+      acceptPreview: async () => {
+        if (change.accept) await change.accept(j)
+        waiting = false
+        return { request_id: 'r_clips', status: 'applied' as const, reply: change.reply, steps: [] }
+      },
+    }
+    return { api, getTracks }
+  }
+
+  async function joinAndSend(text: string) {
+    pick('beach.mp4', 'party.mp4')
+    fireEvent.click(screen.getByRole('button', { name: 'Join 2 clips' }))
+    await screen.findByText('beach + 1 more', { selector: 'strong' })
+    await waitFor(() => expect(screen.getByLabelText('Request')).toBeEnabled())
+    fireEvent.change(screen.getByLabelText('Request'), { target: { value: text } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  }
+
+  test('a clip moved from chat loads the new order and reads the tracks again (F-62)', async () => {
+    const { api, getTracks } = chatting({
+      send: (j) => j.reorderClips('prj_join', ['clip_b', 'clip_a']),
+      reply: 'Moved clip 2 to the start.',
+    })
+    const { container } = render(<App api={api} />)
+    const reads = () => getTracks.mock.calls.length
+
+    await joinAndSend('move clip 2 to the start')
+    const before = { src: container.querySelector('video')?.getAttribute('src'), reads: reads() }
+
+    expect(await screen.findByText('Moved clip 2 to the start.')).toBeInTheDocument()
+    const lane = within(await screen.findByRole('list', { name: 'Clips' }))
+    expect(await lane.findByTitle('1. party.mp4: 0:00–0:06')).toBeInTheDocument()
+    await waitFor(() => expect(reads()).toBe(before.reads + 1))
+    const after = container.querySelector('video')?.getAttribute('src')
+    expect(after).toContain('order=')
+    expect(after).not.toEqual(before.src)
+  })
+
+  test('a chat edit that leaves the clips where they are keeps the tracks it has', async () => {
+    const { api, getTracks } = chatting({ reply: 'Muted 0:00–0:05.' })
+    render(<App api={api} />)
+
+    await joinAndSend('mute the first 5 seconds')
+    const reads = getTracks.mock.calls.length
+
+    expect(await screen.findByText('Muted 0:00–0:05.')).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByLabelText('Request')).toBeEnabled())
+    expect(getTracks.mock.calls.length).toBe(reads)
+  })
+
+  test('an applied clip removal from chat reads the tracks again (F-62)', async () => {
+    const { api, getTracks } = chatting({
+      accept: (j) => j.removeClip('prj_join', 'clip_a'),
+      reply: 'Removed clip 1, with every edit on it.',
+    })
+    render(<App api={api} />)
+
+    await joinAndSend('remove the first clip')
+    await screen.findByRole('group', { name: 'Preview of the proposed edit' })
+    const reads = getTracks.mock.calls.length
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+
+    const lane = within(await screen.findByRole('list', { name: 'Clips' }))
+    expect(await lane.findByTitle('1. party.mp4: 0:00–0:06')).toBeInTheDocument()
+    await waitFor(() => expect(getTracks.mock.calls.length).toBe(reads + 1))
+  })
 })
 
 describe('dry run 3: photos and the address', () => {

@@ -72,6 +72,7 @@ from vibe.agent import (
 from vibe.agent.describe import clock, describe, explain_failure
 from vibe.agent.heavy import needs_preview
 from vibe.agent.looks import is_generated_plan
+from vibe.agent.plan import CLIP_TOOLS
 from vibe.api.previews import (
     LookPreview,
     PreviewReply,
@@ -90,7 +91,6 @@ from vibe.contract import (
     TimelineState,
     Track,
     Undo,
-    fold,
     new_id,
 )
 from vibe.contract.common import EffectType, Model, Source
@@ -135,6 +135,7 @@ from vibe.storage import (
 )
 from vibe.toolbox import TOOLS, UI_TOOLS
 from vibe.toolbox.generated import APPLY_LOOK, LOOK_TOOLS
+from vibe.toolbox.tools import DRAWN_BOXES_BLOCK_CLIPS
 from vibe.video import FrameIndex, NoAudioStream, VideoError, VideoInfo, probe
 from vibe.video.clips import canvas, project_video, segment
 from vibe.video.join import MAX_CLIPS, JoinError, join_clips, render_clip
@@ -638,24 +639,25 @@ class ClipOrder(Model):
 def reorder_clips(project_id: str, body: ClipOrder, storage: StorageDep) -> ProjectDetail:
     """Put a multi-clip project's clips in a new order (F-62), before or after edits.
 
-    Written as ``move_clip`` ops in one request, so undo puts the old order back, and every edit
-    moves with its clip (D-032). The clips are joined in the new order now, which takes a while.
+    ``move_clip`` calls through the toolbox, as the user, in one request (the same tool the chat
+    uses), so undo puts the old order back, and every edit moves with its clip (D-032). The
+    clips are joined in the new order now, which takes a while.
     """
     with _one_request_at_a_time(project_id):
         project = _open(storage, project_id)
         current = _clips_in_play(project)
         if sorted(body.order) != sorted(current):
             raise HTTPException(status_code=400, detail="the order must list every clip once")
-        ops: list[Op] = []
-        request_id, order = new_id("r"), list(current)
+        calls: list[ToolCall] = []
+        order = list(current)
         for index, clip_id in enumerate(body.order):
             if order[index] != clip_id:
-                ops.append(
-                    MoveClip(request_id=request_id, source="user", clip_id=clip_id, index=index)
-                )
+                # Numbered as before the request, like every call of a chat request.
+                args = {"clip": current.index(clip_id) + 1, "index": index + 1}
+                calls.append(ToolCall(step_id=f"s{len(calls) + 1}", tool="move_clip", args=args))
                 order.remove(clip_id)
                 order.insert(index, clip_id)
-        return _apply_clip_ops(storage, project, ops)
+        return _change_clips(storage, project, calls)
 
 
 @router.post("/{project_id}/clips", status_code=201)
@@ -681,6 +683,8 @@ def add_clip(
         if index is not None and index > len(current):
             raise HTTPException(status_code=400, detail=f"index {index} is past the last clip")
         _refuse_while_waiting(project, "before adding a clip")
+        if (blocked := _clips_blocked(project)) is not None:
+            raise HTTPException(status_code=400, detail=blocked)
         with tempfile.TemporaryDirectory(prefix="vibe-clip-") as tmp:
             path, _ = _prepare_upload(file, Path(tmp) / "clip")
             seg = Path(tmp) / "segment.mp4"
@@ -710,19 +714,23 @@ def add_clip(
         except (OSError, StorageError, ValidationError) as e:
             logger.exception("recording a clip of project %s failed", project.id)
             raise HTTPException(status_code=500, detail="couldn't store the clip") from e
-        return _apply_clip_ops(storage, project, [op])
+        _write_clip_ops_or_fail(storage, project, [op])
+        return get_project(project.id, storage)
 
 
 @router.delete("/{project_id}/clips/{clip_id}")
 def remove_clip(project_id: str, clip_id: str, storage: StorageDep) -> ProjectDetail:
-    """Take a clip out of a multi-clip project, with every edit on it. A ``remove_clip`` op:
-    undo brings the clip and its edits back. A project keeps one clip at least (400)."""
+    """Take a clip out of a multi-clip project, with every edit on it: ``remove_clip`` through
+    the toolbox, as the user (the chat's tool too). Undo brings the clip and its edits back. A
+    project keeps one clip at least (400)."""
     with _one_request_at_a_time(project_id):
         project = _open(storage, project_id)
-        if clip_id not in _clips_in_play(project):
+        current = _clips_in_play(project)
+        if clip_id not in current:
             raise HTTPException(status_code=404, detail="no such clip in this project")
-        op = RemoveClip(request_id=new_id("r"), source="user", clip_id=clip_id)
-        return _apply_clip_ops(storage, project, [op])
+        args = {"clip": current.index(clip_id) + 1}
+        call = ToolCall(step_id="s1", tool="remove_clip", args=args)
+        return _change_clips(storage, project, [call])
 
 
 def _clips_in_play(project: Project) -> list[str]:
@@ -733,33 +741,95 @@ def _clips_in_play(project: Project) -> list[str]:
     return clips
 
 
-def _apply_clip_ops(storage: Storage, project: Project, ops: list[Op]) -> ProjectDetail:
-    """Join the clips in the order ``ops`` make, then write ``ops`` as one request.
-
-    Joined first, so a join that fails leaves the timeline as it was. Refused (400) while the
-    project has boxes drawn by hand: those are in project time and don't move with clips yet,
-    so a mask on one would land on the wrong footage (fail closed).
-    """
-    if ops:
+def _change_clips(storage: Storage, project: Project, calls: list[ToolCall]) -> ProjectDetail:
+    """Run the clip routes' toolbox calls as one request by the user, and write their ops
+    through ``_write_ops`` (joined first, refused while there are drawn boxes)."""
+    if calls:
         _refuse_while_waiting(project, "before changing the clips")
-        if project.user_tracks():
-            raise HTTPException(
-                status_code=400,
-                detail="this project has boxes drawn by hand, which don't move with clips yet; "
-                "remove them first",
+        if (blocked := _clips_blocked(project)) is not None:
+            raise HTTPException(status_code=400, detail=blocked)
+        try:
+            done = execute_plan(
+                Plan(calls=tuple(calls)),
+                project,
+                request_id=new_id("r"),
+                source="user",
+                registry=TOOLS,
+                commit=False,
             )
+        except (OSError, ValueError) as e:  # an unreadable timeline
+            logger.exception("changing the clips of project %s failed", project.id)
+            raise HTTPException(status_code=500, detail="couldn't change the clips") from e
+        if not done.ok:
+            reason = (done.error or "the change was refused").removeprefix(
+                f"{done.steps[-1].tool}: "
+            )
+            raise HTTPException(status_code=400, detail=reason)
+        _write_clip_ops_or_fail(storage, project, list(done.ops))
+    return get_project(project.id, storage)
+
+
+def _write_clip_ops_or_fail(storage: Storage, project: Project, ops: list[Op]) -> None:
+    """``_write_ops`` for the clip routes: its refusals as HTTP errors."""
+    try:
+        _write_ops(storage, project, ops)
+    except ClipsRefused as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    except ClipsNotJoined as e:
+        raise HTTPException(status_code=500, detail="couldn't join this project's clips") from e
+    except (OSError, ValueError) as e:
+        logger.exception("writing clip ops of project %s failed", project.id)
+        raise HTTPException(status_code=500, detail="couldn't change the clips") from e
+
+
+# --- Writing a request's ops: one place for the clip safeguards (F-62, D-032) ---------------
+
+
+class ClipsRefused(Exception):
+    """Ops that change the clips can't be written now; the message says why, for the user."""
+
+
+class ClipsNotJoined(Exception):
+    """The clips couldn't be joined in the order the ops make. Nothing was written."""
+
+
+def _clips_blocked(project: Project) -> str | None:
+    """Why the clips can't move or go now, or None: boxes drawn by hand are in project time
+    and don't move with clips yet, so a mask on one would land on the wrong footage (fail
+    closed). The clip routes, a chat request and an accepted preview all ask this."""
+    return DRAWN_BOXES_BLOCK_CLIPS if project.user_tracks() else None
+
+
+def _changes_clips(ops: list[Op]) -> bool:
+    return any(isinstance(op, AddClip | MoveClip | RemoveClip) for op in ops)
+
+
+def _write_ops(storage: Storage, project: Project, ops: list[Op]) -> None:
+    """Write one request's ops as one batch, whoever made them (a chat request, an accepted
+    preview, a clip route).
+
+    Ops that change the clips (F-62) are checked first, then the clips are joined in the order
+    they make, and only then are the ops written: a refusal or a join that fails leaves the
+    timeline exactly as it was, never half-written. Raises ``ClipsRefused`` (drawn boxes, or an
+    op the contract refuses) or ``ClipsNotJoined``; ``OSError`` / ``ValueError`` when the
+    project's files can't be written.
+    """
+    if not ops:
+        return
+    if _changes_clips(ops):
+        if (blocked := _clips_blocked(project)) is not None:
+            raise ClipsRefused(blocked)
         log = project.log()
         try:
             log.append_many(ops)
         except ContractError as e:
-            raise HTTPException(status_code=400, detail=str(e)) from e
-        _video(storage, project, log.state())
+            raise ClipsRefused(str(e)) from e
         try:
-            project.append_many(ops)
-        except (OSError, ValueError) as e:
-            logger.exception("writing clip ops of project %s failed", project.id)
-            raise HTTPException(status_code=500, detail="couldn't change the clips") from e
-    return get_project(project.id, storage)
+            project_video(storage, project, log.state())
+        except (JoinError, VideoError, OSError, StorageError) as e:
+            logger.exception("joining the clips of project %s failed", project.id)
+            raise ClipsNotJoined(str(e)) from e
+    project.append_many(ops)
 
 
 @router.post("/{project_id}/requests")
@@ -857,6 +927,8 @@ def _plan_and_run(
         ) from e
     if isinstance(result, Clarify):
         return ChatReply(request_id=request_id, status="clarify", reply=result.question)
+    if any(c.tool in CLIP_TOOLS for c in result.calls) and (why := _clips_blocked(project)):
+        return ChatReply(request_id=request_id, status="clarify", reply=_unchanged(why))
     if is_generated_plan(result):  # before needs_preview: the code is written first
         return _generated_look(storage, project, result, request_id, text)
     if needs_preview(result):
@@ -971,7 +1043,7 @@ def _generated_look(
     shown = min(LOOK_PREVIEW_SECONDS, round(frames / float(_probe(storage, project).fps), 1))
     length = "1 second" if shown == 1 else f"{shown:g} seconds"
     # Everything that can fail comes before the save, so a failure never leaves one waiting.
-    summary = summarise(fold(log.ops), after, _probe(storage, project).duration)
+    summary = summarise(log.state(), after, _probe(storage, project).duration)
     try:
         project.set_pending(
             pending.model_copy(update={"ops": comparable(done.ops), "look_preview": name})
@@ -1685,7 +1757,7 @@ def get_preview(project_id: str, storage: StorageDep) -> PreviewReply | None:
         return None
     duration = _probe(storage, project).duration
     log = project.log()
-    before = fold(log.ops)
+    before = log.state()
     try:
         done, plan = _dry_run(storage, project, pending)
     except PreviewProblem as e:
@@ -1745,7 +1817,11 @@ def _accept(storage: Storage, project: Project, pending: PendingPreview) -> Chat
         if (why := _check_looks(project, after)) is not None:
             return refused(f"I couldn't apply this look: {why}. Nothing was changed.", steps)
     try:
-        project.append_many(done.ops)  # the very ops the dry run showed, as one batch
+        _write_ops(storage, project, list(done.ops))  # the very ops the dry run showed, at once
+    except ClipsRefused as e:
+        return refused(_unchanged(str(e)), steps)
+    except ClipsNotJoined:
+        return refused(CLIPS_NOT_JOINED, steps)
     except (OSError, ValueError) as e:
         logger.exception("applying the preview %s on %s failed", pending.request_id, project.id)
         raise HTTPException(
@@ -1873,9 +1949,30 @@ def _run(
     request_id: str,
     selection: list[str] | None = None,
 ) -> ChatReply:
-    """Run a plan and say what happened. Only a plan whose ops were written is ``applied``."""
+    """Run a plan and say what happened. Only a plan whose ops were written is ``applied``.
+
+    The plan runs on a copy first and its ops are written through ``_write_ops``, so a clip
+    change (F-62) is joined before anything is written."""
     try:
-        done = execute_request(storage, project, plan, request_id, selection=selection)
+        done = execute_request(
+            storage, project, plan, request_id, commit=False, selection=selection
+        )
+        if done.ok:
+            _write_ops(storage, project, list(done.ops))
+    except ClipsRefused as e:
+        return ChatReply(
+            request_id=request_id,
+            status="clarify",
+            reply=_unchanged(str(e)),
+            steps=list(done.steps),
+        )
+    except ClipsNotJoined:
+        return ChatReply(
+            request_id=request_id,
+            status="not_applied",
+            reply=CLIPS_NOT_JOINED,
+            steps=list(done.steps),
+        )
     except (PlanError, VideoError, OSError, ValueError) as e:
         # A missing video, an unreadable timeline, a failed write: not the user's fault.
         logger.exception("running %s on project %s failed", request_id, project.id)
@@ -1886,11 +1983,41 @@ def _run(
     status: ReplyStatus = "not_applied"
     if done.ok and done.ops:
         status, text = "applied", describe(plan, done)
-    elif done.ok:  # no tool does this today; never report an edit that wrote nothing
+    elif done.ok and any(c.tool in CLIP_TOOLS for c in plan.calls):
+        text = f"{describe(plan, done)} Nothing was changed."  # "Clip 1 is already at the start."
+    elif done.ok:  # never report an edit that wrote nothing
         text = "That changes nothing, so nothing was written."
+    elif (question := _clip_question(done)) is not None:
+        return ChatReply(
+            request_id=request_id, status="clarify", reply=question, steps=list(done.steps)
+        )
     else:
         text = explain_failure(plan, done)
     return ChatReply(request_id=request_id, status=status, reply=text, steps=list(done.steps))
+
+
+CLIPS_NOT_JOINED = (
+    "I couldn't put the clips together in that order, so nothing was changed. Try again; if it "
+    "fails again, the project's clip files may be missing."
+)
+
+
+def _unchanged(reason: str) -> str:
+    """A tool's or a safeguard's reason as a reply: "This project has ... Nothing was changed."."""
+    reason = reason.strip()
+    if reason[-1] not in ".?!":
+        reason += "."
+    return f"{reason[:1].upper()}{reason[1:]} Nothing was changed."
+
+
+def _clip_question(done: Execution) -> str | None:
+    """A refused clip change (F-62: a clip the project doesn't have, a project that is one
+    video) as a question's reply, or None for any other refusal. The planner can't know the
+    clips, so the toolbox finds out, and the user is asked to say it again."""
+    step = done.steps[-1]
+    if step.tool not in CLIP_TOOLS:
+        return None
+    return _unchanged((done.error or "that clip change was refused").removeprefix(f"{step.tool}: "))
 
 
 class PreviewProblem(Exception):
@@ -2017,14 +2144,15 @@ def _propose(
             status_code=500, detail="couldn't plan this request. Nothing was changed."
         ) from e
     if not done.ok:
+        question = _clip_question(done)
         return ChatReply(
             request_id=request_id,
-            status="not_applied",
-            reply=explain_failure(plan, done),
+            status="not_applied" if question is None else "clarify",
+            reply=explain_failure(plan, done) if question is None else question,
             steps=list(done.steps),
         )
     log = project.log()
-    before, after = fold(log.ops), candidate_state(log, done.ops)
+    before, after = log.state(), candidate_state(log, done.ops)
     if before == after:  # e.g. cutting what is already cut: nothing to look at or apply
         return ChatReply(
             request_id=request_id,
