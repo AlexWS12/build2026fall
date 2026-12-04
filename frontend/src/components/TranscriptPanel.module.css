@@ -66,3 +66,18 @@
 .downloads a {
   color: var(--muted);
 }
+
+/* A line the cuts took out (dry run 3, bug 4): still listed, but plainly not in the video. */
+.cut {
+  color: var(--faint);
+  text-decoration: line-through;
+}
+
+.visuallyHidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

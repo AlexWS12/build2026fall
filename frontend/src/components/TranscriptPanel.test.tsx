@@ -1,6 +1,6 @@
 import { render, screen } from '@testing-library/react'
 import { expect, test } from 'vitest'
-import type { Diarization, Transcript } from '../api/types'
+import type { Diarization, TimelineState, Transcript } from '../api/types'
 import { TranscriptPanel } from './TranscriptPanel'
 
 const transcript: Transcript = {
@@ -43,4 +43,35 @@ test('without speaker turns the lines are as before', () => {
   panel(null)
   const lines = screen.getAllByRole('listitem').map((li) => li.textContent)
   expect(lines).toEqual(['0:01.00 Hi, thanks for coming.', '0:04.00 Glad to be here.'])
+})
+
+test('after cuts the times read on screen and a line cut out is struck through (dry run 3)', () => {
+  // 0:00-0:03 cut in two pieces: all of the first line, and the second starts at 0:01 on screen.
+  const state: TimelineState = {
+    schema_version: 1,
+    masks: {},
+    reviewed: {},
+    cuts: [
+      { start: 0, end: 0.5 },
+      { start: 0.5, end: 3 },
+    ],
+    mutes: [],
+    audio_filters: [],
+    rules: [],
+  }
+  render(
+    <TranscriptPanel
+      transcript={transcript}
+      state={state}
+      disabled={false}
+      busy={false}
+      error={null}
+      onTranscribe={() => {}}
+    />,
+  )
+  const [first, second] = screen.getAllByRole('listitem')
+  expect(first.textContent).toBe('0:00.00 (cut) Hi, thanks for coming.')
+  expect(first).toHaveAttribute('title', 'Cut: not in the edited video')
+  expect(second.textContent).toBe('0:01.00 Glad to be here.')
+  expect(second).not.toHaveAttribute('title')
 })

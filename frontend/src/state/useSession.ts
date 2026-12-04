@@ -27,6 +27,21 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 
 const HASH_PREFIX = '#/p/'
 
+/** A photo the server turns into a one-frame video (F-60): by its type, or its name when the
+ * browser gives no type. */
+const isPhoto = (file: File) =>
+  file.type.startsWith('image/') || /\.(jpe?g|png|webp)$/i.test(file.name)
+
+/** The project id in an address's hash (`#/p/<id>`), or null when it names none. */
+function projectInHash(hash: string): string | null {
+  if (!hash.startsWith(HASH_PREFIX)) return null
+  try {
+    return decodeURIComponent(hash.slice(HASH_PREFIX.length)) || null
+  } catch {
+    return null // a malformed escape: not a project anyone can open
+  }
+}
+
 /** After an edit the server only allows while nothing waits (it answers 409 otherwise). */
 const NOTHING_WAITING: PendingData = { pending: null, pendingError: null }
 
@@ -231,10 +246,14 @@ export function useSession(api: ApiClient): { session: Session; commands: Sessio
         let loaded: Snapshot
         try {
           const created = await api.createProject(files)
-          // One file: the player plays it locally, no need to download what was just uploaded.
-          // Several were joined on the server, so the player plays the joined video from there.
+          // One video: the player plays it locally, no need to download what was just uploaded.
+          // Several were joined on the server, and a photo became a one-frame video there
+          // (F-60), so the player plays the server's video: a browser can't play a PNG as a
+          // video (dry run 3, bug 3).
           loaded = await snapshot(created.project_id, () =>
-            files.length === 1 ? URL.createObjectURL(files[0]) : joinedUrl(created),
+            files.length === 1 && !isPhoto(files[0])
+              ? URL.createObjectURL(files[0])
+              : joinedUrl(created) || URL.createObjectURL(files[0]),
           )
         } catch (error) {
           dispatch({ type: 'open_failed', message: `Upload failed: ${errorText(error)}` })
@@ -438,15 +457,44 @@ export function useSession(api: ApiClient): { session: Session; commands: Sessio
   }, [api, openId])
 
   useEffect(() => {
-    const { hash } = window.location
-    if (!hash.startsWith(HASH_PREFIX)) return
-    const id = decodeURIComponent(hash.slice(HASH_PREFIX.length))
+    const id = projectInHash(window.location.hash)
     if (!id) return
     void commands.open(id).then(() => {
       // A project that's gone shouldn't be retried on every reload.
       if (current.current.status !== 'open') window.history.replaceState(null, '', ' ')
     })
   }, [commands])
+
+  // The address changed by hand, a link or Back (dry run 3, bug 9): open the project it names,
+  // or go back to the start screen when it names none. Our own replaceState calls don't fire
+  // this. When the change can't happen (busy, or the project is gone), the address goes back
+  // to what's on screen, so it never names a project that isn't shown.
+  useEffect(() => {
+    const shownId = () =>
+      current.current.status === 'open' ? current.current.project.detail.info.project_id : null
+    const putBack = () => {
+      const id = shownId()
+      window.history.replaceState(
+        null,
+        '',
+        id && api.videoUrl(id) ? `${HASH_PREFIX}${encodeURIComponent(id)}` : ' ',
+      )
+    }
+    function onHashChange() {
+      const id = projectInHash(window.location.hash)
+      if (id === shownId()) return
+      if (id) {
+        void commands.open(id).then(() => {
+          if (shownId() !== id && current.current.status !== 'opening') putBack()
+        })
+      } else {
+        commands.close()
+        if (shownId() !== null) putBack()
+      }
+    }
+    window.addEventListener('hashchange', onHashChange)
+    return () => window.removeEventListener('hashchange', onHashChange)
+  }, [api, commands])
 
   return { session, commands }
 }

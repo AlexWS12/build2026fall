@@ -157,7 +157,7 @@ function App({ api = defaultClient }: { api?: ApiClient }) {
           <Logo size={26} />
         </button>
         <span className={styles.rule} aria-hidden="true" />
-        <strong className={styles.name}>{info.name}</strong>
+        <strong className={styles.name}>{shownName(info, project.timeline)}</strong>
         {video.duration > 0 && (
           <span className={styles.meta}>
             {formatTime(video.duration)} · {video.width}×{video.height}
@@ -256,6 +256,7 @@ function App({ api = defaultClient }: { api?: ApiClient }) {
             undone={undone}
             focusedRequest={focusedRequest}
             selection={project.selection}
+            state={shown}
             onClearSelection={() => commands.select(null)}
             onSend={commands.send}
             onFocusRequest={setFocusedRequest}
@@ -275,6 +276,7 @@ function App({ api = defaultClient }: { api?: ApiClient }) {
             className={styles.sidePanel}
             transcript={project.transcript}
             speakers={speakers}
+            state={shown}
             // The server holds the project busy while Whisper runs, like any other activity.
             disabled={!canSend(session)}
             busy={project.activity.kind === 'transcribing'}
@@ -322,6 +324,19 @@ function speakersInPlay(
   if (!speakers || !timeline.clips?.length) return speakers
   const made = (info.clips ?? []).map((c) => c.clip_id).join(',')
   return timeline.clips.map((c) => c.clip_id).join(',') === made ? speakers : null
+}
+
+/**
+ * The project's name in the header. A joined project's name is made by the server when it's
+ * created ("beach + 2 more"), so after a clip is added, removed or undone the count is redone
+ * from the clips there are now (dry run 3, bug 10). A name the user gave stays as it is.
+ */
+function shownName(info: ProjectInfo, timeline: TimelineState): string {
+  const count = timeline.clips?.length
+  const made = /^(.*) \+ \d+ more$/.exec(info.name)
+  const first = info.clips?.[0]?.video.original_name
+  if (!count || !made || !first || first.replace(/\.[^.]*$/, '') !== made[1]) return info.name
+  return count > 1 ? `${made[1]} + ${count - 1} more` : made[1]
 }
 
 /** The Clips lane: the clips in the timeline's current order, named by their files. */

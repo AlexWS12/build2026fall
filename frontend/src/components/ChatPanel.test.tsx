@@ -35,3 +35,12 @@ test('a click reads as what you clicked', () => {
   panel({ selection: { t: 3, point: [0.5, 0.5] } })
   expect(screen.getByRole('status')).toHaveTextContent('Pointing at what you clicked at 0:03')
 })
+
+test('after cuts the pointed-at time reads on screen, as the player clock does (dry run 3)', () => {
+  const cut = { schema_version: 1, masks: {}, reviewed: {}, mutes: [], audio_filters: [], rules: [] }
+  panel({
+    selection: { t: 6, point: [0.5, 0.5] },
+    state: { ...cut, cuts: [{ start: 1, end: 2 }] },
+  })
+  expect(screen.getByRole('status')).toHaveTextContent('Pointing at what you clicked at 0:05')
+})

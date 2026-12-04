@@ -98,8 +98,9 @@ describe('App shell', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Transcribe' }))
 
     const segments = within(await screen.findByRole('list', { name: 'Transcript segments' }))
-    expect(segments.getByText('0:01.20')).toBeInTheDocument()
-    expect(segments.getByText(/Hello there\./)).toBeInTheDocument()
+    // The mock's timeline cuts 0:00-0:05, so the line at 1.2 s is cut: on screen at 0:00, struck.
+    expect(segments.getByText('0:00.00')).toBeInTheDocument()
+    expect(segments.getByText(/Hello there\./)).toHaveAttribute('title', 'Cut: not in the edited video')
   })
 
   test('a failed transcription shows an error', async () => {
@@ -1052,6 +1053,36 @@ describe('multi-clip projects (F-62)', () => {
     expect(await lane.findByTitle('1. party.mp4: 0:00–0:06')).toBeInTheDocument()
   })
 
+  test('the header counts the clips there are now, after one is added (dry run 3)', async () => {
+    const { api, addClip } = joining()
+    render(<App api={api} />)
+    pick('beach.mp4', 'party.mp4')
+    fireEvent.click(screen.getByRole('button', { name: 'Join 2 clips' }))
+    await screen.findByText('beach + 1 more', { selector: 'strong' })
+
+    fireEvent.change(screen.getByLabelText('Add a clip'), {
+      target: { files: [new File(['x'], 'sunset.mp4', { type: 'video/mp4' })] },
+    })
+    await waitFor(() => expect(addClip).toHaveBeenCalledTimes(1))
+    expect(await screen.findByText('beach + 2 more', { selector: 'strong' })).toBeInTheDocument()
+  })
+
+  test('a name the user gave stays as it is when clips change', async () => {
+    const { api } = joining()
+    const detail = await api.getProject('prj_join')
+    render(
+      <App
+        api={{
+          ...api,
+          getProject: async () => ({ ...detail, info: { ...detail.info, name: 'Trip + 9 more' } }),
+        }}
+      />,
+    )
+    pick('beach.mp4', 'party.mp4')
+    fireEvent.click(screen.getByRole('button', { name: 'Join 2 clips' }))
+    expect(await screen.findByText('Trip + 9 more', { selector: 'strong' })).toBeInTheDocument()
+  })
+
   test("a refused reorder says why and keeps the project open", async () => {
     const { api } = joining({
       reorderClips: () => Promise.reject(new ApiError(400, 'this project has boxes drawn by hand')),
@@ -1067,5 +1098,87 @@ describe('multi-clip projects (F-62)', () => {
       "Couldn't reorder the clips: this project has boxes drawn by hand",
     )
     expect(screen.getByLabelText('Request')).toBeInTheDocument()
+  })
+})
+
+describe('dry run 3: photos and the address', () => {
+  beforeEach(() => window.history.replaceState(null, '', ' '))
+  afterEach(() => window.history.replaceState(null, '', ' '))
+
+  test("a photo plays the server's one-frame video right after upload, not the picture", async () => {
+    const api: ApiClient = { ...mock(), videoUrl: (id) => `/api/projects/${id}/video` }
+    const { container } = render(<App api={api} />)
+    fireEvent.change(screen.getByLabelText('Video file'), {
+      target: { files: [new File(['png'], 'photo.png', { type: 'image/png' })] },
+    })
+    await opened('photo')
+    expect(container.querySelector('video')?.getAttribute('src')).toMatch(
+      /^\/api\/projects\/prj_mock\/video/,
+    )
+  })
+
+  test('a video still plays from this browser right after upload', async () => {
+    const api: ApiClient = { ...mock(), videoUrl: (id) => `/api/projects/${id}/video` }
+    const { container } = render(<App api={api} />)
+    upload()
+    await opened()
+    expect(container.querySelector('video')?.getAttribute('src')).toMatch(/^blob:/)
+  })
+
+  /** A backend with two projects it can serve again. */
+  function two(): ApiClient {
+    const info = (id: string, name: string) => ({
+      storage_version: 1,
+      project_id: id,
+      name,
+      created_at: '2026-12-04T00:00:00Z',
+      video: { sha256: 'b'.repeat(64), ext: '.mp4', original_name: `${name}.mp4` },
+    })
+    const all: Record<string, ReturnType<typeof info>> = {
+      prj_a: info('prj_a', 'alpha'),
+      prj_b: info('prj_b', 'bravo'),
+    }
+    return {
+      ...mock(),
+      getProject: async (id) => {
+        if (!all[id]) throw new ApiError(404, `no project '${id}'`)
+        return {
+          info: all[id],
+          video: { duration: 10, width: 640, height: 360, fps: 30, has_audio: true },
+          analysed: true,
+        }
+      },
+      getTracks: async () => ({ analysed: true, tracks: [] }),
+      videoUrl: (id) => `/api/projects/${id}/video`,
+    }
+  }
+
+  const goTo = (hash: string) => {
+    window.history.replaceState(null, '', hash)
+    window.dispatchEvent(new HashChangeEvent('hashchange'))
+  }
+
+  test('changing the address opens the project it names, or goes back to the start screen', async () => {
+    render(<App api={two()} />)
+    goTo('#/p/prj_a')
+    await screen.findByText('alpha', { selector: 'strong' })
+
+    goTo('#/p/prj_b')
+    await screen.findByText('bravo', { selector: 'strong' })
+    expect(screen.queryByText('alpha', { selector: 'strong' })).toBeNull()
+
+    goTo(' ')
+    expect(await screen.findByRole('heading', { level: 1 })).toHaveTextContent('Say the edit.')
+  })
+
+  test('an address naming a project that is gone keeps the open one, and the address follows it', async () => {
+    render(<App api={two()} />)
+    goTo('#/p/prj_b')
+    await screen.findByText('bravo', { selector: 'strong' })
+
+    goTo('#/p/prj_gone')
+    expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't open the project")
+    expect(screen.getByText('bravo', { selector: 'strong' })).toBeInTheDocument()
+    await waitFor(() => expect(window.location.hash).toBe('#/p/prj_b'))
   })
 })

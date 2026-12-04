@@ -351,3 +351,27 @@
   box-shadow: 0 0 0 1px rgb(0 0 0 / 0.5);
   pointer-events: none;
 }
+
+/* F-61 subtitles, drawn by the player above the masks (dry run 3, bug 2): the browser's own
+   caption sits inside the <video>, under the blur. Bottom-centred, above the native controls,
+   and clicks go through to whatever is under it. */
+.captions {
+  position: absolute;
+  left: 5%;
+  right: 5%;
+  bottom: max(9%, 44px);
+  text-align: center;
+  pointer-events: none;
+}
+
+.captions span {
+  padding: 0.12em 0.5em;
+  border-radius: 4px;
+  background: rgb(0 0 0 / 0.78);
+  color: #fff;
+  font-size: clamp(13px, 2.4cqw, 26px);
+  line-height: 1.45;
+  white-space: pre-line;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
