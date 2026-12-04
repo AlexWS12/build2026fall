@@ -3,8 +3,8 @@ author: alex
 date: 2026-12-04
 branch: alex/f62-clips-from-chat
 features: [F-62]
-base: untagged @ 7f6ec1c
-head: eea57d1 (the code; this note is the commit after it)
+base: untagged @ f4fdd92
+head: 13336cf (the code; this note is the commit after it)
 status: ready for review
 ---
 
@@ -57,7 +57,7 @@ Heads-up for the team (alex as lead; the team is inactive today, so this note an
   - The video and the Clips lane already followed the new timeline: the player's address carries the clip order.
 
 ## How to check it
-- `cd backend && uv run ruff check && uv run ruff format --check && uv run pytest`: **3943 passed, 10 skipped** (2026-12-04, Windows 11, no GPU, stub backend, rebased on `origin/main` @ 7f6ec1c). `python -m vibe.api --check` and `python -m vibe.contract --check` are clean.
+- `cd backend && uv run ruff check && uv run ruff format --check && uv run pytest`: **4013 passed, 10 skipped** (2026-12-04, Windows 11, no GPU, stub backend, rebased on `origin/main` @ f4fdd92). `python -m vibe.api --check` and `python -m vibe.contract --check` are clean.
   - New: `tests/toolbox/test_clip_tools.py`, `tests/agent/test_clip_requests.py`, and the "Clip changes from chat" section of `tests/test_api_clips.py`. That section covers move + undo, swap + one undo, remove preview → accept → undo, reject, out-of-range and single-video clarify, drawn boxes from chat and on accept, a failed join, the Clips lane routes writing through the tools, "add a clip", and the cut preview after a move.
 - `cd frontend && npm run gen:api` (no diff), `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`: clean; **333 passed**. New App tests:
   - a chat move reloads the video in the new order and reads the tracks again;
