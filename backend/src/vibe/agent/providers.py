@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from time import perf_counter
 from typing import Any, Protocol
 
-from vibe.agent.planner import LlmError
+from vibe.agent.planner import LlmError, LlmUnreachable
 
 TIMEOUT_SECONDS = 120.0
 MAX_RETRIES = 0
@@ -371,6 +371,8 @@ class OllamaProvider:
         import httpx
 
         self._errors = httpx.HTTPError
+        # Nothing listening, or no answer to the connection: the server isn't running.
+        self._unreachable = (httpx.ConnectError, httpx.ConnectTimeout)
         self.host = host or os.environ.get("OLLAMA_HOST", "http://localhost:11434")
         self.http = httpx.Client(base_url=self.host, timeout=TIMEOUT_SECONDS * 3)
         self.model = model
@@ -395,6 +397,11 @@ class OllamaProvider:
         try:
             response = self.http.post("/api/chat", json=body)
             response.raise_for_status()
+        except self._unreachable as exc:
+            raise LlmUnreachable(
+                f"{self.name}: nothing answered at {self.host}: {exc}",
+                server="the local model (Ollama)",
+            ) from exc
         except self._errors as exc:
             raise provider_error(self.name, exc) from exc
         seconds = perf_counter() - start

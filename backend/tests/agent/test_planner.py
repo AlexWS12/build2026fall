@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from vibe.agent import Clarify, LlmError, Plan, PlanError, Turn, plan_request, validate_plan
-from vibe.agent.planner import HISTORY_TURNS
+from vibe.agent.planner import HISTORY_TURNS, LlmUnreachable
 from vibe.toolbox import TOOLS, ToolSpec
 
 REQUEST_SET = json.loads((Path(__file__).parent / "requests_draft.json").read_text())["requests"]
@@ -223,6 +223,31 @@ def test_llm_error_gives_clarify_and_is_logged(caplog: pytest.LogCaptureFixture)
     assert isinstance(result, Clarify)
     assert result.reason == "LLM call failed"
     assert "provider is down" in caplog.text
+
+
+class UnreachableLlm:
+    def plan(
+        self,
+        request: str,
+        tools: Mapping[str, ToolSpec],
+        error: str | None,
+        history: Sequence[Turn] = (),
+    ) -> Mapping[str, Any]:
+        raise LlmUnreachable("ollama:x: connection refused", server="the local model (Ollama)")
+
+
+def test_a_model_server_that_isnt_answering_is_named_in_the_reply() -> None:
+    """Dry run 3, bug 7: Ollama down gave "I couldn't plan that right now" with no reason."""
+    result = plan_request("make it better", llm=UnreachableLlm())
+
+    assert isinstance(result, Clarify)
+    assert result.reason == "LLM call failed"
+    assert result.question.startswith("The local model (Ollama) isn't answering")
+    assert "Settings" in result.question
+
+
+def test_templates_still_plan_when_the_model_server_is_down() -> None:
+    assert isinstance(plan_request("blur faces", llm=UnreachableLlm()), Plan)
 
 
 def test_clarify_reason_keeps_both_llm_failures() -> None:
