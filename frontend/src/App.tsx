@@ -206,6 +206,7 @@ function App({ api = defaultClient }: { api?: ApiClient }) {
             tracks={project.tracks}
             onUndo={commands.undo}
             onRedo={commands.redo}
+            canBurnCaptions={Boolean(project.transcript?.segments.length)}
             onExport={commands.exportVideo}
           />
           {settingsButton}

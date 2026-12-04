@@ -7,6 +7,7 @@
 ``audit_masks`` says how far to trust each mask's box, with or without a render.
 ``review_queue`` lists the stretches of it a person should check (F-41).
 ``make_cues`` cuts a transcript into caption cues, ``to_srt`` / ``to_vtt`` write them (F-61).
+``CaptionBurner`` draws those cues onto frames (``export(..., captions=cues)`` burns them in).
 """
 
 from vibe.render.audio import (
@@ -16,6 +17,7 @@ from vibe.render.audio import (
     render_audio,
     resolve_speaker_mutes,
 )
+from vibe.render.burn import CaptionBurner
 from vibe.render.captions import CaptionLimits, Cue, cue_at, make_cues, to_srt, to_vtt
 from vibe.render.errors import NothingToRender, RenderError, UnsupportedEdit
 from vibe.render.export import RenderResult, export
@@ -30,6 +32,7 @@ from vibe.render.mask_report import MaskAudit, audit_masks
 from vibe.render.review import ReviewItem, ReviewQueue, review_queue
 
 __all__ = [
+    "CaptionBurner",
     "CaptionLimits",
     "Cue",
     "FrameRenderer",

@@ -94,8 +94,11 @@ export interface ApiClient {
   redo(projectId: string): Promise<HistoryReply>
   /** Find and track people, faces and plates in the video (slow the first time). */
   analyse(projectId: string): Promise<AnalysisReply>
-  /** Render the timeline to a new file. */
-  exportVideo(projectId: string): Promise<ExportReply>
+  /**
+   * Render the timeline to a new file. `burnCaptions` draws the captions (F-61) into the picture;
+   * the server refuses it (422) when the video has no transcript.
+   */
+  exportVideo(projectId: string, burnCaptions?: boolean): Promise<ExportReply>
   /** The video's transcript, made on the server if it isn't cached yet (slow the first time). */
   transcribe(projectId: string): Promise<Transcript>
   /**
@@ -260,7 +263,8 @@ export const httpClient: ApiClient = {
     }),
   redo: (projectId) => post(project(projectId, '/redo')),
   analyse: (projectId) => post(project(projectId, '/analysis')),
-  exportVideo: (projectId) => post(project(projectId, '/exports')),
+  exportVideo: (projectId, burnCaptions = false) =>
+    post(project(projectId, burnCaptions ? '/exports?captions=burn' : '/exports')),
   transcribe: (projectId) => post(project(projectId, '/transcript')),
   // A 404 is "never diarized": not an error, the player then plays speaker mutes unmuted
   // (only the export, which refuses without turns, can be wrong about them).
