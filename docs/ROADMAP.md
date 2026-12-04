@@ -35,7 +35,7 @@ Status: `idea` → `planned` → `in progress` → `done` (or `dropped`, with a 
 | F-12 | Time-bounded edits ("first half", "after 0:30") | Must | F-05 | done | `resolve_time` / `resolve_range` (jean/f12-time-bounded-edits) |
 | F-13 | Targeting by description ("the person in red", "everyone except me") | Must | F-10 | done | Track picking by description (#33), VLM judge + first numbers (#46), cloud judges behind VIBE_VLM_ALLOW_CLOUD (#82). Unsure fragments: open question (#83) |
 | F-14 | Click / draw a box to target, tracked through the clip | Should | F-10 | done | christopher, `christopher/f14-draw-box-target`: Target mode in the player (click an outlined target, or drag a box), CPU box follower (`modules/vision/follow.py`, no model), `POST /api/projects/{id}/targets`, hand-only `mask_targets` tool. Ready for review (#50). Merged in #50. |
-| F-15 | Segmentation masks instead of boxes | Should | F-10 | idea | SAM 2 / SAM 3 |
+| F-15 | Segmentation masks instead of boxes | Should | F-10 | done | luis (spike, #49), finished by alex (`alex/f15-shapes`): SAM 2.1 / stub segmenters, masks cached per video, export and preview hide explicit masks by shape, any doubt = padded box. **Off by default** (`VIBE_SEGMENTER` unset = boxes). D-018 contract question open; SAM 2.1 not re-run on this branch |
 | F-16 | Remove a person or object with background fill (video inpainting) | Should | F-15 | idea | Heaviest compute; preview before applying |
 
 ### Cuts
@@ -286,7 +286,7 @@ Recorded on 2026-11-30 from merged PRs and handoffs.
 | F-14 Click / draw a box to target | christopher | christopher/f14-draw-box-target | Drawn box followed and masked, undoable | done (#50); follow-up: user tracks must mask the whole clip (review on #50) |
 | F-10 Analyse on upload, ByteTrack one-frame copies fix | luis | luis/f10-analysis-on-upload | Analysis starts after upload | done (#47 via #55) |
 | Demo dry run, Windows fixes, demo-path bug fixes | alex | alex/demo-dry-run, alex/windows-fixes, alex/demo-fixes | Runbook + ranked bugs; bugs 1, 2, 5 fixed | done (#52, #53, #54) |
-| F-15 Segmentation masks (spike) | luis | luis/f15-shapes | | draft PR #49, after the demo |
+| F-15 Segmentation masks (spike) | luis, alex | luis/f15-shapes, alex/f15-shapes | Explicit masks hidden by shape when `VIBE_SEGMENTER` is set | done later: finished by alex on `alex/f15-shapes` (main merged in, multi-clip fix, box fallback), off by default |
 | F-32 Diarization + mute a speaker | jonathan, alex | jonathan/f32-diarization, alex/f32-diarization | "mute speaker 2" end to end | done later (#108) |
 | F-21 Cut by transcript (topics) | christopher | chris/f21-cut-transcript | | done later (#95) |
 | F-53 Live pipeline | paulallain | paulallain/f53-live-pipeline | `python -m vibe.live` masks a clip played as a camera, no GPU | done later (#78) |
