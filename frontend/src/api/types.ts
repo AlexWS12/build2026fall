@@ -64,6 +64,8 @@ export type CorrectBoxReply = Required<Schemas['CorrectBoxReply']>
 
 /** What a proposed edit does to the length (F-44). */
 export type PreviewSummary = Schemas['PreviewSummary']
+/** A generated look waiting for a go-ahead (F-65): its rendered preview. */
+export type LookPreview = Schemas['LookPreview']
 
 /** Normalized `[x1, y1, x2, y2]`, each 0..1. */
 export type Box = [number, number, number, number]
@@ -91,7 +93,7 @@ export interface TracksReply {
   tracks: Track[]
 }
 
-// --- Contract: derived timeline state (schema_version 1) --------------------------------
+// --- Contract: derived timeline state (schema_version 2) --------------------------------
 
 /** Source time in seconds. `end: null` means until the end of the video. */
 export interface TimeRange {
@@ -124,6 +126,12 @@ export interface AudioFilterSpan extends Span {
   strength: number | null
 }
 
+/** Where a generated look (F-65, `apply_look`) is in effect: the code it runs, by hash. */
+export interface LookSpan extends Span {
+  code_sha256: string
+  description: string
+}
+
 export interface Rule {
   rule_id: string
   category: string
@@ -142,6 +150,9 @@ export interface TimelineState {
   mutes: MuteSpan[]
   audio_filters: AudioFilterSpan[]
   rules: Rule[]
+  /** Generated looks (F-65, schema_version 2), in the order they run. The player can't draw
+   * them (the export does). Missing from servers older than schema_version 2. */
+  looks?: LookSpan[]
   /** A multi-clip project's clips in their current order, in project time (F-62 phase 2).
    * Missing or empty: the project is one video. */
   clips?: ClipSpan[]
