@@ -17,7 +17,7 @@ import type {
   Track,
   Transcript,
 } from '../api/types'
-import { formatAt } from '../components/timeline'
+import { formatAt, toScreen } from '../components/timeline'
 
 type EffectType = Effect['type']
 import { restoredExport, withNotes, type SavedProject } from './saved'
@@ -424,7 +424,9 @@ function projectTransition(project: OpenProject, event: ProjectEvent): OpenProje
       return { ...project, activity: { kind: 'trimming' } }
     case 'trim_settled': {
       if (activity.kind !== 'trimming') return project
-      const text = `Trimmed to ${formatAt(event.start)}–${formatAt(event.end)}.`
+      // On screen as it was when the handles were dragged, as the Trim button said it (bug 3).
+      const shown = (t: number) => formatAt(toScreen(project.timeline, t))
+      const text = `Trimmed to ${shown(event.start)}–${shown(event.end)}.`
       return synced(
         { ...project, activity: IDLE, chat: [...project.chat, { kind: 'note', id: nextId(project), text }] },
         event.sync,

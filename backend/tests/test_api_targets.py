@@ -389,3 +389,143 @@ def test_a_target_waits_while_a_preview_waits(
     assert "preview" in blocked.json()["detail"]
     assert log_bytes(storage, project_id) == before
     assert storage.open_project(project_id).user_tracks() == []
+
+
+# --- Dry run 4: replies read on-screen time, and a corrected box is picked as its copy -------
+
+
+def test_after_a_cut_the_follow_reply_reads_on_screen_time(
+    client: TestClient, target_clip: Path
+) -> None:
+    project_id = upload(client, target_clip)["project_id"]
+    trimmed = client.post(f"/api/projects/{project_id}/trim", json={"start": 1.0, "end": 3.0})
+    assert trimmed.status_code == 200, trimmed.text
+
+    response = target(client, project_id, t=2.0, box=at(40))
+
+    assert response.status_code == 200, response.text
+    reply = response.json()
+    # Followed over the whole source (0 to 2.9 s); the first second is cut, so on screen it's
+    # 0:00 to 0:01.9. The fields stay in source time, like the contract.
+    assert reply["reply"] == "Blurred your box and followed it from 0:00 to 0:01.9."
+    assert reply["followed"]["start"] == pytest.approx(0.0)
+    assert reply["followed"]["end"] == pytest.approx((FPS * SECONDS - 2) / FPS)
+
+
+def test_where_the_follower_stopped_reads_on_screen_time() -> None:
+    def first_second_cut(t: float) -> float:
+        return max(0.0, t - 1.0)
+
+    text = targets._where_it_stopped((1.5, 2.5), (False, True), first_second_cut)
+
+    assert "lost it before 0:00.5" in text
+    assert "stopped following it after 0:01.5" in text
+
+
+def test_after_a_correction_a_click_picks_the_copy_that_carries_the_masks(
+    client: TestClient, storage: Storage, long_clip: Path
+) -> None:
+    from test_api_projects import ask
+
+    project_id = upload(client, long_clip)["project_id"]
+    track_id = analysed(storage, project_id)
+    assert ask(client, project_id, "blur faces")["status"] == "applied"
+    fixed = client.post(
+        f"/api/projects/{project_id}/masks/correct",
+        json={"track_id": track_id, "t": 0.2, "box": [0.05, 0.1, 0.45, 0.6]},
+    ).json()["track_id"]
+
+    # At 0 s the face and its corrected copy have the same box: the copy is the one picked.
+    reply = target(client, project_id, t=0.0, point=[0.5, 0.5]).json()
+
+    assert reply["track_id"] == fixed
+    masked = {k for k, v in get(client, project_id, "state")["masks"].items() if v}
+    assert masked == {fixed}  # the old track stays unmasked
+
+
+def test_one_track_per_correction_family_is_current() -> None:
+    from vibe.contract import Track
+
+    def track(track_id: str) -> Track:
+        keyframes = [{"t": 0, "box": (0.1, 0.1, 0.2, 0.2), "conf": 0.9, "state": "detected"}]
+        return Track.model_validate(
+            {"track_id": track_id, "label": "face", "source": "detector", "keyframes": keyframes}
+        )
+
+    def ids(kept: list[Track]) -> list[str]:
+        return [t.track_id for t in kept]
+
+    tracks = [track("trk_1"), track("trk_2"), track("trk_1.fix_a"), track("trk_1.fix_b")]
+    assert ids(targets.current_tracks(tracks, {"trk_1.fix_a"})) == ["trk_2", "trk_1.fix_a"]
+    assert ids(targets.current_tracks(tracks, {"trk_1"})) == ["trk_1", "trk_2"]  # after an undo
+    assert ids(targets.current_tracks(tracks, set())) == ["trk_2", "trk_1.fix_b"]
+    assert ids(targets.current_tracks(tracks[:2], set())) == ["trk_1", "trk_2"]
+
+
+# --- Dry run 3, bug 1: a box lost straight away must not leave a mask on a missing track -----
+
+
+@pytest.fixture(scope="module")
+def flat_clip(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Three seconds of flat grey: nothing for the follower to hold on to."""
+    grey = np.full((H, W, 3), 90, dtype=np.uint8)
+    return _write(tmp_path_factory.mktemp("clips") / "flat.mp4", [grey] * (FPS * SECONDS))
+
+
+def test_a_box_lost_straight_away_is_refused_and_writes_nothing(
+    client: TestClient, storage: Storage, flat_clip: Path
+) -> None:
+    project_id = upload(client, flat_clip)["project_id"]
+    before = log_bytes(storage, project_id)
+
+    response = target(client, project_id, t=1.0, box=[0.3, 0.3, 0.6, 0.7])
+
+    # Was a 500 "Nothing was changed" after the add_mask was written, with the drawn track taken
+    # back: a mask on a missing track, so the whole frame was blurred.
+    assert response.status_code == 400, response.text
+    assert "lost your box straight away" in response.json()["detail"]
+    assert log_bytes(storage, project_id) == before
+    assert get(client, project_id, "state")["masks"] == {}
+    assert storage.open_project(project_id).user_tracks() == []
+
+
+def test_a_one_keyframe_follow_is_refused_whatever_the_clip(
+    client: TestClient, storage: Storage, target_clip: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vibe.contract import Track
+    from vibe.modules.vision.follow import Followed
+
+    def lost_at_once(path, t, box, *, track_id, label, **kwargs) -> Followed:  # noqa: ANN001
+        key = Keyframe(t=t, box=tuple(box), conf=1.0, state="user")
+        track = Track(track_id=track_id, label=label, source="user", keyframes=[key])
+        return Followed(track, lost_before=t, lost_after=t)
+
+    monkeypatch.setattr(targets, "follow_box", lost_at_once)
+    project_id = upload(client, target_clip)["project_id"]
+    before = log_bytes(storage, project_id)
+
+    response = target(client, project_id, t=1.0, box=at(20))
+
+    assert response.status_code == 400, response.text
+    assert log_bytes(storage, project_id) == before
+    assert storage.open_project(project_id).user_tracks() == []
+
+
+def test_a_failure_after_the_mask_is_written_keeps_the_drawn_track(
+    client: TestClient, storage: Storage, target_clip: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = targets.execute_plan
+
+    def written_then_broken(*args: object, **kwargs: object) -> None:
+        real(*args, **kwargs)
+        raise OSError("disk full")
+
+    monkeypatch.setattr(targets, "execute_plan", written_then_broken)
+    project_id = upload(client, target_clip)["project_id"]
+
+    response = target(client, project_id, t=1.0, box=at(20))
+
+    assert response.status_code == 500
+    [masked] = [k for k, v in get(client, project_id, "state")["masks"].items() if v]
+    # The mask is in effect, so its track stays: taking it back would blur the whole frame.
+    assert [t.track_id for t in storage.open_project(project_id).user_tracks()] == [masked]

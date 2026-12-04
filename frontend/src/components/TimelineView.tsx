@@ -260,7 +260,7 @@ export function TimelineView({
             <span className={styles.trimActions}>
               {alreadyTrimmed && !pending && (
                 <span className={styles.trimNote}>
-                  Kept {formatAt(keptStart)}–{formatAt(keptEnd)}. Undo brings the rest back.
+                  Kept source {formatAt(keptStart)}–{formatAt(keptEnd)}. Undo brings the rest back.
                 </span>
               )}
               <button
@@ -272,7 +272,8 @@ export function TimelineView({
                   setHandles(null)
                 }}
               >
-                {pending ? `Trim to ${formatAt(trim.start)}–${formatAt(trim.end)}` : 'Drag to trim'}
+                {/* On screen, as the ruler and chat read times (dry run 4, bug 3). */}
+                {pending ? `Trim to ${range(trim.start, trim.end)}` : 'Drag to trim'}
               </button>
               {pending && (
                 <button type="button" className={styles.trimReset} onClick={() => setHandles(null)}>

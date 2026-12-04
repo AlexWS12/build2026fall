@@ -219,6 +219,92 @@ describe('box geometry', () => {
   })
 })
 
+describe('dry run 4', () => {
+  const withEffect = (type: 'blur' | 'pixelate' | 'box'): TimelineState => ({
+    ...state,
+    masks: { trk_face: [{ ...state.masks.trk_face[0], effect: { type, padding: 0, strength: null } }] },
+  })
+
+  function selectIn(props: Partial<Parameters<typeof Player>[0]>) {
+    const onCorrectBox = vi.fn()
+    render(
+      <Player
+        src="blob:video"
+        state={state}
+        tracks={tracks}
+        onDuration={() => {}}
+        onRemoveMasks={() => {}}
+        onMaskEffect={() => {}}
+        onCorrectBox={onCorrectBox}
+        editable
+        {...props}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Select the mask on face 1' }), {
+      clientX: 50,
+      clientY: 50,
+    })
+    return { onCorrectBox }
+  }
+
+  test.each([
+    ['blur', 'Remove blur'],
+    ['pixelate', 'Remove pixelation'],
+    ['box', 'Remove black box'],
+  ] as const)('the remove button names the %s effect (bug 4)', (type, name) => {
+    selectIn({ state: withEffect(type) })
+    expect(within(bar()).getByRole('button', { name })).toBeEnabled()
+  })
+
+  // Seen at 0 s and 3 s only: lost in between, where the server refuses a correction.
+  const gappy: Track = {
+    ...tracks[0],
+    keyframes: [
+      { t: 0, box: [0.4, 0.4, 0.6, 0.6], conf: 0.9, state: 'detected' },
+      { t: 3, box: [0.4, 0.4, 0.6, 0.6], conf: 0.9, state: 'detected' },
+    ],
+  }
+
+  function at(seconds: number) {
+    const video = document.querySelector('video') as HTMLVideoElement
+    video.currentTime = seconds
+    fireEvent.timeUpdate(video)
+  }
+
+  test('inside a long detector gap Move box is off and says why up front (bug 6)', () => {
+    render(
+      <Player
+        src="blob:video"
+        state={{ ...state, cuts: [{ start: 0, end: 0.5 }] }}
+        tracks={[gappy]}
+        onDuration={() => {}}
+        onRemoveMasks={() => {}}
+        onCorrectBox={() => {}}
+        editable
+      />,
+    )
+    at(1.5)
+    fireEvent.click(screen.getByRole('button', { name: 'Select the mask on face 1' }), {
+      clientX: 50,
+      clientY: 50,
+    })
+
+    expect(within(bar()).getByRole('button', { name: 'Move box' })).toBeDisabled()
+    // On-screen times: the first half second is cut.
+    expect(bar()).toHaveTextContent('The target was lost from 0:00 to 0:02.5')
+    expect(screen.queryByTestId('box-editor')).not.toBeInTheDocument()
+  })
+
+  test('on a keyframe at the edge of the gap Move box still works', () => {
+    const { onCorrectBox } = selectIn({ tracks: [gappy] })
+    expect(within(bar()).getByRole('button', { name: 'Move box' })).toBeEnabled()
+    expect(bar()).not.toHaveTextContent('was lost')
+    fireEvent.click(within(bar()).getByRole('button', { name: 'Move box' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save box' }))
+    expect(onCorrectBox).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('names of corrected boxes', () => {
   test('a corrected copy keeps the name of the track it corrects', () => {
     const names = trackNames([

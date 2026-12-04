@@ -447,6 +447,18 @@ describe('trim (the timeline handles)', () => {
     expect(p.timeline).toEqual(afterMute.timeline)
   })
 
+  test('after an earlier cut, the trim note reads on-screen time, as the Trim button did (dry run 4)', () => {
+    const cutOneToTwo = { ...emptyTimeline, cuts: [{ start: 1, end: 2 }] }
+    const done = play(
+      [
+        { type: 'trim_started' },
+        { type: 'trim_settled', start: 0.5, end: 8.5, sync: afterMute },
+      ],
+      opened({ timeline: cutOneToTwo }),
+    )
+    expect(project(done).chat.at(-1)).toMatchObject({ kind: 'note', text: 'Trimmed to 0:00.5–0:07.5.' })
+  })
+
   test('a trim waits while something else runs', () => {
     const busy = play([{ type: 'analysis_started' }], opened())
     expect(transition(busy, { type: 'trim_started' })).toBe(busy)

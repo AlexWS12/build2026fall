@@ -1,10 +1,12 @@
 import { useState, type CSSProperties, type PointerEvent } from 'react'
 import type { Box, Track } from '../api/types'
-import { CLICK_SLOP, EFFECTS, targetsAt, type EffectType } from './targets'
+import { CLICK_SLOP, currentTracks, EFFECTS, targetsAt, type EffectType } from './targets'
 import { trackNames } from './timeline'
 import styles from './TargetLayer.module.css'
 
 type Point = [number, number]
+
+const NONE: ReadonlySet<string> = new Set()
 
 const clamp01 = (v: number) => Math.min(1, Math.max(0, v))
 
@@ -17,10 +19,14 @@ export function TargetLayer({
   tracks,
   time,
   disabled = false,
+  masked = NONE,
   onPoint,
   onBox,
 }: {
   tracks: Track[]
+  /** The tracks with a mask: of a track and its corrected copies (F-42), only the one carrying
+   * the masks is outlined, so there's one "face 1". */
+  masked?: ReadonlySet<string>
   /** Source time of the frame on screen. */
   time: number
   /** Something else is in flight: show the targets but take no clicks. */
@@ -30,7 +36,7 @@ export function TargetLayer({
 }) {
   const [drag, setDrag] = useState<{ from: Point; to: Point } | null>(null)
   const names = trackNames(tracks)
-  const seen = targetsAt(tracks, time)
+  const seen = targetsAt(currentTracks(tracks, masked), time)
 
   function at(event: PointerEvent<HTMLDivElement>): Point {
     const rect = event.currentTarget.getBoundingClientRect()

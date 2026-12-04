@@ -294,3 +294,32 @@ def test_a_correction_between_close_keyframes_or_at_the_ends_is_allowed() -> Non
     assert lost_gap_around(_track_with_keyframes_at(0.0, 0.5, 1.0), 0.7) is None
     assert lost_gap_around(_track_with_keyframes_at(0.0, 2.0), 3.0) is None  # after the last
     assert lost_gap_around(_track_with_keyframes_at(0.0, 2.0), 2.0, tolerance=0.02) is None
+
+
+# --- Dry run 4: Move box replies read on-screen time -----------------------------------------
+
+
+def test_after_a_cut_move_box_replies_read_on_screen_time(
+    client: TestClient, storage: Storage, long_clip: Path
+) -> None:
+    from vibe.contract import Keyframe, Track
+    from vibe.modules.vision import save_tracks
+
+    project_id = upload(client, long_clip)["project_id"]
+    # Seen every half second over 0-2 s and 4-5 s: lost from 2 to 4 s.
+    times = (0.0, 0.5, 1.0, 1.5, 2.0, 4.0, 4.5, 5.0)
+    keys = [Keyframe(t=t, box=(0.25, 0.25, 0.75, 0.75), conf=0.9, state="detected") for t in times]
+    face = Track(track_id="trk_1", label="face", source="detector", keyframes=keys)
+    sha = storage.open_project(project_id).info.video.sha256
+    [saved] = save_tracks(storage, sha, "k-aaaa1111", [face])
+    assert ask(client, project_id, "blur faces")["status"] == "applied"
+    trimmed = client.post(f"/api/projects/{project_id}/trim", json={"start": 1.0, "end": 10.0})
+    assert trimmed.status_code == 200, trimmed.text  # the first second is cut
+
+    moved = correct(client, project_id, saved.track_id, t=1.5)
+    assert moved.status_code == 200, moved.text
+    assert moved.json()["reply"] == "Moved the box on the face at 0:00.5. Undo puts it back."
+
+    refused = correct(client, project_id, moved.json()["track_id"], t=3.0)
+    assert refused.status_code == 400
+    assert "lost from 0:01 to 0:03" in refused.json()["detail"]

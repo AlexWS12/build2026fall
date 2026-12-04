@@ -161,7 +161,7 @@ test('after a trim the handles sit on what was kept, and say how to get the rest
   render(<TimelineView state={trimmed} duration={10} onTrim={() => {}} />)
   expect(screen.getByLabelText('Trim start')).toHaveValue('2')
   expect(screen.getByLabelText('Trim end')).toHaveValue('8')
-  expect(screen.getByText('Kept 0:02–0:08. Undo brings the rest back.')).toBeInTheDocument()
+  expect(screen.getByText('Kept source 0:02–0:08. Undo brings the rest back.')).toBeInTheDocument()
 })
 
 test('the handles stay inside what was kept: cut footage only comes back with undo', async () => {
@@ -173,7 +173,8 @@ test('the handles stay inside what was kept: cut footage only comes back with un
   expect(screen.getByLabelText('Trim end')).toHaveValue('8')
 
   fireEvent.change(screen.getByLabelText('Trim start'), { target: { value: '3' } })
-  expect(screen.getByRole('button', { name: 'Trim to 0:03–0:08' })).toBeEnabled()
+  // On screen, after the first trim took 0:00-0:02 off (dry run 4): source 3-8 s.
+  expect(screen.getByRole('button', { name: 'Trim to 0:01–0:06' })).toBeEnabled()
 })
 
 test('the playhead moves with the keyboard', async () => {
@@ -264,7 +265,7 @@ test('the trim labels and span titles keep tenths, like the chat says them', () 
     ],
   }
   render(<TimelineView state={trimmedAtTenths} duration={20} onTrim={() => {}} />)
-  expect(screen.getByText('Kept 0:01.8–0:19. Undo brings the rest back.')).toBeInTheDocument()
+  expect(screen.getByText('Kept source 0:01.8–0:19. Undo brings the rest back.')).toBeInTheDocument()
   expect(screen.getByTitle('cut at 0:00 (source 0:00–0:01.8)')).toBeInTheDocument()
 })
 
@@ -300,5 +301,18 @@ describe('after a cut, times read on screen, as chat reads them (bug 3)', () => 
       .filter((text) => text && /^\d+:\d\d$/.test(text))
     expect(labels).toEqual(['0:00', '0:04', '0:09', '0:13', '0:18'])
     expect(screen.getByText(/0:18 after cuts/)).toBeInTheDocument()
+  })
+
+  test('the Trim button reads on-screen time, and the kept note says it is source (dry run 4)', async () => {
+    const { fireEvent } = await import('@testing-library/react')
+    const { vi } = await import('vitest')
+    const onTrim = vi.fn()
+    render(<TimelineView state={cutTwoToFour} duration={20} onTrim={onTrim} />)
+    fireEvent.change(screen.getByLabelText('Trim start'), { target: { value: '1' } })
+    fireEvent.change(screen.getByLabelText('Trim end'), { target: { value: '10' } })
+
+    // 2-4 s is cut, so source 10 s shows at 0:08; the trim still goes out in source time.
+    fireEvent.click(screen.getByRole('button', { name: 'Trim to 0:01–0:08' }))
+    expect(onTrim).toHaveBeenCalledWith(1, 10)
   })
 })
