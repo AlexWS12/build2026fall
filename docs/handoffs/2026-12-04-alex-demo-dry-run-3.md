@@ -1,7 +1,7 @@
 ---
 author: alex
 date: 2026-12-04
-branch: claude/dry-run-3-2927b1
+branch: alex/dry-run-3
 features: [demo]
 base: v0.6.0 @ 00fa022
 head: see the commit
@@ -9,6 +9,8 @@ status: ready for review
 ---
 
 # Third demo dry run on main (00fa022): the demo path works; one bad Target bug blurs the whole video, and captions hide under masks
+
+> **Status (added when merged, 2026-12-04 05:30):** this run finished after the [fourth dry run](2026-12-04-alex-demo-dry-run-4.md), which supersedes its runbook. Bug 1 (Target box lost at once blurs the whole frame) is fixed in #118 ([polish](2026-12-04-alex-polish-dry-run-4.md)), as are bug 4 (source-time labels) and bug 6 (Settings delay). The other bugs are being fixed in follow-up branches (`alex/dry-run-3-backend`, `alex/dry-run-3-frontend`); check their handoff entries.
 
 No feature code changed. This entry repeats the [second dry run](2026-11-30-alex-demo-dry-run-2.md) (and the [first](archive/v0.6.0/2026-11-30-alex-demo-dry-run.md)) on `main` at `00fa022` (also `demo-stable`), in stub mode, on Windows. It adds everything merged since then: #67 standing rules, #68 photos, #78 live pipeline, #85 layout, #88/#90/#93 cut by content, #94 identity, #95 cut/mute by topic, and Eduardo's #96–#107. Every result below was seen on screen, in the API's replies, in the project files or in the exported file. Anything not checked is under "Not tested".
 
