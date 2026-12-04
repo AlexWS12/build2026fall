@@ -6,6 +6,20 @@ This file is written at **sprint close** (`/b-release`), from that sprint's hand
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-04
+Demo day, after the Sprint 7 release: the last roadmap features, all tried on the demo data in a sixth dry run (no blockers).
+
+### Added
+- "Blur everyone except me" on uploaded videos: tracks that are surely the enrolled face stay visible, everyone else and anyone unsure is masked; same template and matching as live mode, verdicts cached locally, nothing sent anywhere (F-52, #133).
+- Background edits: "blur the background", "black out the background", "turn the background green", "unblur the background", optionally timed; people kept by their shape (F-15) or padded box; the `set_background` op, `schema_version` 3 written only when used (D-037) (F-63, #134).
+- Remove a person and fill their place with background ("remove the man in red", "erase him" with a selection), from nearby frames on a still camera, inpainting where their place is never empty (with OpenCV); a moving camera or a missing background covers them instead and the export says so; the `remove` effect, `schema_version` 4 written only when used (D-038) (F-16, #137).
+
+### Changed
+- Readers take timelines of `schema_version` 1 to 4; projects from v0.7.0 open unchanged (#134, #137).
+
+### Fixed
+- `npm run dev` reloads the backend on source changes only: a `uv sync` / `uv run` while it ran could stop the backend (#135).
+
 ## [0.7.0] - 2026-12-04
 Sprint 7: demo. Five dry runs (the last with no blockers), the stalled features finished and merged, and the final pass on demo day. `demo-stable` (993726a) is the commit dry run 5 walked through.
 

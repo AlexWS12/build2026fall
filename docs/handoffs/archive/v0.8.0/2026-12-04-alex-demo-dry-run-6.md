@@ -8,7 +8,7 @@ version_base: v0.7.0 + 8 PRs (725cc6c)
 
 # Sixth demo dry run: everything merged after v0.7.0 works on the demo data; one runbook line changes
 
-After [dry run 5](archive/v0.7.0/2026-12-04-alex-demo-dry-run-5.md) (the final runbook), nine PRs landed: #129 (keep only the main speaker), #130 (F-15 shapes, off by default), #131 (F-65 looks applied, off by default), #132 (clip changes from chat), #133 (blur everyone except me, offline), #134 (background edits), #135 (dev server reload). This run checks the runbook on top of them.
+After [dry run 5](../v0.7.0/2026-12-04-alex-demo-dry-run-5.md) (the final runbook), seven PRs landed: #129 (keep only the main speaker), #130 (F-15 shapes, off by default), #131 (F-65 looks applied, off by default), #132 (clip changes from chat), #133 (blur everyone except me, offline), #134 (background edits), #135 (dev server reload). This run checks the runbook on top of them.
 
 **How it was run:** Windows 11, stub backend, `VIBE_DATA_DIR=C:/vd` (the demo clip with its cached analysis and transcript, no cached speaker turns), through the API (`POST /requests`, preview accept / reject, undo / redo, export), on `725cc6c`. The UI was checked separately on generated clips (clip swap from chat in the browser: the Clips lane and the player follow without a reload). One run, not a benchmark.
 

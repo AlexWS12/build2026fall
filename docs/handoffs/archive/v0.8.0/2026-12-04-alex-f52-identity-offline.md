@@ -10,7 +10,7 @@ status: ready for review
 
 # F-52 outside live mode: "blur everyone except me" works in the editor
 
-Builds on [F-52, live first](archive/v0.7.0/2026-11-30-eduardo-f52-identity.md) (enrollment, SFace, `IdentityLabeler`) and [F-55](archive/v0.7.0/2026-12-04-alex-f55-live-rules.md) (live chat's "except me").
+Builds on [F-52, live first](../v0.7.0/2026-11-30-eduardo-f52-identity.md) (enrollment, SFace, `IdentityLabeler`) and [F-55](../v0.7.0/2026-12-04-alex-f55-live-rules.md) (live chat's "except me").
 
 > **Shared files changed, heads-up needed:**
 > - **Toolbox: a new query tool, `tracks_not_matching_identity`** (`toolbox/registry.py`, `tools.py`), args `labels` (default `["person", "face"]`) and `identity` (default `id_me`, must look like `id_...`). Additive: no existing tool, argument or plan changes. The planner LLM's tool list shows it.
