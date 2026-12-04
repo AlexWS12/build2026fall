@@ -213,3 +213,40 @@ def test_restoring_where_nothing_changed_says_so() -> None:
         False,
         "I couldn't do that: the background isn't changed anywhere. Nothing was changed.",
     )
+
+
+# --- Next to F-52's "everyone except me" (agent/identity.py runs before the templates) ----------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "blur the background",
+        "black out the background",
+        "replace the background with green",
+        "unblur the background",
+        "put a green screen behind me",  # "me" here is who stays, not an identity request
+    ],
+)
+def test_background_requests_are_not_taken_by_the_identity_matcher(text: str) -> None:
+    from vibe.agent.identity import keep_me_visible
+
+    assert keep_me_visible(text) is None
+    result = plan_request(text)
+    assert isinstance(result, Plan)
+    assert "tracks_not_matching_identity" not in [c.tool for c in result.calls]
+
+
+@pytest.mark.parametrize("text", ["blur everyone except me", "only i should be visible"])
+def test_everyone_except_me_never_becomes_a_background_edit(text: str) -> None:
+    assert parse(text) is None  # the background templates don't read it
+    result = plan_request(text)
+    assert isinstance(result, Plan)
+    tools = [c.tool for c in result.calls]
+    assert "tracks_not_matching_identity" in tools
+    assert "change_background" not in tools
+
+
+def test_the_background_except_me_is_asked_not_guessed() -> None:
+    assert parse("blur the background except me") is None
+    assert isinstance(plan_request("blur the background except me"), Clarify)
