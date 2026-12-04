@@ -10,7 +10,7 @@ and renamed once complete, so a failed render never leaves a half-written export
 
 import os
 import tempfile
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
@@ -33,6 +33,8 @@ from vibe.render.audio import (
     filter_spans,
     resolve_speaker_mutes,
 )
+from vibe.render.burn import CaptionBurner
+from vibe.render.captions import Cue
 from vibe.render.errors import NothingToRender, RenderError, UnsupportedEdit
 from vibe.render.frame import FrameRenderer, RenderIssue, check_rule_coverage
 from vibe.render.mask_report import MaskAudit, audit_masks
@@ -87,6 +89,7 @@ def export(
     diarization: Diarization | None = None,
     *,
     analysed: bool | None = None,
+    captions: Sequence[Cue] | None = None,
 ) -> RenderResult:
     """Render ``source`` with ``state`` and ``tracks`` into an MP4 at ``out_path``.
 
@@ -99,6 +102,10 @@ def export(
     ``analysed`` says whether ``tracks`` come from an analysis of ``source``. Standing rules need
     it to be ``True``, and every rule's label must have been detected at least once
     (``check_rule_coverage``); otherwise they're refused, since nobody could be found to mask.
+
+    ``captions`` burns those cues into the picture (F-61, ``vibe.render.burn``): give them in
+    output timing, as ``make_cues(transcript, state)`` makes them. ``None`` (the default) draws
+    nothing.
 
     Raises ``UnsupportedEdit`` before anything is written if the timeline has an edit this
     renderer can't apply yet, ``RenderError`` if the output can't be made (``NothingToRender``
@@ -128,7 +135,7 @@ def export(
     os.close(fd)
     tmp = Path(name)
     try:
-        frames, duration = _write(source, info, index, state, renderer, tmp, profile)
+        frames, duration = _write(source, info, index, state, renderer, tmp, profile, captions)
         os.replace(tmp, out_path)
     except BaseException:
         tmp.unlink(missing_ok=True)
@@ -179,8 +186,10 @@ def _write(
     renderer: FrameRenderer,
     path: Path,
     profile: NoiseProfile | None,
+    captions: Sequence[Cue] | None = None,
 ) -> tuple[int, float]:
     width, height = encodable_size(info.width, info.height)
+    burner = CaptionBurner(captions, width, height) if captions is not None else None
     try:
         with (
             av.open(str(path), "w", format="mp4", options={"movflags": "+faststart"}) as out,
@@ -200,9 +209,11 @@ def _write(
                 following = frame.index + 1
                 until = index.time_of(following) if following < len(index) else index.end
                 image = renderer.render(frame.image, frame.time, until)[:height, :width]
+                output_time = state.source_to_output(frame.time)
+                if burner is not None:
+                    image = burner.draw(image, output_time)
                 encoded = to_bt709(image)
                 encoded.time_base = info.time_base
-                output_time = state.source_to_output(frame.time)
                 # Rounding after a cut could land on the previous frame's tick: keep it after.
                 encoded.pts = last_pts = max(round(output_time / info.time_base), last_pts + 1)
                 out.mux(video.encode(encoded))

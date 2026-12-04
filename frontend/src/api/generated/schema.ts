@@ -488,6 +488,10 @@ export interface paths {
          * Create Export
          * @description Render the timeline into a new MP4 in the project's ``exports/``. 422 with the reason
          *     when the timeline has an edit the renderer can't apply yet, or cuts that leave nothing.
+         *
+         *     ``captions=burn`` draws the captions (F-61, the cues of ``GET .../captions`` in output
+         *     timing) into the picture; it needs a transcript (422 without one). ``none`` (the default)
+         *     leaves the picture as the timeline makes it.
          */
         post: operations["create_export_api_projects__project_id__exports_post"];
         delete?: never;
@@ -2647,7 +2651,9 @@ export interface operations {
     };
     create_export_api_projects__project_id__exports_post: {
         parameters: {
-            query?: never;
+            query?: {
+                captions?: "none" | "burn";
+            };
             header?: never;
             path: {
                 project_id: string;

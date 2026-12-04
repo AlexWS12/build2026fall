@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { HistoryReply, Track } from '../api/types'
 import type { ExportState } from '../state/session'
 import { HistoryMenu } from './HistoryMenu'
@@ -10,6 +10,7 @@ export function Toolbar({
   canUndo,
   canRedo,
   canExport,
+  canBurnCaptions = false,
   exporting,
   exported,
   history,
@@ -24,12 +25,16 @@ export function Toolbar({
   canUndo: boolean
   canRedo: boolean
   canExport: boolean
+  /** The video has a transcript, so the export can draw its captions in (F-61). */
+  canBurnCaptions?: boolean
   exporting: boolean
   exported: ExportState
   onUndo: () => void
   onRedo: () => void
-  onExport: () => void
+  /** `burnCaptions`: draw the captions into the picture (off unless the box is ticked). */
+  onExport: (burnCaptions: boolean) => void
 }) {
+  const [burn, setBurn] = useState(false)
   const undoButton = useRef<HTMLButtonElement>(null)
   const redoButton = useRef<HTMLButtonElement>(null)
   // Pressing Undo or Redo keeps the history list open, to watch it change. Export closes it.
@@ -72,7 +77,28 @@ export function Toolbar({
         keepOpen={keepHistoryOpen}
         buttonClassName={styles.icon}
       />
-      <button type="button" className={styles.primary} disabled={!canExport} onClick={onExport}>
+      <label
+        className={styles.option}
+        title={
+          canBurnCaptions
+            ? 'Draw the captions into the exported video'
+            : 'Transcribe the video first to burn in its captions'
+        }
+      >
+        <input
+          type="checkbox"
+          checked={burn && canBurnCaptions}
+          disabled={!canBurnCaptions || exporting}
+          onChange={(event) => setBurn(event.target.checked)}
+        />
+        Burn in captions
+      </label>
+      <button
+        type="button"
+        className={styles.primary}
+        disabled={!canExport}
+        onClick={() => onExport(burn && canBurnCaptions)}
+      >
         <svg width="15" height="15" viewBox="0 0 24 24" aria-hidden="true">
           <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
           <polyline points="7 10 12 15 17 10" />

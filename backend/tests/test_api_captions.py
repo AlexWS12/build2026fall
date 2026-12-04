@@ -1,16 +1,18 @@
 """GET /api/projects/{id}/captions (F-61): SRT and WebVTT from the cached transcript, following
-the applied timeline."""
+the applied timeline; and ``POST .../exports?captions=burn``, which draws them into the export."""
 
 # ruff: noqa: F811  (the fixtures come from test_api_projects and are used by name)
 
 from pathlib import Path
 
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from test_api_projects import ask, cache_transcript, client, long_clip, storage, upload  # noqa: F401
 
 from vibe.modules.transcribe import Segment, Transcript, TranscriptAnalysis, Word
 from vibe.storage import Storage
+from vibe.video import VideoReader
 
 
 def _words(*items: tuple[float, float, str]) -> Transcript:
@@ -166,3 +168,84 @@ def test_a_corrupt_transcript_cache_is_503_and_the_log_names_it(
     assert response.status_code == 503
     assert path.name in caplog.text
     assert path.read_text() == content
+
+
+# --- POST /api/projects/{id}/exports?captions=burn ------------------------------------------
+
+
+def export(client: TestClient, project_id: str, query: str = "") -> object:
+    return client.post(f"/api/projects/{project_id}/exports{query}")
+
+
+def frame(storage: Storage, project_id: str, name: str, t: float) -> np.ndarray:
+    path = storage.open_project(project_id).exports_dir / name
+    with VideoReader(path) as reader:
+        return reader.read_at(t).image.astype(np.int16)
+
+
+def test_burn_draws_the_cues_into_the_export(
+    client: TestClient, storage: Storage, long_clip: Path
+) -> None:
+    project_id = upload(client, long_clip)["project_id"]
+    cache_transcript(storage, project_id, SPEECH)
+
+    plain = export(client, project_id)
+    burned = export(client, project_id, "?captions=burn")
+
+    assert plain.status_code == burned.status_code == 200, burned.text
+    assert burned.json()["issues"] == []
+    a, b = plain.json()["name"], burned.json()["name"]
+    during, between = 1.5, 4.0  # "hello there" shows 1-2 s; nothing at 4 s
+    diff = np.abs(frame(storage, project_id, a, during) - frame(storage, project_id, b, during))
+    assert diff[16:].max() > 40, "the caption is drawn at the bottom"
+    assert diff[:4].max() <= 6, "and nowhere near the top"
+    still = np.abs(frame(storage, project_id, a, between) - frame(storage, project_id, b, between))
+    assert still.max() <= 6, "no caption between cues"
+
+
+def test_burn_follows_the_cuts(client: TestClient, storage: Storage, long_clip: Path) -> None:
+    project_id = upload(client, long_clip)["project_id"]
+    cache_transcript(storage, project_id, SPEECH)
+    trim(client, project_id, 5, 10)  # "good bye" moves from 6-7 s to 1-2 s
+
+    plain = export(client, project_id).json()["name"]
+    burned = export(client, project_id, "?captions=burn").json()["name"]
+
+    for t, drawn in ((1.5, True), (0.5, False), (3.0, False)):
+        diff = np.abs(frame(storage, project_id, plain, t) - frame(storage, project_id, burned, t))
+        assert bool(diff.max() > 40) is drawn, t
+
+
+def test_burn_without_a_transcript_is_refused_and_the_plain_export_works(
+    client: TestClient, storage: Storage, long_clip: Path
+) -> None:
+    project_id = upload(client, long_clip)["project_id"]
+
+    response = export(client, project_id, "?captions=burn")
+
+    assert response.status_code == 422
+    assert response.json()["detail"].startswith("can't burn in captions: no transcript yet")
+    assert list(storage.open_project(project_id).exports_dir.iterdir()) == []
+    assert export(client, project_id).status_code == 200
+
+
+def test_burn_with_every_word_muted_says_nothing_was_drawn(
+    client: TestClient, storage: Storage, long_clip: Path
+) -> None:
+    project_id = upload(client, long_clip)["project_id"]
+    cache_transcript(storage, project_id, SPEECH)
+    assert ask(client, project_id, "mute the whole video")["status"] == "applied"
+
+    response = export(client, project_id, "?captions=burn")
+
+    assert response.status_code == 200, response.text
+    assert response.json()["issues"] == [
+        "no captions burned in: no words are left after the cuts and mutes"
+    ]
+
+
+def test_a_bad_captions_option_is_422(client: TestClient, storage: Storage, long_clip: Path):
+    project_id = upload(client, long_clip)["project_id"]
+    cache_transcript(storage, project_id, SPEECH)
+
+    assert export(client, project_id, "?captions=soft").status_code == 422

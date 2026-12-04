@@ -49,7 +49,8 @@ export interface SessionCommands {
   analyse(): Promise<void>
   /** Read again whether the analysis matches Settings' vision thresholds (after a save). */
   checkAnalysis(): Promise<void>
-  exportVideo(): Promise<void>
+  /** Render the timeline; `burnCaptions` draws the captions into the picture (F-61). */
+  exportVideo(burnCaptions?: boolean): Promise<void>
   transcribe(): Promise<void>
   /** Apply the cut or keep that is waiting for a go-ahead. */
   accept(): Promise<void>
@@ -340,10 +341,10 @@ export function useSession(api: ApiClient): { session: Session; commands: Sessio
           // Only a hint for the header: the next load or analysis reads it again.
         }
       },
-      exportVideo: () =>
+      exportVideo: (burnCaptions = false) =>
         run({ type: 'export_started' }, async (id) => ({
           type: 'export_settled',
-          result: await api.exportVideo(id),
+          result: await api.exportVideo(id, burnCaptions),
         })),
       transcribe: () =>
         run({ type: 'transcript_started' }, async (id) => ({

@@ -21,7 +21,7 @@
     GET  /api/projects/{id}/review          the mask stretches to check (F-41)
     POST /api/projects/{id}/review/{item}   confirm one of them, or cut it out
     POST /api/projects/{id}/analysis        make sure the video has a vision analysis
-    POST /api/projects/{id}/exports         render the timeline into a new MP4
+    POST /api/projects/{id}/exports         render the timeline into a new MP4 (?captions=burn)
     GET  /api/projects/{id}/exports/{name}  that MP4
 
 The server handles requests to a project one at a time, because the contract needs a request's
@@ -103,6 +103,7 @@ from vibe.modules.vision import (
 from vibe.modules.vision.analysis import VisionNotInstalled
 from vibe.modules.vision.cache import default_tracks_key, track_keys
 from vibe.render import (
+    Cue,
     NothingToRender,
     RenderError,
     ReviewItem,
@@ -1274,18 +1275,51 @@ def _diarization(storage: Storage, project: Project) -> Diarization | None:
         return None
 
 
+_NOTHING_TO_BURN = ["no captions burned in: no words are left after the cuts and mutes"]
+
+
+def _burn_cues(storage: Storage, project: Project, state: TimelineState) -> list[Cue]:
+    """The caption cues to burn into an export (F-61): the ones ``GET .../captions`` gives in
+    output timing. 422 without a transcript (the plain export still works); 503 when the cached
+    one can't be read."""
+    try:
+        transcript = project_transcript(storage, project)
+    except ModuleError as e:
+        logger.warning("the cached transcript of %s can't be used: %s", project.id, e)
+        raise HTTPException(
+            status_code=503, detail="this video's cached transcript can't be read"
+        ) from e
+    if transcript is None:
+        raise HTTPException(
+            status_code=422,
+            detail="can't burn in captions: no transcript yet. Transcribe the video first, "
+            "or export without captions.",
+        )
+    duration = _probe(storage, project).duration
+    return make_cues(transcript, state, timing="output", duration=duration)
+
+
 @router.post("/{project_id}/exports")
-def create_export(project_id: str, storage: StorageDep) -> ExportReply:
+def create_export(
+    project_id: str,
+    storage: StorageDep,
+    captions: Literal["none", "burn"] = "none",
+) -> ExportReply:
     """Render the timeline into a new MP4 in the project's ``exports/``. 422 with the reason
-    when the timeline has an edit the renderer can't apply yet, or cuts that leave nothing."""
+    when the timeline has an edit the renderer can't apply yet, or cuts that leave nothing.
+
+    ``captions=burn`` draws the captions (F-61, the cues of ``GET .../captions`` in output
+    timing) into the picture; it needs a transcript (422 without one). ``none`` (the default)
+    leaves the picture as the timeline makes it."""
     project = _open(storage, project_id)
     with _one_request_at_a_time(project.id):
         # The player shows the proposed edit; an export now would leave it out.
         _refuse_while_waiting(project, "before exporting")
+        state = project.state()
+        cues = _burn_cues(storage, project, state) if captions == "burn" else None
         analysed, tracks = _tracks(storage, project)
         diarization = _diarization(storage, project)
         name = f"{new_id('export')}.mp4"
-        state = project.state()
         video = _video(storage, project, state)
         try:
             result = export(
@@ -1298,6 +1332,7 @@ def create_export(project_id: str, storage: StorageDep) -> ExportReply:
                 ),
                 diarization=diarization,
                 analysed=analysed,
+                captions=cues,
             )
         except (UnsupportedEdit, NothingToRender) as e:
             # These two only name edits (rule labels, speakers, filters), never files.
@@ -1321,7 +1356,8 @@ def create_export(project_id: str, storage: StorageDep) -> ExportReply:
                 f"({clock(state.source_to_output(iv.start))}–"
                 f"{clock(state.source_to_output(iv.end))})"
                 for iv in result.also_silenced
-            ],
+            ]
+            + (_NOTHING_TO_BURN if cues == [] else []),
         )
 
 

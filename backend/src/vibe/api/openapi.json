@@ -1131,7 +1131,7 @@
           "projects"
         ],
         "summary": "Create Export",
-        "description": "Render the timeline into a new MP4 in the project's ``exports/``. 422 with the reason\nwhen the timeline has an edit the renderer can't apply yet, or cuts that leave nothing.",
+        "description": "Render the timeline into a new MP4 in the project's ``exports/``. 422 with the reason\nwhen the timeline has an edit the renderer can't apply yet, or cuts that leave nothing.\n\n``captions=burn`` draws the captions (F-61, the cues of ``GET .../captions`` in output\ntiming) into the picture; it needs a transcript (422 without one). ``none`` (the default)\nleaves the picture as the timeline makes it.",
         "operationId": "create_export_api_projects__project_id__exports_post",
         "parameters": [
           {
@@ -1141,6 +1141,20 @@
             "schema": {
               "type": "string",
               "title": "Project Id"
+            }
+          },
+          {
+            "name": "captions",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "none",
+                "burn"
+              ],
+              "type": "string",
+              "default": "none",
+              "title": "Captions"
             }
           }
         ],
