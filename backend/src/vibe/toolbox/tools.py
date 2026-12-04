@@ -1096,6 +1096,11 @@ def mute(args: MuteArgs, ctx: ToolContext) -> EditResult:
 def mute_ranges(args: MuteRangesArgs, ctx: ToolContext) -> EditResult:
     """Mute several ranges as one request: one ``Mute`` op per range, written together, so undo
     takes them all back (``cut_ranges``' twin)."""
+    if args.speaker is not None:
+        # Same checks as ``mute``: a speaker the diarization can't back is refused here, not
+        # reported as done and refused later at export (#108 review).
+        for r in args.time_ranges:
+            _check_speaker("mute_ranges", args.speaker, r, ctx)
     ops = [
         Mute(request_id=ctx.request_id, source=ctx.source, time_range=r, speaker=args.speaker)
         for r in args.time_ranges
