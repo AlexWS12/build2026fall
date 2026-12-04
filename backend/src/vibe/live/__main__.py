@@ -172,6 +172,11 @@ def _say_parser() -> argparse.ArgumentParser:
         metavar="SPEC",
         help="the run's detector specs; only needed when no run is watching --log",
     )
+    parser.add_argument(
+        "--identity",
+        metavar="ID",
+        help='the run\'s --identity, for "except me"; only needed when no run is watching --log',
+    )
     return parser
 
 
@@ -506,7 +511,7 @@ def say_main(argv: list[str]) -> int:
     """``python -m vibe.live say "…" --log FILE``: change a watching run's rules (F-55). Prints
     the reply; exit 0 when the rules changed, 1 when the request was answered without a change
     (a question, a refusal), 2 for bad input."""
-    from vibe.live.chat import labels_for, say  # the planner stays out of a live run's imports
+    from vibe.live.chat import identity_for, labels_for, say  # keeps the planner out of a run
 
     args = _say_parser().parse_args(argv)
     logging.basicConfig(level=logging.ERROR)
@@ -515,7 +520,8 @@ def say_main(argv: list[str]) -> int:
         if args.detectors:
             labels = LiveAnalyzer.from_specs(args.detectors).labels
         labels, watching = labels_for(args.log, labels)
-        result = say(args.request, args.log, labels)
+        identity = identity_for(args.log, args.identity)
+        result = say(args.request, args.log, labels, identity=identity)
     except (LiveError, NotInstalled, ValueError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

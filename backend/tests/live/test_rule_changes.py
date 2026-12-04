@@ -396,8 +396,8 @@ def test_say_adds_and_removes_rules_and_undo_brings_them_back(tmp_path: Path) ->
 @pytest.mark.parametrize(
     ("request_text", "reply"),
     [
-        ("blur faces", "only change the standing rules"),  # a one-off edit, not a rule
         ("cut the first 5 seconds", "only change the standing rules"),
+        ("mute the audio", "only change the standing rules"),
         ("always blur license plates", "no detector for license plate"),
         ("stop blurring faces", "no standing rule for face"),
         ("make it pop", "couldn't turn that into an edit"),
@@ -569,3 +569,61 @@ def test_say_exit_codes(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
     printed = capsys.readouterr().out
     assert "every person is blurred" in printed and "no live run is watching" in printed
     assert run_cli("say", "cut the first 5 seconds", "--log", str(log), *detectors) == 1
+
+
+def rules_in(path: Path) -> list[Rule]:
+    return OpLog.from_jsonl(path.read_text("utf-8")).state().rules
+
+
+def test_a_one_off_request_is_read_as_a_standing_rule(tmp_path: Path) -> None:
+    path = tmp_path / "rules.jsonl"
+    done = say("blur faces", path, BOTH)
+    assert done.changed and done.reply == "From now on, every face is blurred."
+    assert [(r.category, r.effect.type) for r in rules_in(path)] == [("face", "blur")]
+
+
+@pytest.mark.parametrize(
+    ("request_text", "effect"),
+    [
+        ("make sure only I am visible, blur everyone else", "blur"),  # README's request
+        ("Only I am visible", "blur"),
+        ("only me on camera, pixelate everyone else", "pixelate"),
+        ("always blur everyone except me", "blur"),
+        ("always pixelate everyone but me", "pixelate"),
+        ("black box everyone else except for me", "box"),
+    ],
+)
+def test_everyone_except_me_keeps_the_runs_identity_visible(
+    tmp_path: Path, request_text: str, effect: str
+) -> None:
+    path = tmp_path / "rules.jsonl"
+    done = say(request_text, path, BOTH, identity="id_me")
+    assert done.changed and "You (id_me) stay visible" in done.reply
+    (rule,) = rules_in(path)
+    assert (rule.category, rule.effect.type, rule.except_identities) == (
+        "person",
+        effect,
+        ["id_me"],
+    )
+
+
+def test_except_me_needs_an_identity_and_a_rule(tmp_path: Path) -> None:
+    path = tmp_path / "rules.jsonl"
+    done = say("only I am visible", path, BOTH)
+    assert not done.changed and "--identity" in done.reply and not path.exists()
+    assert say("always blur faces", path, BOTH).changed
+    done = say("undo except me", path, BOTH, identity="id_me")
+    assert not done.changed and "goes with a new rule" in done.reply
+
+
+def test_say_takes_the_identity_from_the_watching_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    log = tmp_path / "rules.jsonl"
+    status = {"labels": ["face", "person"], "identity": "id_me"}
+    status_path(log).write_text(json.dumps(status), encoding="utf-8")
+    assert run_cli("say", "only I am visible", "--log", str(log)) == 0
+    assert "You (id_me) stay visible" in capsys.readouterr().out
+    assert rules_in(log)[0].except_identities == ["id_me"]
+    # And the run takes the file: the rule names the identity it checks.
+    assert read_rules(log.read_text("utf-8"), BOTH).state.rules[0].except_identities == ["id_me"]
