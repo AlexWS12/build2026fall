@@ -113,13 +113,14 @@ export function TimelineView({
           {grouped ? lane.name : <span className={`${styles.tag} ${styles[lane.kind]}`}>{lane.name}</span>}
         </span>
         <span className={styles.track}>
-          {lane.spans.map((span) => {
+          {lane.spans.map((span, i) => {
             const end = span.end ?? total
             const dimmed =
               !!focusedRequest && span.requestId !== null && span.requestId !== focusedRequest
             return (
               <span
-                key={`${span.start}-${span.label}`}
+                // One op on several targets repeats start and label in "All targets" (dry run 5).
+                key={`${i}-${span.start}-${span.label}`}
                 className={`${styles.span} ${styles[lane.kind]}${dimmed ? ` ${styles.dimmed}` : ''}`}
                 style={{ left: percent(span.start), width: percent(end - span.start) }}
                 title={

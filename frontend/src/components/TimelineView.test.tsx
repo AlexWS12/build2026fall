@@ -92,6 +92,22 @@ test('more than four targets fold into one lane until the viewer opens them', as
   expect(screen.getByRole('button', { name: 'Fold' })).toHaveAttribute('aria-expanded', 'true')
 })
 
+test('one mask op on many targets folds into one lane without duplicate keys (dry run 5)', async () => {
+  const { vi } = await import('vitest')
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+  try {
+    // "pixelate everyone from 5 seconds to 10 seconds": one op, the same span on every track.
+    const span = { ...blurFirstHalf.masks.trk_1[0], start: 5, end: 10 }
+    const masks = Object.fromEntries([1, 2, 3, 4, 5].map((n) => [`trk_${n}`, [span]]))
+    render(<TimelineView state={{ ...empty, masks }} duration={30} />)
+    expect(screen.getByText('All targets')).toBeInTheDocument()
+    const keyWarnings = error.mock.calls.filter((args) => args.some((a) => String(a).includes('same key')))
+    expect(keyWarnings).toEqual([])
+  } finally {
+    error.mockRestore()
+  }
+})
+
 // --- Trim handles --------------------------------------------------------------------------
 
 test('there are no trim handles without onTrim', () => {
