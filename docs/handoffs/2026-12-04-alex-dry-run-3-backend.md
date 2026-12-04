@@ -10,7 +10,7 @@ status: done
 
 # Dry run 3, backend fixes: bugs 5, 7 and 8
 
-Fixes three bugs from [the third demo dry run](2026-12-04-alex-demo-dry-run-3.md) ("(b) Bugs, ranked"; that entry is on the `claude/dry-run-3-2927b1` branch if it isn't merged yet).
+Fixes three bugs from [the third demo dry run](2026-12-04-alex-demo-dry-run-3.md) ("(b) Bugs, ranked").
 
 > **Heads-up:** no contract, schema, API route, tool name/argument or dependency change. `cut_range`, `cut_ranges` and `keep_range` now refuse a little more (below). Nothing under `frontend/` or `api/targets.py` was touched.
 
@@ -33,7 +33,7 @@ uv run ruff check . && uv run ruff format --check .
 ```
 New tests: `tests/toolbox/test_cut_too_short.py` (8), 2 in `test_planner.py`, 1 in `test_providers.py` (a real `OllamaProvider` against a closed local port, through `SchemaPlanner` and `plan_request`), and stronger assertions in `test_rule_templates.py`. With the source changes reverted, all the new bug 5 and bug 8 tests fail, and the bug 7 test files fail to import (`LlmUnreachable` missing).
 
-Checked 2026-12-04, Windows 11, no GPU, stub backends: full backend suite **3761 passed, 10 skipped, 0 failed**; ruff check and format clean.
+Checked 2026-12-04, Windows 11, no GPU, stub backends: full backend suite **3770 passed, 10 skipped, 0 failed** (after rebasing on `a46d2fa`); ruff check and format clean.
 
 ## Not tested
 - In the app: none of the three replies was checked in the UI, only through the planner, the toolbox and `explain_failure`.
