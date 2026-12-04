@@ -18,6 +18,11 @@ is refused (``UnsupportedEdit``) rather than exported without them.
 A background edit (F-63) is drawn once, with the masks before the look, so the look runs on the
 changed background like on the rest of the frame (a sepia look over a blurred background); the
 pass after the look draws only the masks.
+
+Removed targets (F-16, ``remove`` masks) need the frames around each one: their background
+plates are worked out in a pre-pass before anything is written (``render.remove.build_plates``,
+unless the caller passes cached ``plates``), and filled in per frame. With a look, they're
+filled before it, like the background, and not again after it.
 """
 
 import os
@@ -49,8 +54,21 @@ from vibe.render.audio import (
 from vibe.render.burn import CaptionBurner
 from vibe.render.captions import Cue
 from vibe.render.errors import LookFailed, NothingToRender, RenderError, UnsupportedEdit
-from vibe.render.frame import FrameRenderer, RenderIssue, ShapeUse, check_rule_coverage
+from vibe.render.frame import (
+    FrameRenderer,
+    RenderIssue,
+    ShapeUse,
+    check_rule_coverage,
+    check_video,
+)
 from vibe.render.mask_report import MaskAudit, audit_masks
+from vibe.render.remove import (
+    FALLBACK_MESSAGES,
+    Plates,
+    build_plates,
+    has_removals,
+    removed_targets,
+)
 from vibe.render.shape import MaskLookup
 from vibe.video import (
     AudioInfo,
@@ -128,6 +146,7 @@ def export(
     captions: Sequence[Cue] | None = None,
     look: Look | None = None,
     masks: MaskLookup | None = None,
+    plates: Plates | None = None,
 ) -> RenderResult:
     """Render ``source`` with ``state`` and ``tracks`` into an MP4 at ``out_path``.
 
@@ -152,6 +171,11 @@ def export(
     ``masks`` (F-15, e.g. from ``vision.masks.ensure_masks``) hides targets by their shape where
     a mask fits, and by the padded box everywhere else (``FrameRenderer``).
 
+    ``plates`` (F-16) are the backgrounds removed targets are filled from, e.g. cached by the
+    caller (``render.remove.save_plates``); without them, and with something removed, they're
+    worked out from ``source`` before anything is written. ``Plates()`` (none) covers every
+    removed target instead, and each one is listed in ``issues``.
+
     Raises ``UnsupportedEdit`` before anything is written if the timeline has an edit this
     renderer can't apply yet, ``RenderError`` if the output can't be made (``NothingToRender``
     when the cuts remove everything; also when ``out_path`` is the source), and the video
@@ -162,7 +186,7 @@ def export(
         raise RenderError(f"exports are .mp4 files, got {out_path.name}")
     if source.exists() and out_path.exists() and out_path.samefile(source):
         raise RenderError(f"{out_path} is the source video: exporting there would overwrite it")
-    tracks = list(tracks)  # read twice below, and it may be a generator
+    tracks = list(tracks)  # read several times below, and it may be a generator
     if state.looks and look is None:
         raise UnsupportedEdit(
             "the timeline has generated looks, and nothing was given to run them; "
@@ -171,13 +195,29 @@ def export(
     check_audio(state, diarization)
     speaker_mutes = resolve_speaker_mutes(state, diarization)
     state = speaker_mutes.state  # from here on, every mute silences all the audio
-    # With a look, the background is drawn before it (by premask) and not again after it.
-    renderer = FrameRenderer(state, tracks, masks, analysed=analysed, background=look is None)
-    # Its own renderer: FrameRenderer tracks issues frame to frame, so one instance per pass.
-    premask = FrameRenderer(state, tracks, masks, analysed=analysed) if look is not None else None
+    check_video(state, analysed)  # what FrameRenderer refuses, refused before reading anything
     check_rule_coverage(state, tracks)
     info = probe(source)
     index = FrameIndex.build(source)
+    if plates is None and has_removals(state):
+        plates = build_plates(source, state, tracks, index)
+    # With a look, the background is drawn and removed targets filled before it (by premask),
+    # and not again after it.
+    renderer = FrameRenderer(
+        state,
+        tracks,
+        masks,
+        analysed=analysed,
+        background=look is None,
+        plates=plates,
+        removals=look is None,
+    )
+    # Its own renderer: FrameRenderer tracks issues frame to frame, so one instance per pass.
+    premask = (
+        FrameRenderer(state, tracks, masks, analysed=analysed, plates=plates)
+        if look is not None
+        else None
+    )
     audit = audit_masks(
         state, tracks, duration=index.end, frame_times=index.times.tolist(), analysed=analysed
     )
@@ -195,11 +235,20 @@ def export(
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
+    issues = renderer.issues
+    if premask is not None:  # removals were done before the look: their reports are premask's
+        removed, seen = removed_targets(state), {(i.track_id, i.message) for i in issues}
+        issues += [
+            i
+            for i in premask.issues
+            if (i.message in FALLBACK_MESSAGES or i.track_id in removed)
+            and (i.track_id, i.message) not in seen
+        ]
     return RenderResult(
         out_path,
         frames,
         duration,
-        tuple(renderer.issues),
+        tuple(issues),
         audit,
         speaker_mutes.also_silenced,
         renderer.shape_use,

@@ -122,6 +122,15 @@ from vibe.render import (
     to_srt,
     to_vtt,
 )
+from vibe.render.remove import (
+    PLATES_KIND,
+    Plates,
+    build_plates,
+    has_removals,
+    load_plates,
+    plates_key,
+    save_plates,
+)
 from vibe.settings import PlannerUnavailable, SettingsError, planner_for, vision_analysis
 from vibe.storage import (
     ChatRecord,
@@ -374,7 +383,10 @@ class MaskEffectBody(Model):
     targets: list[str] = Field(
         min_length=1, description="Track ids whose mask effect to change over the whole clip."
     )
-    effect: EffectType = Field(description="The new effect: blur, pixelate or box.")
+    effect: EffectType = Field(
+        description="The new effect: blur, pixelate, box, or remove (F-16: the export fills the "
+        "target's place with the background)."
+    )
 
 
 class ReviewAction(Model):
@@ -394,6 +406,7 @@ class ExportReply(Model):
     duration: float = Field(description="Length of the output in seconds.")
     issues: list[str] = Field(
         description="What the renderer masked more because of (a lost track, a missing one), "
+        "where a removed target was covered instead of removed or partly inpainted (F-16), "
         "and where muting a speaker also silenced someone talking over them (F-32)."
     )
 
@@ -1605,6 +1618,7 @@ def create_export(
         video = _video(storage, project, state)
         masks, mask_issue = _shape_masks(storage, project, video, state, tracks)
         try:
+            plates = _removal_plates(storage, project, video, state, tracks)
             result = export(
                 storage.video_path(video),
                 state,
@@ -1618,6 +1632,7 @@ def create_export(
                 captions=cues,
                 look=look,
                 masks=masks,
+                plates=plates,
             )
         except (UnsupportedEdit, NothingToRender, LookFailed) as e:
             # These only name edits (rule labels, speakers, filters, a look's frames), never
@@ -1675,6 +1690,28 @@ def _shape_masks(
         return None, f"shapes unavailable: {what} by their boxes"
     logger.info("masks for project %s: %s", project.id, report)
     return masks, None
+
+
+def _removal_plates(
+    storage: Storage, project: Project, video: VideoRef, state: TimelineState, tracks: list[Track]
+) -> Plates | None:
+    """The backgrounds removed targets are filled from (F-16), worked out from ``video`` (the one
+    that's rendered, like ``_shape_masks``) and cached under its sha256 by what's removed and the
+    tracks (``plates_key``), so exporting again doesn't read the clip twice. None when nothing is
+    removed. A cache that can't be written only costs the next export the pre-pass again."""
+    if not has_removals(state):
+        return None
+    key = plates_key(video.sha256, state, tracks)
+    path = storage.cache_path(video.sha256, PLATES_KIND, key).with_suffix(".npz")
+    plates = load_plates(path)
+    if plates is not None:
+        return plates
+    plates = build_plates(storage.video_path(video), state, tracks)
+    try:
+        save_plates(path, plates)
+    except OSError:
+        logger.exception("caching the plates for project %s failed", project.id)
+    return plates
 
 
 _segmenting = threading.Lock()

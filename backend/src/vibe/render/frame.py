@@ -1,5 +1,6 @@
 """The per-frame path: one frame and its source time in, that frame with its masks applied out
-(and its background changed, F-63, ``render.background``).
+(its removed targets filled with the background, F-16, ``render.remove``, and its background
+changed, F-63, ``render.background``).
 
 Preview, export and live mode all go through here, so they look the same. It's pure: no files,
 no cache and no network (live mode can't wait on any of them), and the same inputs always give
@@ -14,6 +15,8 @@ from dataclasses import dataclass, replace
 import numpy as np
 
 from vibe.contract import BackgroundSpan, Effect, Rule, TimelineState, TimeRange, Track
+from vibe.contract.common import REMOVE_EFFECTS
+from vibe.render import remove
 from vibe.render.background import KEEP_PADDING, apply_background
 from vibe.render.effects import apply_effect
 from vibe.render.errors import UnsupportedEdit
@@ -138,6 +141,13 @@ class FrameRenderer:
     the tracks labelled like its ``keep`` changes, each kept by its padded box, or by its shape
     where one fits (``masks``). ``background=False`` leaves it out (the pass after a generated
     look, which already ran on a changed background).
+
+    A ``remove`` mask (F-16) is drawn before every other mask: the target's region (shape or
+    padded box) is filled from ``plates`` (``render.remove``, worked out ahead by the export).
+    Without a plate for the frame, with the camera moving, or with any pixel of the region never
+    seen empty, the target's padded box is covered instead (``apply_effect``'s ``remove``) and
+    the frame is reported (privacy fails closed). ``removals=False`` skips them: the pass after a
+    generated look, whose frames had them removed before the look.
     """
 
     def __init__(
@@ -148,10 +158,14 @@ class FrameRenderer:
         *,
         analysed: bool | None = None,
         background: bool = True,
+        plates: "remove.Plates | None" = None,
+        removals: bool = True,
     ) -> None:
         check_video(state, analysed)
         self.state = state
         self._shapes = masks
+        self._plates = plates
+        self._removals = removals
         self._shape_use: dict[str, ShapeUse] = {}
         self._background = background and bool(state.background)
         self._keep_use = ShapeUse()
@@ -161,7 +175,8 @@ class FrameRenderer:
             self._paths.setdefault(track.track_id, []).append(TrackPath(track))
         self._by_label = _index(tracks) if state.rules or self._background else {}
         self._issues: list[RenderIssue] = []
-        self._ongoing: dict[str, int] = {}  # track id -> its issue, if the last frame had one
+        # (track id, message) -> its issue, if the last frame had one
+        self._ongoing: dict[tuple[str, str], int] = {}
 
     @property
     def shape_use(self) -> dict[str, ShapeUse]:
@@ -195,8 +210,10 @@ class FrameRenderer:
         frame is on screen then covers it too, so no mask starts late, and none is too short to
         reach a frame. Without it (live doesn't know yet), only masks in effect at ``t`` apply.
 
-        Explicit masks are drawn first, sorted by track id, then standing rules, sorted by rule
-        id, then the background edit (F-63), if any. ``tracks``, if given, replaces the tracks
+        Removed targets (F-16) are filled first, sorted by track id, then explicit masks are
+        drawn, sorted by track id, then standing rules, sorted by rule id, then the background
+        edit (F-63), if any. Filling first means a plate (pixels from other frames) never paints
+        over another mask. ``tracks``, if given, replaces the tracks
         rules and the background's keep-region match against for this frame only
         (live mode: what the detectors and tracker know now). Pass tracks whose keyframes cover
         at least ``[t - HOLD_SECONDS, t]``: a track missing from one frame is then still held,
@@ -211,6 +228,11 @@ class FrameRenderer:
         previous, self._ongoing = self._ongoing, {}
         by_label = self._by_label if tracks is None else _index(tracks)
         explicit = self._masks(t, until)
+        removing = [e for e in explicit if e[1].type in REMOVE_EFFECTS]
+        explicit = [e for e in explicit if e[1].type not in REMOVE_EFFECTS]
+        if self._removals:
+            for track_id, effect, placed in removing:
+                self._remove(out, track_id, effect, placed, t, previous)
         for n, (track_id, effect, placed) in enumerate(explicit + self._rules(t, until, by_label)):
             if placed is None:
                 # A target with no geometry can be anywhere: hide the whole frame.
@@ -230,8 +252,73 @@ class FrameRenderer:
         if self._background:
             span = self._background_span(t, until)
             if span is not None:
-                apply_background(out, self._keep_region(span, t, until, by_label, out), span.effect)
+                removed = {track_id for track_id, _, _ in removing}
+                keep = self._keep_region(span, t, until, by_label, out, removed)
+                apply_background(out, keep, span.effect)
         return out
+
+    def _remove(
+        self,
+        out: np.ndarray,
+        track_id: str,
+        effect: Effect,
+        placed: list[PlacedBox] | None,
+        t: float,
+        previous: dict[tuple[str, str], int],
+    ) -> None:
+        """Fill a removed target's place from its plate, or cover it (see the class)."""
+        height, width = out.shape[:2]
+        if placed is None:
+            message = "no track with this id, so the whole frame is masked"
+            self._report(track_id, message, t, previous)
+            apply_effect(out, (0, 0, width, height), effect)  # the remove effect's cover
+            return
+        if all(box.lost for box in placed):
+            self._report(track_id, "lost, so its nearest known box stays masked", t, previous)
+        plate = self._plates.at(t) if self._plates is not None else None
+        for box in placed:
+            rect = to_pixels(box.box, effect.padding + box.extra_padding, width, height)
+            if plate is None:
+                message = remove.NO_PLATE
+            elif not plate.still:
+                message = remove.CAMERA_MOVES
+            else:
+                region, where = self._remove_region(track_id, box, rect, effect, width, height)
+                try:
+                    if remove.fill(plate, out, region, where):
+                        self._report(track_id, remove.INPAINTED, t, previous)
+                    continue
+                except LookupError:
+                    message = remove.NEVER_EMPTY
+                except Exception:
+                    log.exception("render: %s: filling its place failed, so it's covered", track_id)
+                    message = remove.NO_PLATE
+            self._report(track_id, message, t, previous)
+            apply_effect(out, rect, effect)  # the whole padded box, covered
+
+    def _remove_region(
+        self, track_id: str, box: PlacedBox, rect: Rect, effect: Effect, width: int, height: int
+    ) -> tuple[Rect, np.ndarray | None]:
+        """Where to fill: the target's shape (F-15, grown like a mask's) over the box and the
+        shape together where one fits, else the padded box (``where`` None)."""
+        if self._shapes is None:
+            return rect, None
+        use = self._shape_use.setdefault(track_id, ShapeUse())
+        try:
+            shape = place_shape(self._shapes, track_id, box, effect.padding, width, height)
+        except Exception:
+            log.exception("render: %s: its shape failed, so its box is filled", track_id)
+            shape = None
+        if shape is None:
+            use.box += 1
+            return rect, None
+        use.shape += 1
+        (sx1, sy1, sx2, sy2), mask = shape
+        x1, y1 = min(rect[0], sx1), min(rect[1], sy1)
+        x2, y2 = max(rect[2], sx2), max(rect[3], sy2)
+        where = np.zeros((y2 - y1, x2 - x1), dtype=bool)
+        where[sy1 - y1 : sy2 - y1, sx1 - x1 : sx2 - x1] = mask
+        return (x1, y1, x2, y2), where
 
     def _background_span(self, t: float, until: float | None) -> BackgroundSpan | None:
         """The background edit on this frame: the one in effect at ``t``, else one starting
@@ -248,15 +335,17 @@ class FrameRenderer:
         until: float | None,
         by_label: dict[str, tuple[list[float], list[_Candidate]]],
         out: np.ndarray,
+        removed: set[str] | None = None,
     ) -> np.ndarray:
         """Where the frame stays as it is: every track labelled ``span.keep`` that counts on this
-        frame (a standing rule's window), by its shape where one fits, else its padded box."""
+        frame (a standing rule's window), by its shape where one fits, else its padded box. A
+        person removed on this frame (F-16) isn't kept: their place is background now."""
         height, width = out.shape[:2]
         keep = np.zeros((height, width), dtype=bool)
         los, candidates = by_label.get(span.keep, ([], []))
         end = bisect_right(los, t) if until is None else bisect_left(los, until)
         for c in candidates[:end]:
-            if c.hi < t:
+            if c.hi < t or (removed and c.track.track_id in removed):
                 continue
             box = c.path.at(max(t, c.lo))
             rect = to_pixels(box.box, KEEP_PADDING + box.extra_padding, width, height)
@@ -359,16 +448,20 @@ class FrameRenderer:
                 rules.append(rule)
         return rules
 
-    def _report(self, track_id: str, message: str, t: float, previous: dict[str, int]) -> None:
-        """Extend the track's issue if it was ongoing on the last frame, or start a new one."""
-        position = self._ongoing.get(track_id, previous.get(track_id))
+    def _report(
+        self, track_id: str, message: str, t: float, previous: dict[tuple[str, str], int]
+    ) -> None:
+        """Extend the track's issue with this message if it was ongoing on the last frame, or
+        start a new one."""
+        key = (track_id, message)
+        position = self._ongoing.get(key, previous.get(key))
         if position is None:
             position = len(self._issues)
             self._issues.append(RenderIssue(track_id, message, t, t))
             log.warning("render: %s at %.3f s: %s", track_id, t, message)
         else:
             self._issues[position] = replace(self._issues[position], last_seen=t)
-        self._ongoing[track_id] = position
+        self._ongoing[key] = position
 
 
 def render_frame(
@@ -380,9 +473,11 @@ def render_frame(
     masks: MaskLookup | None = None,
     *,
     analysed: bool | None = None,
+    plates: "remove.Plates | None" = None,
 ) -> np.ndarray:
     """One frame, without keeping a renderer around: see ``FrameRenderer.render``."""
-    return FrameRenderer(state, tracks, masks, analysed=analysed).render(image, t, until)
+    renderer = FrameRenderer(state, tracks, masks, analysed=analysed, plates=plates)
+    return renderer.render(image, t, until)
 
 
 def _in_range(r: TimeRange, t: float) -> bool:

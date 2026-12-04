@@ -222,6 +222,14 @@ def test_a_background_edit_is_refused_for_now() -> None:
         check_live_rules(state, frozenset({"person"}))
 
 
+def test_a_removal_is_refused_with_its_own_reason() -> None:
+    """F-16 needs frames after the one shown, which a stream doesn't have."""
+    span = {"start": 0.0, "op_id": "o", "request_id": "r", "effect": {"type": "remove"}}
+    state = TimelineState.model_validate({"masks": {"trk_1": [span]}})
+    with pytest.raises(UnsupportedEdit, match="live mode can't remove anyone"):
+        check_live_rules(state, frozenset({"person"}))
+
+
 def test_the_example_log_masks_the_person_and_refuses_the_plate_rule() -> None:
     lines = EXAMPLE.read_text(encoding="utf-8").splitlines()
     person_only = OpLog.from_jsonl("\n".join(lines[:2])).state()  # header + the person rule
