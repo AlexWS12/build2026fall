@@ -112,15 +112,18 @@ export function useSession(api: ApiClient): { session: Session; commands: Sessio
     }
 
     const snapshot = async (id: string, videoUrl: () => string): Promise<Snapshot> => {
-      const [detail, timeline, history, messages, tracks, review, pending] = await Promise.all([
-        api.getProject(id),
-        api.getState(id),
-        api.getHistory(id),
-        api.getMessages(id),
-        api.getTracks(id),
-        reviewOf(id),
-        pendingOf(id),
-      ])
+      const [detail, timeline, history, messages, tracks, review, pending, speakers] =
+        await Promise.all([
+          api.getProject(id),
+          api.getState(id),
+          api.getHistory(id),
+          api.getMessages(id),
+          api.getTracks(id),
+          reviewOf(id),
+          pendingOf(id),
+          // Only for the preview and the transcript's labels: an error opens the project anyway.
+          api.getSpeakers(id).catch(() => null),
+        ])
       return {
         detail,
         timeline,
@@ -131,6 +134,7 @@ export function useSession(api: ApiClient): { session: Session; commands: Sessio
         outdated: tracks.outdated === true,
         ...review,
         ...pending,
+        speakers,
         videoUrl: videoUrl(),
       }
     }

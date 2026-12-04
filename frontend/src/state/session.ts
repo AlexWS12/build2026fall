@@ -1,6 +1,7 @@
 import type {
   ChatRecord,
   ChatReply,
+  Diarization,
   ExportReply,
   HistoryEntry,
   HistoryReply,
@@ -104,6 +105,8 @@ export interface Snapshot extends ReviewData, PendingData {
   messages: ChatRecord[]
   /** What this browser kept from an earlier visit (saved.ts): notes and the export link. */
   saved?: SavedProject | null
+  /** Who spoke when (F-32), or null when the video was never diarized. */
+  speakers?: Diarization | null
 }
 
 export interface OpenProject extends ReviewData, PendingData {
@@ -118,6 +121,8 @@ export interface OpenProject extends ReviewData, PendingData {
   outdated?: boolean
   /** The video's transcript (F-31), once it has been asked for in this session. */
   transcript: Transcript | null
+  /** Who spoke when (F-32), cached on the server; null when the video was never diarized. */
+  speakers?: Diarization | null
   chat: ChatEntry[]
   activity: Activity
   export: ExportState
@@ -481,6 +486,7 @@ function fromSnapshot(snapshot: Snapshot): OpenProject {
     pending: snapshot.pending,
     pendingError: snapshot.pendingError,
     transcript: null,
+    speakers: snapshot.speakers ?? null,
     chat: withNotes(chat, snapshot.saved?.notes ?? []),
     activity: IDLE,
     export: restoredExport(snapshot.saved?.export ?? null, snapshot.timeline),

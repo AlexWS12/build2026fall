@@ -77,3 +77,15 @@ test('reordering sends the clip ids in the new order', async () => {
   expect(init?.method).toBe('PUT')
   expect(JSON.parse(init?.body as string)).toEqual({ order: ['clip_b', 'clip_a'] })
 })
+
+test('a video never diarized has no speakers: a 404 is null, not an error (F-32)', async () => {
+  const body = JSON.stringify({ detail: 'no speaker turns for this video yet' })
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(body, { status: 404 })))
+  await expect(httpClient.getSpeakers('p1')).resolves.toBeNull()
+})
+
+test("speaker turns that can't be read are still an error (F-32)", async () => {
+  const body = JSON.stringify({ detail: "this video's speaker turns can't be read" })
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(body, { status: 503 })))
+  await expect(httpClient.getSpeakers('p1')).rejects.toThrow("can't be read")
+})

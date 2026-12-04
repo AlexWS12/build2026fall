@@ -32,6 +32,7 @@ export function createAutoClient(
     acceptPreview: (id) => pick().then((c) => c.acceptPreview(id)),
     rejectPreview: (id) => pick().then((c) => c.rejectPreview(id)),
     getState: (id) => pick().then((c) => c.getState(id)),
+    getSpeakers: (id) => pick().then((c) => c.getSpeakers(id)),
     getHistory: (id) => pick().then((c) => c.getHistory(id)),
     getMessages: (id) => pick().then((c) => c.getMessages(id)),
     getTracks: (id) => pick().then((c) => c.getTracks(id)),
