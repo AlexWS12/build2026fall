@@ -88,9 +88,11 @@ npm run gen:api && git diff --exit-code src/api/generated
 npm run lint && npm run typecheck && npm test && npm run build
 ```
 Results on this branch after merging origin/main at b19e565 (Windows 11, no GPU used,
-2026-12-04): see the PR description for the final run (filled in there once it finished).
+2026-12-04): ruff check and format clean, contract and OpenAPI files up to date; backend 4396
+passed, 11 skipped (the skip added here: real Telea, `cv2` isn't installed); generated types
+clean, lint and typecheck clean, frontend 350 passed (23 files), build OK.
 
-New tests (113 backend, 3 frontend), all on **synthetic** clips (a smooth still pattern with a
+New tests (116 backend, 3 frontend), all on **synthetic** clips (a smooth still pattern with a
 checkered red square, 160x120, 10 fps, lossless H.264):
 `tests/render/test_render_remove.py` (a moving square's place equals the background within 6
 grey levels per pixel, rendered and exported; a never-moving square covered without OpenCV,
