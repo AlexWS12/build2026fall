@@ -83,7 +83,7 @@ The core loop, end to end, on real footage:
 - **Mute a specific person:** speaker separation and diarization ("mute the guy on the right").
 - **Cut by content:** using the transcript ("cut where she talks about the weather") or by what's on screen ("cut the part with the dog").
 - **Draw or click to target:** a drawn box or clicked object becomes a tracked target.
-- **Object or person removal with background fill:** video inpainting, so the scene looks like they were never there. This is high-impact but hard; quality on long or fast-moving shots is the open risk.
+- **Object or person removal with background fill:** video inpainting, so the scene looks like they were never there. This is high-impact but hard; quality on long or fast-moving shots is the open risk. **First version (F-16, D-038):** "remove the man in red", "erase him" (pointed at) or "remove the people" fills their place with the background taken from the frames around it, with no model and on CPU, for a camera that stands still; where it can't (the camera moves, or the spot is never seen empty and OpenCV isn't installed for inpainting) the person is covered instead, never shown, and the export says so. "Remove the people in the background" is asked about: nothing tells the main person apart yet. A learned video inpainter (ProPainter, E2FGVI) is the next step for moving cameras.
 
 ### Live mode (priority stretch)
 **The scenario:** you're streaming from your apartment and someone walks in. You type "make sure only I am visible, blur everyone else", and from then on the stream going out has everyone but you blurred, within a short delay.
@@ -102,7 +102,7 @@ Output goes to an MP4 or to a virtual camera that OBS or a video call picks up (
 - Photos, treated as one-frame videos (KnightHacks already did this).
 - Captions and subtitles from the transcript.
 - Multi-clip projects: join clips, reorder, add and remove them, from the timeline or the chat ("move clip 2 to the start", "swap clips 1 and 3", "remove the second clip").
-- More generative edits: replace a background, change an object.
+- More generative edits: replace a background (first step: blur it or make it a colour, F-63), change an object, and a learned inpainter for removals on moving shots (F-16's first version is classical, still camera only).
 
 ### Out of scope
 - Training large models from scratch. Fine-tuning a small model is fine if a benchmark shows we need it.
