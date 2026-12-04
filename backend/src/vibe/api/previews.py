@@ -23,6 +23,15 @@ class PreviewSummary(Model):
     removed: list[TimeRange] = Field(description="The cuts the edit would add, in source time.")
 
 
+class LookPreview(Model):
+    """A generated look waiting for a go-ahead (F-65): the browser's player can't draw it, so
+    the server rendered the start of the video with it."""
+
+    url: str = Field(description="Where to GET the preview MP4: the first seconds, silent.")
+    description: str = Field(description="What the look is, in the user's words.")
+    code_sha256: str = Field(description="The generated code it runs, kept with the project.")
+
+
 class PreviewReply(Model):
     """A proposed edit waiting for accept or reject (``GET /api/projects/{id}/preview``)."""
 
@@ -38,6 +47,10 @@ class PreviewReply(Model):
             "Set when the edit no longer applies to the timeline as it is now: why. The state "
             "is then the current one, and the edit can only be discarded."
         ),
+    )
+    look: LookPreview | None = Field(
+        default=None,
+        description="Set when the edit is a generated look (F-65): its rendered preview.",
     )
 
 

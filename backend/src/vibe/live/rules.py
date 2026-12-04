@@ -70,6 +70,11 @@ def check_live_rules(state: TimelineState, labels: frozenset[str]) -> None:
             "live mode doesn't process audio yet: the timeline has mutes or audio filters; "
             "remove them for live mode"
         )
+    if state.looks:
+        raise UnsupportedEdit(
+            "live mode can't apply generated looks yet (each batch runs in its own process); "
+            "the timeline has some: undo them for live mode"
+        )
     missing = sorted({r.category for r in state.rules} - labels)
     if missing:
         names = ", ".join(m.replace("_", " ") for m in missing)
