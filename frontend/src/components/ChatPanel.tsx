@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import type { PreviewReply, Selection, StepReport } from '../api/types'
+import type { PreviewReply, Selection, StepReport, TimelineState } from '../api/types'
 import type { ChatEntry } from '../state/session'
 import { Panel } from './Panel'
 import { PreviewBar } from './PreviewBar'
 import styles from './ChatPanel.module.css'
-import { formatTime } from './timeline'
+import { formatTime, toScreen } from './timeline'
 
 const SUGGESTIONS = ['blur faces', 'cut the first 5 seconds', 'mute the first 5 seconds']
 
@@ -65,6 +65,7 @@ export function ChatPanel({
   pendingError = null,
   deciding = false,
   selection = null,
+  state = null,
   onClearSelection,
   onSend,
   onFocusRequest,
@@ -88,6 +89,9 @@ export function ChatPanel({
   deciding?: boolean
   /** What the user pointed at in the player (F-66): sent with the next message. */
   selection?: Selection | null
+  /** The timeline the player shows, so the pointed-at time reads on screen (after cuts), like
+   * the player's clock and chat requests (dry run 3, bug 4). */
+  state?: TimelineState | null
   onClearSelection?: () => void
   onSend: (text: string) => void
   onFocusRequest?: (requestId: string | null) => void
@@ -162,7 +166,8 @@ export function ChatPanel({
           <div className={styles.pointed} role="status">
             <span>
               Pointing at {selection.box ? 'a box' : 'what you clicked'} at{' '}
-              {formatTime(selection.t)}. Say what to do with it, like &ldquo;blur this&rdquo;.
+              {formatTime(state ? toScreen(state, selection.t) : selection.t)}. Say what to do
+              with it, like &ldquo;blur this&rdquo;.
             </span>
             {onClearSelection && (
               <button type="button" aria-label="Stop pointing at it" onClick={onClearSelection}>

@@ -161,16 +161,23 @@ export function Player({
   }, [playing])
 
   // The CC button decides whether the subtitles show. They follow the edits, so they show over
-  // the edited preview only. A new file after an edit is a new <track> (keyed by its URL), so the
-  // choice is applied again when it loads.
+  // the edited preview only. The browser would draw them inside the <video>, under the masks, so
+  // a blur over the bottom of the frame blurred the caption too (dry run 3, bug 2). The track
+  // stays 'hidden' (loaded, never drawn) and the active cue is drawn in our own layer above the
+  // masks. A new file after an edit is a new <track> (keyed by its URL), so it's followed again.
   const showCaptions = captionsOn && mode === 'preview'
-  const showCaptionsRef = useRef(showCaptions)
+  const [cue, setCue] = useState<{ src: string; text: string | null } | null>(null)
   useEffect(() => {
-    showCaptionsRef.current = showCaptions
-  })
-  useEffect(() => {
-    setTrackMode(video.current, showCaptions)
-  }, [showCaptions, captionsSrc])
+    const track = video.current?.textTracks?.[0]
+    if (!captionsSrc || !track) return
+    hideTrack(track)
+    const update = () => setCue({ src: captionsSrc, text: cueText(track) })
+    update()
+    track.addEventListener('cuechange', update)
+    return () => track.removeEventListener('cuechange', update)
+  }, [captionsSrc, src])
+  /** The caption to draw now: only the current file's, so an old file's cue never lingers. */
+  const caption = showCaptions && cue && cue.src === captionsSrc ? cue.text : null
 
   // Switching mode, or an edit landing, takes effect on the frame being shown.
   useEffect(() => {
@@ -398,7 +405,13 @@ export function Player({
                     src={captionsSrc}
                     srcLang={captionsLang ?? 'en'}
                     label="Subtitles"
-                    onLoad={() => setTrackMode(video.current, showCaptionsRef.current)}
+                    onLoad={(event) => {
+                      // Cues are read once loaded; 'hidden' again in case the browser reset it.
+                      const track = event.currentTarget.track ?? video.current?.textTracks?.[0]
+                      if (!track || !captionsSrc) return
+                      hideTrack(track)
+                      setCue({ src: captionsSrc, text: cueText(track) })
+                    }}
                   />
                 )}
               </video>
@@ -458,6 +471,13 @@ export function Player({
                   onPoint={(point) => target({ point })}
                   onBox={(box) => target({ box })}
                 />
+              )}
+              {/* Last in the stage, so it's drawn above the masks, outlines and target layer;
+                  clicks go through it. */}
+              {caption && (
+                <div className={styles.captions} data-testid="captions">
+                  <span>{caption}</span>
+                </div>
               )}
             </div>
           </div>
@@ -618,8 +638,33 @@ const maskKey = ({ ruleId, trackId }: PreviewMask): string => `${ruleId ?? 'mask
 
 const area = ({ box }: PreviewMask): number => (box ? (box[2] - box[0]) * (box[3] - box[1]) : 1)
 
-/** Shows or hides the subtitle track (F-61) of a player. */
-function setTrackMode(el: HTMLVideoElement | null, show: boolean) {
-  const track = el?.textTracks?.[0]
-  if (track) track.mode = show ? 'showing' : 'hidden'
+/** Loads the subtitle track (F-61) without the browser drawing it: the player draws it. */
+function hideTrack(track: TextTrack) {
+  track.mode = 'hidden'
+}
+
+const ENTITIES: Record<string, string> = {
+  '&amp;': '&',
+  '&lt;': '<',
+  '&gt;': '>',
+  '&quot;': '"',
+  '&#39;': "'",
+  '&nbsp;': ' ',
+  '&lrm;': '',
+  '&rlm;': '',
+}
+
+/** The subtitle text (F-61) showing now, as plain text: WebVTT tags like <v Speaker> or <i>
+ * dropped, entities decoded, one line per active cue. Null when nothing is said now. */
+function cueText(track: TextTrack): string | null {
+  const cues = track.activeCues
+  if (!cues || cues.length === 0) return null
+  const lines = Array.from(cues, (cue) => {
+    const raw = 'text' in cue ? String(cue.text) : ''
+    return raw
+      .replace(/<[^>]*>/g, '')
+      .replace(/&(amp|lt|gt|quot|#39|nbsp|lrm|rlm);/g, (entity) => ENTITIES[entity] ?? entity)
+      .trim()
+  }).filter(Boolean)
+  return lines.length ? lines.join('\n') : null
 }

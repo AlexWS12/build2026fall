@@ -17,6 +17,7 @@ import type {
   Track,
   Transcript,
 } from '../api/types'
+import { isTrim } from '../components/history'
 import { formatAt, toScreen } from '../components/timeline'
 
 type EffectType = Effect['type']
@@ -607,15 +608,24 @@ const KIND_LABEL: Record<string, string> = {
   remove_audio_filter: 'an audio filter removal',
   add_rule: 'a rule',
   remove_rule: 'a rule removal',
+  // Clips (F-62 phase 2): "Undid: move_clip." leaked the op's name (dry run 3, bug 10).
+  move_clip: 'a clip move',
+  add_clip: 'an added clip',
+  remove_clip: 'a clip removal',
 }
-const named = (kinds: string[]) => [...new Set(kinds.map((k) => KIND_LABEL[k] ?? k))].join(', ')
+/** The edits in words. A kind this list doesn't know yet still reads as words, never as an
+ * op name with underscores. */
+const named = (entry: HistoryEntry) =>
+  isTrim(entry)
+    ? 'a trim'
+    : [...new Set(entry.kinds.map((k) => KIND_LABEL[k] ?? k.replaceAll('_', ' ')))].join(', ')
 
 /** What the request whose status flipped between two histories was, in the user's words. */
 function changedRequest(before: HistoryReply, after: HistoryReply): string | null {
   const was = new Map(before.requests.map((r) => [r.request_id, r.status]))
   const changed = after.requests.find((r) => was.get(r.request_id) !== r.status)
   if (!changed) return null
-  return changed.text ? `"${changed.text}"` : (changed.reply ?? named(changed.kinds))
+  return changed.text ? `"${changed.text}"` : (changed.reply ?? named(changed))
 }
 
 function failureText(activity: Activity, message: string): string {
