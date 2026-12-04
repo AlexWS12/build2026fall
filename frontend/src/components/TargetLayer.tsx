@@ -114,12 +114,18 @@ const EFFECTS: { type: EffectType; label: string }[] = [
   { type: 'box', label: 'Black box' },
 ]
 
+/** What a click or box in target mode does: mask it now (F-14), or point it out for the next
+ * chat message (F-66), so "blur this until 0:30" knows what "this" is. */
+export type TargetAction = 'mask' | 'point'
+
 /** Under the picture while target mode is on: what to do, which effect, and the way out. */
 export function TargetBar({
   effect,
   busy,
   waiting = false,
+  action = 'mask',
   onEffect,
+  onAction,
   onDone,
 }: {
   effect: EffectType
@@ -127,29 +133,47 @@ export function TargetBar({
   busy: boolean
   /** An F-44 preview is waiting for Apply or Discard, so targeting has to wait too. */
   waiting?: boolean
+  action?: TargetAction
   onEffect: (effect: EffectType) => void
+  /** Without it, there's no "Point out" choice: a click always masks. */
+  onAction?: (action: TargetAction) => void
   onDone: () => void
 }) {
+  const pointing = action === 'point'
   return (
     <div className={styles.bar} role="group" aria-label="Target by hand">
-      <div className={styles.effects} role="group" aria-label="Effect">
-        {EFFECTS.map(({ type, label }) => (
-          <button
-            key={type}
-            type="button"
-            aria-pressed={effect === type}
-            onClick={() => onEffect(type)}
-          >
-            {label}
+      {onAction && (
+        <div className={styles.effects} role="group" aria-label="What a click does">
+          <button type="button" aria-pressed={!pointing} onClick={() => onAction('mask')}>
+            Mask now
           </button>
-        ))}
-      </div>
+          <button type="button" aria-pressed={pointing} onClick={() => onAction('point')}>
+            Point out
+          </button>
+        </div>
+      )}
+      {!pointing && (
+        <div className={styles.effects} role="group" aria-label="Effect">
+          {EFFECTS.map(({ type, label }) => (
+            <button
+              key={type}
+              type="button"
+              aria-pressed={effect === type}
+              onClick={() => onEffect(type)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
       <span className={styles.hint} aria-live="polite">
-        {waiting
-          ? 'Apply or discard the preview first.'
-          : busy
-            ? 'Working on it…'
-          : 'Click an outlined target, or drag a box around anything else. It follows the box through the clip.'}
+        {pointing
+          ? 'Click a target or drag a box, then say what to do with it in the chat, like "blur this until 0:30".'
+          : waiting
+            ? 'Apply or discard the preview first.'
+            : busy
+              ? 'Working on it…'
+              : 'Click an outlined target, or drag a box around anything else. It follows the box through the clip.'}
       </span>
       <button type="button" className={styles.done} onClick={onDone}>
         Done

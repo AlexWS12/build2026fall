@@ -3,6 +3,7 @@
 import pytest
 
 from vibe.toolbox import TOOLS, ToolSpec
+from vibe.toolbox.tools import EditResult
 
 SPECS = list(TOOLS.values())
 
@@ -13,10 +14,14 @@ def test_the_registry_has_the_planners_tools() -> None:
         "find_by_description",
         "resolve_time",
         "find_speech",
+        "find_topic",
+        "find_on_screen",
         "add_mask",
         "cut_range",
+        "cut_ranges",
         "keep_range",
         "mute",
+        "mute_ranges",
         "unmute",
         "denoise",
         "isolate_voice",
@@ -52,5 +57,19 @@ def test_ref_arguments_are_real_fields(spec: ToolSpec) -> None:
 
 
 def test_query_tools_return_something_a_later_step_can_use() -> None:
-    assert {s.returns for s in SPECS if s.kind == "query"} <= {"track_ids", "time_range"}
+    assert {s.returns for s in SPECS if s.kind == "query"} <= {
+        "track_ids",
+        "time_range",
+        "time_ranges",
+    }
     assert {s.returns for s in SPECS if s.kind == "edit"} == {"none"}
+
+
+def test_only_the_list_edits_take_a_list_of_ranges() -> None:
+    # A list of ranges goes only to the edits built for one (D-030): never to cut_range or mute,
+    # which take one range.
+    takes_several = {s.name for s in SPECS if "time_ranges" in s.ref_args.values()}
+    assert takes_several == {"cut_ranges", "mute_ranges"}
+    assert all(
+        s.kind == "edit" and s.result is EditResult for s in SPECS if s.name in takes_several
+    )

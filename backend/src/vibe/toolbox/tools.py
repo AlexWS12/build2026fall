@@ -9,7 +9,7 @@ import re
 import unicodedata
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import Field
 
@@ -27,12 +27,13 @@ from vibe.contract import (
     RemoveRule,
     Rule,
     TimeRange,
+    Track,
     Undo,
     Unmute,
 )
 from vibe.contract.common import Effect, Model
 from vibe.contract.state import Span
-from vibe.toolbox.context import DescriberError, ToolContext
+from vibe.toolbox.context import DescriberError, ToolContext, TopicJudgeError
 from vibe.toolbox.spec import ToolError
 from vibe.toolbox.time_range import TimeRangeError, check_range, resolve_range
 
@@ -61,6 +62,34 @@ def find_objects(args: FindObjectsArgs, ctx: ToolContext) -> FindObjectsResult:
         )
     ids = [t.track_id for t in ctx.tracks if t.label == args.label]
     return FindObjectsResult(track_ids=ids, count=len(ids))
+
+
+# --- selected_targets ---------------------------------------------------------------------
+
+
+class SelectedTargetsArgs(Model):
+    pass
+
+
+class SelectedTargetsResult(Model):
+    track_ids: list[str]
+    count: int
+
+
+def selected_targets(args: SelectedTargetsArgs, ctx: ToolContext) -> SelectedTargetsResult:
+    """What the user pointed at with this request (F-66): a click or a drawn box, already turned
+    into track ids by the API before planning. The planner only gets this tool when a request
+    carries a selection, and never writes the ids itself.
+
+    No selection is an error: "blur this" must not succeed with nothing masked.
+    """
+    if not ctx.selection:
+        raise ToolError(
+            "selected_targets: nothing is pointed at. Turn on Target mode, choose 'Point out', "
+            "click or drag a box around it, then send the request"
+        )
+    ids = list(dict.fromkeys(t.track_id for t in ctx.selection))
+    return SelectedTargetsResult(track_ids=ids, count=len(ids))
 
 
 # --- find_by_description ------------------------------------------------------------------
@@ -149,7 +178,8 @@ class ResolveTimeArgs(Model):
         min_length=1,
         description='A time phrase that needs the video\'s length: "first half", '
         '"second half", "the last third", "first 5 seconds", "last 0:10", "after 0:30", '
-        '"before 1:00", "between 0:10 and 0:40".',
+        '"before 1:00", "between 0:10 and 0:40"; in a project of several clips, "the second '
+        'clip", "clip 3", "the last clip".',
     )
 
 
@@ -166,7 +196,7 @@ def resolve_time(args: ResolveTimeArgs, ctx: ToolContext) -> ResolveTimeResult:
     if ctx.duration is None:
         raise ToolError(f"resolve_time: needs the video duration to resolve {args.phrase!r}")
     try:
-        return ResolveTimeResult(time_range=resolve_range(args.phrase, ctx.duration))
+        return ResolveTimeResult(time_range=resolve_range(args.phrase, ctx.duration, ctx.clips))
     except TimeRangeError as exc:
         raise TimeRangeError(f"resolve_time: {exc}") from None
 
@@ -234,6 +264,323 @@ def find_speech(args: FindSpeechArgs, ctx: ToolContext) -> FindSpeechResult:
     return FindSpeechResult(time_range=TimeRange(start=start, end=end))
 
 
+# --- find_on_screen ----------------------------------------------------------------------
+
+
+class FindOnScreenArgs(Model):
+    label: str = Field(
+        min_length=1,
+        description='A detector label to find on screen: "dog", "car", "face", "license_plate".',
+    )
+    description: str | None = Field(
+        default=None,
+        min_length=1,
+        description="Optional: only the tracks with the label that match this, as the user said "
+        'it ("in red", "wearing a hat"). Only sure matches count; unsure tracks are left in '
+        "the video and counted, so no cut rests on a guess.",
+    )
+
+
+class FindOnScreenResult(Model):
+    time_ranges: list[TimeRange] = Field(
+        description="Source-time ranges where the label is on screen, merged and padded, in order. "
+        "Pass them to cut_ranges."
+    )
+    track_ids: list[str] = Field(description="The detector tracks the ranges came from.")
+    count: int = Field(description="How many tracks are in track_ids.")
+    left_out_uncertain: int = Field(
+        description="Keyframes the detector was unsure of, ignored, so no cut rests on a guess."
+    )
+    left_out_short: int = Field(
+        default=0,
+        description="Sure sightings shorter than ONSCREEN_MIN_S, left in the video (likely false "
+        "detections, but they may be real brief appearances).",
+    )
+    left_out_unsure: int = Field(
+        default=0,
+        description="With a description: tracks the judge was unsure match it, left in the video.",
+    )
+
+
+def _sure_matches(
+    name: str, label: str, description: str, found: list[Track], ctx: ToolContext
+) -> tuple[list[Track], int]:
+    """The tracks in ``found`` the describer surely says match ``description``, and how many it
+    was unsure of. A cut removes footage, so unlike a mask it only takes sure answers (D-030)."""
+    if ctx.describer is None:
+        raise ToolError(f"{name}: nothing here can look at the video to check {description!r}")
+    try:
+        verdicts = ctx.describer.ask(found, description, ctx.tracks)
+    except DescriberError as exc:
+        raise ToolError(f"{name}: couldn't check {description!r}: {exc}") from None
+    sure = [t for t in found if verdicts.get(t.track_id) == "yes"]
+    unsure = sum(verdicts.get(t.track_id, "unsure") not in ("yes", "no") for t in found)
+    if not sure and unsure:
+        raise ToolError(
+            f"{name}: no {label} surely matches {description!r} ({unsure} might), and a cut "
+            "only takes sure matches"
+        )
+    if not sure:
+        raise ToolError(f"{name}: no {label} {description} was seen on screen")
+    return sure, unsure
+
+
+def _stretches(track_id: str, times: Sequence[float]) -> list[tuple[float, float, str]]:
+    """Runs of sure sightings in one track's keyframe times; a gap over ONSCREEN_GAP_S splits."""
+    runs: list[tuple[float, float, str]] = []
+    for t in times:
+        if runs and t - runs[-1][1] <= ONSCREEN_GAP_S:
+            runs[-1] = (runs[-1][0], t, track_id)
+        else:
+            runs.append((t, t, track_id))
+    return runs
+
+
+_PIECE_MIN_S = 0.25
+"""A piece of a sighting left after the earlier cuts that is shorter than this is gone: that short,
+it is only padding beside a cut (``ONSCREEN_PAD_S``, ``TRACKED_GRID_S``), not a sighting."""
+
+
+def _uncut_pieces(
+    start: float, end: float, cuts: Sequence[TimeRange], min_piece: float = _PIECE_MIN_S
+) -> list[tuple[float, float]]:
+    """``[start, end)`` minus ``cuts`` (merged, source time): the pieces left, in order, those
+    shorter than ``min_piece`` dropped."""
+    pieces: list[tuple[float, float]] = []
+    at = start
+    for cut in sorted(cuts, key=lambda c: c.start):
+        if at >= end:
+            break
+        cut_end = end if cut.end is None else cut.end
+        if cut_end <= at:
+            continue
+        if cut.start >= end:
+            break
+        if cut.start > at:
+            pieces.append((at, cut.start))
+        at = max(at, cut_end)
+    if at < end:
+        pieces.append((at, end))
+    return [(s, e) for s, e in pieces if e - s >= min_piece]
+
+
+def find_on_screen(args: FindOnScreenArgs, ctx: ToolContext) -> FindOnScreenResult:
+    """Where a detector saw ``label``, as source-time ranges for ``cut_ranges``.
+
+    With a ``description`` ("in red"), only the tracks the describer surely says match it count
+    (F-13's judge); unsure ones stay in the video and are counted, and if none is sure, nothing
+    is cut. Masks take unsure tracks too (privacy fails closed); a cut removes footage, so it
+    doesn't rest on a guess, the same rule as uncertain keyframes below.
+
+    Only detector tracks count: a box drawn by hand says where a person put it, not what the
+    detector saw. Uncertain keyframes are left out and counted, so a cut never rests on a guess.
+    The sure keyframes make stretches on screen; stretches close together join across tracks,
+    stretches too short are dropped, and the rest are padded and rounded outward to the grid.
+    """
+    name = "find_on_screen"
+    label = args.label.strip().lower()  # "Dog" from the LLM, " dog" from a CLI
+    if label not in ON_SCREEN_LABELS and label.replace(" ", "_") in ON_SCREEN_LABELS:
+        label = label.replace(" ", "_")  # "license plate"
+    if label not in ON_SCREEN_LABELS:
+        known = ", ".join(sorted(ON_SCREEN_LABELS))
+        raise ToolError(f"{name}: can't find {args.label!r} on screen; it can find: {known}")
+    if ctx.tracks is None:
+        raise ToolError(
+            f"{name}: analyse the video first, so I can tell where a {label} is on screen"
+        )
+    found = [t for t in ctx.tracks if t.label == label and t.source == "detector"]
+    if not found:
+        raise ToolError(
+            f"{name}: no {label} was seen on screen; if the video was analysed for faces "
+            f"only, re-analyse it with a detector that finds {label}"
+        )
+    unsure_tracks = 0
+    if args.description is not None:
+        found, unsure_tracks = _sure_matches(name, label, args.description, found, ctx)
+    uncertain = 0
+    stretches: list[tuple[float, float, str]] = []
+    for track in found:
+        sure = [k.t for k in track.keyframes if k.state != "uncertain"]
+        uncertain += len(track.keyframes) - len(sure)
+        stretches.extend(_stretches(track.track_id, sure))
+
+    # Merge across tracks: sorted by start, a stretch that starts within the gap of the last one
+    # extends it.
+    merged: list[tuple[float, float, set[str]]] = []
+    for start, end, track_id in sorted(stretches):
+        if merged and start - merged[-1][1] <= ONSCREEN_GAP_S:
+            last_start, last_end, sources = merged[-1]
+            merged[-1] = (last_start, max(last_end, end), sources | {track_id})
+        else:
+            merged.append((start, end, {track_id}))
+
+    padded: list[tuple[float, float, set[str]]] = []
+    short = 0
+    for start, end, sources in merged:
+        if end - start < ONSCREEN_MIN_S:
+            short += 1
+            continue
+        low = max(0.0, math.floor((start - ONSCREEN_PAD_S) / TRACKED_GRID_S) * TRACKED_GRID_S)
+        high = math.ceil((end + ONSCREEN_PAD_S) / TRACKED_GRID_S) * TRACKED_GRID_S
+        if ctx.duration is not None:
+            high = min(high, ctx.duration)
+        if high > low:
+            padded.append((low, high, sources))
+    if not padded:
+        raise ToolError(
+            f"{name}: no {label} was seen clearly on screen ({uncertain} uncertain "
+            f"keyframes and {short} sightings under {ONSCREEN_MIN_S:g} s left out)"
+        )
+    # Time already cut is not on screen for the user: a sighting inside a cut is dropped, and
+    # one that runs across a cut is listed as the pieces either side of it.
+    cuts = _earlier_cuts(name, ctx)
+    time_ranges: list[TimeRange] = []
+    track_ids: set[str] = set()
+    for low, high, sources in padded:
+        for start, end in _uncut_pieces(low, high, cuts):
+            time_ranges.append(TimeRange(start=start, end=end))
+            track_ids |= sources
+    if not time_ranges:
+        raise ToolError(f"{name}: every {label} sighting is already cut")
+    ids = sorted(track_ids)
+    return FindOnScreenResult(
+        time_ranges=time_ranges,
+        track_ids=ids,
+        count=len(ids),
+        left_out_uncertain=uncertain,
+        left_out_short=short,
+        left_out_unsure=unsure_tracks,
+    )
+
+
+# --- find_topic ---------------------------------------------------------------------------
+
+
+class FindTopicArgs(Model):
+    topic: str = Field(
+        min_length=1, description='What is talked about, in the user\'s words: "the weather".'
+    )
+    which: int | None = Field(
+        default=None,
+        description="Only one stretch: 1 = the first time it's talked about, 2 = the second, "
+        "-1 = the last. Null = every stretch.",
+    )
+    time_range: TimeRange | None = Field(
+        default=None,
+        description="Only look here ('in the first half'); stretches are clipped to it. "
+        "Null = the whole clip.",
+    )
+
+
+class FindTopicResult(Model):
+    time_ranges: list[TimeRange] = Field(
+        min_length=1, description="Each stretch where the topic is talked about, in order."
+    )
+
+
+def find_topic(args: FindTopicArgs, ctx: ToolContext) -> FindTopicResult:
+    """Where ``topic`` is talked about, from the video's transcript (F-31) and a topic judge.
+
+    Each transcript segment gets a verdict; a run of segments in a row that are about the topic
+    is one stretch, from the first one's start to the last one's end. Every stretch is returned
+    unless ``which`` picks one. Not an edit that hides anyone, so "unsure" isn't cut: any
+    segment the judge can't call is an error that lists the times, and the user decides.
+    """
+    if args.which == 0:
+        raise ToolError("find_topic: which counts from 1 (the first time) or -1 (the last)")
+    if ctx.transcript is None:
+        raise ToolError("find_topic: this video has no transcript yet; transcribe it first")
+    if ctx.topics is None:
+        raise ToolError("find_topic: nothing here can tell what the speech is about")
+    within = args.time_range
+    said = [
+        s
+        for s in ctx.transcript.segments
+        if s.text.strip() and s.end > s.start and _within(s.start, s.end, within)
+    ]
+    where = "" if within is None else f" from {_range(within)}"
+    if not said:
+        raise ToolError(f"find_topic: nothing is said{where}")
+    # Speech already cut isn't heard any more: it isn't judged (so nobody is asked about it), and
+    # a stretch that runs across a cut is the pieces either side of it, as in find_on_screen.
+    cuts = _earlier_cuts("find_topic", ctx)
+    segments = [s for s in said if _uncut(TimeRange(start=s.start, end=s.end), cuts)]
+    if not segments:
+        raise ToolError(f"find_topic: everything said{where} is already cut")
+    try:
+        verdicts = list(ctx.topics.judge([s.text.strip() for s in segments], args.topic))
+    except TopicJudgeError as exc:
+        raise ToolError(f"find_topic: {exc}") from None
+    if len(verdicts) != len(segments):  # a bug in the judge, not something the user can fix
+        raise TypeError(f"topic judge gave {len(verdicts)} verdicts for {len(segments)} passages")
+
+    unsure = [
+        piece
+        for s, v in zip(segments, verdicts, strict=True)
+        if v == "unsure"
+        for piece in _uncut(_clip(s.start, s.end, within, ctx.duration), cuts)
+    ]
+    stretches: list[TimeRange] = []
+    run_start: float | None = None
+    for i, (segment, verdict) in enumerate(zip(segments, verdicts, strict=True)):
+        if verdict == "yes" and run_start is None:
+            run_start = segment.start
+        if verdict == "yes" and (i + 1 == len(segments) or verdicts[i + 1] != "yes"):
+            stretch = _clip(run_start, segment.end, within, ctx.duration)
+            stretches.extend(_uncut(stretch, cuts))
+            run_start = None
+
+    topic = args.topic
+    if unsure:
+        sure = f" It is about it at {_ranges(stretches)}." if stretches else ""
+        raise ToolError(
+            f"find_topic: I can't tell whether {_ranges(unsure)} is about {topic!r}.{sure} "
+            "Say which times to edit, e.g. cut 0:12 to 0:30"
+        )
+    if not stretches:
+        raise ToolError(f"find_topic: nothing said{where} is about {topic!r}")
+    if args.which is not None:
+        index = args.which - 1 if args.which > 0 else len(stretches) + args.which
+        if not 0 <= index < len(stretches):
+            times = "once" if len(stretches) == 1 else f"{len(stretches)} times"
+            raise ToolError(
+                f"find_topic: {topic!r} is talked about {times}{where} "
+                f"({_ranges(stretches)}), so there's no number {args.which}"
+            )
+        stretches = [stretches[index]]
+    return FindTopicResult(time_ranges=stretches)
+
+
+def _within(start: float, end: float, within: TimeRange | None) -> bool:
+    """Whether ``start``–``end`` overlaps ``within`` (anywhere, if it's None)."""
+    if within is None:
+        return True
+    return end > within.start and (within.end is None or start < within.end)
+
+
+def _clip(start: float, end: float, within: TimeRange | None, duration: float | None) -> TimeRange:
+    """``start``–``end`` inside ``within`` and the video."""
+    if within is not None:
+        start = max(start, within.start)
+        end = end if within.end is None else min(end, within.end)
+    if duration is not None:
+        end = min(end, duration)
+    return TimeRange(start=max(0.0, start), end=end)
+
+
+def _uncut(r: TimeRange, cuts: Sequence[TimeRange]) -> list[TimeRange]:
+    """The pieces of ``r`` that ``cuts`` leave. Untouched, ``r`` is kept however short ("Yes."
+    is a segment too); only a sliver a cut left beside it is dropped."""
+    end = math.inf if r.end is None else r.end
+    if _uncut_pieces(r.start, end, cuts, min_piece=0.0) == [(r.start, end)]:
+        return [r]
+    return [TimeRange(start=s, end=e) for s, e in _uncut_pieces(r.start, end, cuts)]
+
+
+def _ranges(ranges: Sequence[TimeRange]) -> str:
+    return ", ".join(_range(r) for r in ranges)
+
+
 # --- Edit tools ---------------------------------------------------------------------------
 
 
@@ -273,6 +620,14 @@ class CutRangeArgs(Model):
     time_range: TimeRange
 
 
+class CutRangesArgs(Model):
+    time_ranges: list[TimeRange] = Field(
+        min_length=1,
+        description="Source-time ranges to cut, e.g. from find_on_screen. One edit: undo "
+        "takes them all back.",
+    )
+
+
 class KeepRangeArgs(Model):
     time_range: TimeRange = Field(description="The part to keep; everything else is cut.")
 
@@ -283,6 +638,15 @@ class MuteArgs(Model):
         default=None,
         description='Speaker id from diarization, e.g. "S2" for speaker 2; null = all audio.',
     )
+
+
+class MuteRangesArgs(Model):
+    time_ranges: list[TimeRange] = Field(
+        min_length=1,
+        description="Source-time ranges to silence, e.g. from find_topic. One edit: undo takes "
+        "them all back.",
+    )
+    speaker: str | None = Field(default=None, description="Speaker id; null = all audio.")
 
 
 class UnmuteArgs(Model):
@@ -330,6 +694,15 @@ def _timeline_errors(tool: str) -> Iterator[None]:
         raise ToolError(f"{tool}: couldn't apply the edit to the timeline: {exc}") from None
 
 
+def _earlier_cuts(tool: str, ctx: ToolContext) -> list[TimeRange]:
+    """The cuts already on the timeline, in source time. Without a timeline to read there are
+    none, so a tool with no log checks only the ranges it was given."""
+    if ctx.log is None:
+        return []
+    with _timeline_errors(tool):
+        return list(ctx.log.state().cuts)
+
+
 def _write(tool: str, ops: Sequence[Op], ctx: ToolContext) -> EditResult:
     """Append one request's ops as one unit: all of them land, or none do."""
     if ctx.log is None:
@@ -365,15 +738,119 @@ share one op instead of each writing its own. Rounding only ever adds time: past
 renderer keeps the held box (marked lost), which errs on the masked side."""
 
 
+ON_SCREEN_LABELS: frozenset[str] = frozenset(
+    {
+        "person",
+        "bicycle",
+        "car",
+        "motorcycle",
+        "airplane",
+        "bus",
+        "train",
+        "truck",
+        "boat",
+        "traffic light",
+        "fire hydrant",
+        "stop sign",
+        "parking meter",
+        "bench",
+        "bird",
+        "cat",
+        "dog",
+        "horse",
+        "sheep",
+        "cow",
+        "elephant",
+        "bear",
+        "zebra",
+        "giraffe",
+        "backpack",
+        "umbrella",
+        "handbag",
+        "tie",
+        "suitcase",
+        "frisbee",
+        "skis",
+        "snowboard",
+        "sports ball",
+        "kite",
+        "baseball bat",
+        "baseball glove",
+        "skateboard",
+        "surfboard",
+        "tennis racket",
+        "bottle",
+        "wine glass",
+        "cup",
+        "fork",
+        "knife",
+        "spoon",
+        "bowl",
+        "banana",
+        "apple",
+        "sandwich",
+        "orange",
+        "broccoli",
+        "carrot",
+        "hot dog",
+        "pizza",
+        "donut",
+        "cake",
+        "chair",
+        "couch",
+        "potted plant",
+        "bed",
+        "dining table",
+        "toilet",
+        "tv",
+        "laptop",
+        "mouse",
+        "remote",
+        "keyboard",
+        "cell phone",
+        "microwave",
+        "oven",
+        "toaster",
+        "sink",
+        "refrigerator",
+        "book",
+        "clock",
+        "vase",
+        "scissors",
+        "teddy bear",
+        "hair drier",
+        "toothbrush",
+        "face",
+        "license_plate",
+    }
+)
+"""What ``find_on_screen`` can look for: the 80 COCO classes the detectors name (torchvision,
+ultralytics and RF-DETR use these strings), plus ``face`` (YuNet, EgoBlur) and
+``license_plate`` (EgoBlur). Static, so the toolbox needn't load a detector to know them."""
+
+ONSCREEN_GAP_S = 1.0
+"""A gap this short between two sightings of a label, in one track or across tracks, joins
+them into one stretch on screen: the detector missed a few frames, not the object. A longer
+gap splits a track. shortcut: not measured, tune with real detector output."""
+
+ONSCREEN_PAD_S = 0.25
+"""Seconds added on each side of a stretch on screen, so a cut doesn't clip the object at its
+edge. shortcut: not measured, like SPEECH_PAD."""
+
+ONSCREEN_MIN_S = 0.5
+"""A stretch on screen shorter than this, before padding, is detector flicker and is dropped.
+shortcut: not measured."""
+
+
 def _tracked_ranges(
     args: AddMaskArgs, targets: Sequence[str], ctx: ToolContext
 ) -> dict[tuple[float, float], list[str]]:
     """Each target's own time on screen, cut to the requested range: ``{(start, end): ids}``."""
-    if ctx.tracks is None:
+    by_id = _known(ctx)
+    if ctx.tracks is None and any(t not in by_id for t in targets):
         raise ToolError(
             "add_mask: no analysis for this video, so I can't tell when a target is seen"
         )
-    by_id = {t.track_id: t for t in ctx.tracks}
     low = args.time_range.start if args.time_range is not None else 0.0
     high = args.time_range.end if args.time_range is not None else None
     if ctx.duration is not None:
@@ -395,6 +872,12 @@ def _tracked_ranges(
     return ranges
 
 
+def _known(ctx: ToolContext) -> dict[str, Track]:
+    """Every track the tools can look up: the analysis and hand-drawn ones, and what the user
+    pointed at (F-66), which may be a box followed on a video that was never analysed."""
+    return {t.track_id: t for t in (*(ctx.tracks or ()), *(ctx.selection or ()))}
+
+
 def add_mask(args: AddMaskArgs, ctx: ToolContext) -> EditResult:
     targets = list(dict.fromkeys(args.targets))  # drop repeats, keep order
     if args.time_range is not None and ctx.duration is not None:
@@ -404,10 +887,17 @@ def add_mask(args: AddMaskArgs, ctx: ToolContext) -> EditResult:
             check_range(args.time_range, ctx.duration)
         except TimeRangeError as exc:
             raise TimeRangeError(f"add_mask: {exc}") from None
-    if not args.while_tracked:
+    # A hand-drawn track (source "user") is masked over the whole range even when asked to
+    # follow it: where the follower lost it, the last box is held and the review queue lists
+    # that stretch, so a weak follower never quietly unmasks it (privacy fails closed).
+    drawn = {t.track_id for t in _known(ctx).values() if t.source == "user"}
+    followed = [t for t in targets if t not in drawn]
+    if not args.while_tracked or not followed:
         ranges: dict[tuple[float, float] | None, list[str]] = {None: targets}
     else:
-        ranges = dict(sorted(_tracked_ranges(args, targets, ctx).items()))
+        ranges = dict(sorted(_tracked_ranges(args, followed, ctx).items()))
+        if held := [t for t in targets if t in drawn]:
+            ranges = {None: held, **ranges}
     ops = [
         AddMask(
             request_id=ctx.request_id,
@@ -466,8 +956,47 @@ def cut_range(args: CutRangeArgs, ctx: ToolContext) -> EditResult:
     if ctx.duration is not None and r.start <= 0 and (r.end is None or r.end >= ctx.duration):
         # Never silently cut everything ("cut before 2:00" on a 1-minute clip): ask instead.
         raise ToolError(f"cut_range: {r.start:g}s to {_end(r)} would cut the whole video")
+    earlier = _earlier_cuts("cut_range", ctx)
+    if earlier and _covers_whole_video([*earlier, r], ctx.duration):
+        raise ToolError(
+            f"cut_range: {r.start:g}s to {_end(r)}, together with the cuts already made, "
+            "this would cut the whole video"
+        )
     op = Cut(request_id=ctx.request_id, source=ctx.source, time_range=args.time_range)
     return _write("cut_range", [op], ctx)
+
+
+def cut_ranges(args: CutRangesArgs, ctx: ToolContext) -> EditResult:
+    """Cut several ranges as one request: one ``Cut`` op per range, written together, so undo
+    takes them all back. Each range is checked as ``cut_range`` checks its one, and together
+    they, with the cuts already made, can't remove the whole video.
+    """
+    if _covers_whole_video(args.time_ranges, ctx.duration):
+        raise ToolError("cut_ranges: together these ranges would cut the whole video")
+    earlier = _earlier_cuts("cut_ranges", ctx)
+    if earlier and _covers_whole_video([*earlier, *args.time_ranges], ctx.duration):
+        raise ToolError(
+            "cut_ranges: together with the cuts already made, this would cut the whole video"
+        )
+    ops = [
+        Cut(request_id=ctx.request_id, source=ctx.source, time_range=r) for r in args.time_ranges
+    ]
+    return _write("cut_ranges", ops, ctx)
+
+
+def _covers_whole_video(ranges: Sequence[TimeRange], duration: float | None) -> bool:
+    """Whether ``ranges`` together run from 0 to the end of the video (or to an open end)."""
+    pieces = sorted((r.start, math.inf if r.end is None else r.end) for r in ranges)
+    if not pieces or pieces[0][0] > 0:
+        return False
+    reach = pieces[0][1]
+    for start, end in pieces[1:]:
+        if start > reach:
+            break  # a gap: the cuts from 0 stop here
+        reach = max(reach, end)
+    if reach == math.inf:
+        return True
+    return duration is not None and reach >= duration
 
 
 END_TOLERANCE_S = 0.1
@@ -562,6 +1091,16 @@ def mute(args: MuteArgs, ctx: ToolContext) -> EditResult:
         speaker=args.speaker,
     )
     return _write("mute", [op], ctx)
+
+
+def mute_ranges(args: MuteRangesArgs, ctx: ToolContext) -> EditResult:
+    """Mute several ranges as one request: one ``Mute`` op per range, written together, so undo
+    takes them all back (``cut_ranges``' twin)."""
+    ops = [
+        Mute(request_id=ctx.request_id, source=ctx.source, time_range=r, speaker=args.speaker)
+        for r in args.time_ranges
+    ]
+    return _write("mute_ranges", ops, ctx)
 
 
 def unmute(args: UnmuteArgs, ctx: ToolContext) -> UnmuteResult:
@@ -703,44 +1242,81 @@ def remove_rule(args: RemoveRuleArgs, ctx: ToolContext) -> RemoveRuleResult:
     return RemoveRuleResult(op_ids=_write("remove_rule", ops, ctx).op_ids, removed=removed)
 
 
+HistoryCount = Annotated[int, Field(ge=1)] | Literal["all"]
+"""How many requests undo or redo acts on: a number, or ``"all"`` of them."""
+
+
 class UndoArgs(Model):
-    """No arguments: undo is linear, so it always acts on the latest request in effect."""
+    """Undo is linear: it takes back the latest requests still in effect, newest first."""
+
+    count: HistoryCount = Field(
+        default=1,
+        description="How many requests to undo, the latest first, or 'all' of them.",
+    )
 
 
 class RedoArgs(Model):
-    """No arguments: redo always brings back the most recently undone request."""
+    """Redo is linear: it brings back the most recently undone requests, in that order."""
+
+    count: HistoryCount = Field(
+        default=1,
+        description="How many undone requests to bring back, the most recent first, or 'all'.",
+    )
 
 
 class UndoResult(EditResult):
-    undone_request_id: str = Field(description="The request whose ops are no longer in effect.")
+    undone_request_id: str = Field(description="The latest request undone (the first one).")
+    undone_request_ids: list[str] = Field(
+        description="Every request undone, in the order undone: the latest first."
+    )
 
 
 class RedoResult(EditResult):
-    redone_request_id: str = Field(description="The request whose ops are in effect again.")
+    redone_request_id: str = Field(description="The first request brought back.")
+    redone_request_ids: list[str] = Field(
+        description="Every request brought back, in the order brought back."
+    )
 
 
-def _next_in_history(tool: str, ctx: ToolContext) -> str:
-    """The request ``tool`` ("undo" or "redo") would act on. Refuses when there is none."""
+def _next_in_history(
+    tool: Literal["undo", "redo"], count: int | str, ctx: ToolContext
+) -> list[str]:
+    """The requests ``tool`` would act on, in order. Refuses when there are none, or fewer than
+    ``count``: undoing fewer than asked without saying so would leave edits the user meant gone."""
     if ctx.log is None:
         raise ToolError(f"{tool}: needs a timeline to write to")
     with _timeline_errors(tool):
         history = ctx.log.history()
-    target = history.can_undo if tool == "undo" else history.can_redo
-    if target is None:
+    stack = history.active if tool == "undo" else history.redoable  # the next one is last
+    if not stack:
         raise ToolError(f"{tool}: nothing to {tool}")
-    return target
+    wanted = len(stack) if count == "all" else int(count)
+    if wanted > len(stack):
+        noun = "edit" if tool == "undo" else "undone edit"
+        plural = "" if len(stack) == 1 else "s"
+        raise ToolError(f"{tool}: only {len(stack)} {noun}{plural} to {tool}, not {wanted}")
+    return list(reversed(stack))[:wanted]
 
 
 def undo(args: UndoArgs, ctx: ToolContext) -> UndoResult:
-    """Write the contract's ``undo`` op for the latest request still in effect. Nothing is
-    deleted: the request's ops stay in the log, so ``redo`` can bring them back."""
-    target = _next_in_history("undo", ctx)
-    op = Undo(request_id=ctx.request_id, source=ctx.source, undo_request_id=target)
-    return UndoResult(op_ids=_write("undo", [op], ctx).op_ids, undone_request_id=target)
+    """Write the contract's ``undo`` op for each of the latest requests still in effect, newest
+    first, in one request. Nothing is deleted: the requests' ops stay in the log, so ``redo``
+    can bring them back."""
+    targets = _next_in_history("undo", args.count, ctx)
+    ops = [Undo(request_id=ctx.request_id, source=ctx.source, undo_request_id=t) for t in targets]
+    return UndoResult(
+        op_ids=_write("undo", ops, ctx).op_ids,
+        undone_request_id=targets[0],
+        undone_request_ids=targets,
+    )
 
 
 def redo(args: RedoArgs, ctx: ToolContext) -> RedoResult:
-    """Write the contract's ``redo`` op for the most recently undone request."""
-    target = _next_in_history("redo", ctx)
-    op = Redo(request_id=ctx.request_id, source=ctx.source, redo_request_id=target)
-    return RedoResult(op_ids=_write("redo", [op], ctx).op_ids, redone_request_id=target)
+    """Write the contract's ``redo`` op for each of the most recently undone requests."""
+    targets = _next_in_history("redo", args.count, ctx)
+    ops = [Redo(request_id=ctx.request_id, source=ctx.source, redo_request_id=t) for t in targets]
+    return RedoResult(
+        op_ids=_write("redo", ops, ctx).op_ids,
+        redone_request_id=targets[0],
+        redone_request_ids=targets,
+    )

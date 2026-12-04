@@ -56,6 +56,20 @@ class Describer(Protocol):
     ) -> Mapping[str, Verdict]: ...
 
 
+class TopicJudgeError(Exception):
+    """A topic judge couldn't answer (no server, a reply it can't read, a topic with no words to
+    look for). The tool turns it into a ``ToolError``: "couldn't tell" never becomes "not about
+    it". Defined here so the toolbox needs no model code."""
+
+
+class TopicJudge(Protocol):
+    """Reads transcript passages so a tool doesn't have to: is each one about ``topic`` ("the
+    weather", "her new job")? Returns one verdict per passage, in order, and raises
+    :class:`TopicJudgeError` if it can't. ``vibe.modules.topics`` has the judges."""
+
+    def judge(self, passages: Sequence[str], topic: str) -> Sequence[Verdict]: ...
+
+
 @dataclass(frozen=True)
 class ToolContext:
     request_id: str
@@ -65,6 +79,9 @@ class ToolContext:
     """The timeline edit tools write to. Query tools don't need one."""
     duration: float | None = None
     """Video length in seconds, for ``resolve_time`` and ``keep_range``."""
+    clips: Sequence[tuple[float, float]] | None = None
+    """A multi-clip project's clips (F-62), ``(start, end)`` in the same time as ``duration``,
+    for ``resolve_time``'s "the second clip". ``None``: the video is one clip."""
     tracks: Sequence[Track] | None = None
     """Tracks from the analysis cache (stub: given by the caller; real: F-08 / F-10). ``None``
     means the video hasn't been analysed; ``[]`` means it was and nothing was found."""
@@ -76,3 +93,11 @@ class ToolContext:
     describer: Describer | None = None
     """Answers ``find_by_description`` (F-13). ``None`` means nothing here can look at the
     video, so a description request fails instead of guessing."""
+    topics: TopicJudge | None = None
+    """Answers ``find_topic`` (F-21). ``None`` means nothing here can read for topics, so a
+    topic request fails instead of guessing."""
+    selection: Sequence[Track] | None = None
+    """What the user pointed at with this request (F-66), for ``selected_targets``: a clicked or
+    matched track, or a box followed just now. Kept as tracks, not ids, so ``add_mask`` knows
+    them even on a video never analysed (``tracks`` is then ``None``). ``None`` means nothing was
+    pointed at, so "blur this" fails instead of guessing."""

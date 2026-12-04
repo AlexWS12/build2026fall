@@ -25,20 +25,24 @@ contract"), and an unmasked track changes nothing in the render.
 """
 
 import logging
+from dataclasses import dataclass
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException
-from pydantic import Field, ValidationError, field_validator, model_validator
+from pydantic import Field, ValidationError
 
 from vibe.agent import Plan, ToolCall, execute_plan
 from vibe.agent.describe import clock
 from vibe.api.projects import (
+    Box,
+    PointedAt,
     StorageDep,
     _frame_index,
     _one_request_at_a_time,
     _open,
     _refuse_while_waiting,
     _tracks,
+    _video,
 )
 from vibe.contract import Track, new_id
 from vibe.contract.common import EffectType, Model, TimeRange
@@ -56,25 +60,15 @@ router = APIRouter(prefix="/api/projects", tags=["projects"])
 MATCH_IOU = 0.5
 """A drawn box over an already followed target counts as that target from this much overlap."""
 
-MIN_BOX = 0.005
-"""The smallest box side, as a fraction of the frame: under it, a drag is taken for a slip."""
-
-Box = tuple[float, float, float, float]
-
 _EFFECT_WORDS = {"blur": "Blurred", "pixelate": "Pixelated", "box": "Covered"}
 
 _FOLLOW = FollowSettings()
 """How a drawn box is followed. ``max_seconds`` limits how long the project stays busy."""
 
 
-class TargetRequest(Model):
-    t: float = Field(ge=0, description="Source time of the frame the user clicked or drew on.")
-    point: tuple[float, float] | None = Field(
-        default=None, description="A click, normalized [x, y]: mask the target under it."
-    )
-    box: Box | None = Field(
-        default=None, description="A drawn box, normalized [x1, y1, x2, y2]: mask what's in it."
-    )
+class TargetRequest(PointedAt):
+    """A click (``point``) or drawn box (``box``) to mask now, with its effect."""
+
     effect: EffectType = "blur"
     label: str = Field(
         default="object",
@@ -83,31 +77,6 @@ class TargetRequest(Model):
         pattern=r"^[a-z][a-z0-9 _-]*$",
         description='What a newly followed box is called, e.g. "person". Not used otherwise.',
     )
-
-    @field_validator("point")
-    @classmethod
-    def _point_in_frame(cls, point: tuple[float, float] | None) -> tuple[float, float] | None:
-        if point is not None and not all(0 <= v <= 1 for v in point):
-            raise ValueError("point must be normalized: x and y between 0 and 1")
-        return point
-
-    @field_validator("box")
-    @classmethod
-    def _box_in_frame(cls, box: Box | None) -> Box | None:
-        if box is None:
-            return box
-        x1, y1, x2, y2 = box
-        if not (0 <= x1 < x2 <= 1 and 0 <= y1 < y2 <= 1):
-            raise ValueError("box must be normalized [x1, y1, x2, y2] with x1 < x2 and y1 < y2")
-        if x2 - x1 < MIN_BOX or y2 - y1 < MIN_BOX:
-            raise ValueError("box is too small to follow; drag a bigger box around the target")
-        return box
-
-    @model_validator(mode="after")
-    def _point_or_box(self) -> "TargetRequest":
-        if (self.point is None) == (self.box is None):
-            raise ValueError("give either a point (a click) or a box (a drawn box), not both")
-        return self
 
 
 How = Literal["picked", "matched", "followed"]
@@ -148,26 +117,77 @@ def add_target(project_id: str, body: TargetRequest, storage: StorageDep) -> Tar
         _refuse_while_waiting(project, "before masking a target")
         _, tracks = _tracks(storage, project)
         index = _frame_index(storage, project)
-        if body.t > index.end:
-            raise HTTPException(
-                status_code=400, detail=f"{clock(body.t)} is past the end of the video"
+        found = resolve_target(storage, project, tracks, index, body, label=body.label)
+        try:
+            return _mask(
+                project,
+                found.tracks,
+                index.end,
+                found.track,
+                found.how,
+                body,
+                lost=found.lost,
+                capped=found.capped,
             )
-        if body.point is not None:
-            track = _under(tracks, body.t, body.point)
-            if track is None:
-                raise HTTPException(
-                    status_code=400,
-                    detail="nothing is followed there; drag a box around the target instead",
-                )
-            return _mask(project, tracks, index.end, track, "picked", body)
-        assert body.box is not None
-        track = _matching(tracks, body.t, body.box)
-        if track is not None:
-            return _mask(project, tracks, index.end, track, "matched", body)
-        return _follow_and_mask(storage, project, tracks, index, body)
+        except Exception:
+            found.take_back(project)  # the mask wasn't written: don't leave a box nothing uses
+            raise
 
 
 # --- Finding the target ---------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Resolved:
+    """What a click or drawn box points at (F-14, F-66)."""
+
+    track: Track
+    how: How
+    tracks: list[Track]
+    """Every track, a newly followed box included."""
+    lost: tuple[float | None, float | None] = (None, None)
+    capped: tuple[bool, bool] = (False, False)
+    drawn_before: list[Track] | None = None
+    """For a ``followed`` box: the hand-drawn tracks before it was saved, to take it back."""
+
+    def take_back(self, project: Project) -> None:
+        """Remove a box followed for this request, when nothing ended up using it."""
+        if self.drawn_before is None:
+            return
+        try:
+            project.save_user_tracks(self.drawn_before)
+        except OSError:
+            logger.exception("taking back a drawn track in project %s failed", project.id)
+
+
+def resolve_target(
+    storage: Storage,
+    project: Project,
+    tracks: list[Track],
+    index: FrameIndex,
+    where: PointedAt,
+    label: str = "object",
+) -> Resolved:
+    """The track a click picks, the one a drawn box matches, or a new box followed through the
+    clip and saved as a hand-drawn track. Masks nothing. 400 if nothing is under a click or
+    ``t`` is past the end; 500 if the video can't be read or the box can't be saved."""
+    if where.t > index.end:
+        raise HTTPException(
+            status_code=400, detail=f"{clock(where.t)} is past the end of the video"
+        )
+    if where.point is not None:
+        track = _under(tracks, where.t, where.point)
+        if track is None:
+            raise HTTPException(
+                status_code=400,
+                detail="nothing is followed there; drag a box around the target instead",
+            )
+        return Resolved(track=track, how="picked", tracks=tracks)
+    assert where.box is not None
+    track = _matching(tracks, where.t, where.box)
+    if track is not None:
+        return Resolved(track=track, how="matched", tracks=tracks)
+    return _follow(storage, project, tracks, index, where, label)
 
 
 def _seen_at(tracks: list[Track], t: float) -> list[tuple[Track, Box]]:
@@ -198,24 +218,22 @@ def _first(pair: tuple[float, Track]) -> float:
     return pair[0]
 
 
-# --- Masking it -----------------------------------------------------------------------------
-
-
-def _follow_and_mask(
+def _follow(
     storage: Storage,
     project: Project,
     tracks: list[Track],
     index: FrameIndex,
-    body: TargetRequest,
-) -> TargetReply:
-    assert body.box is not None
+    where: PointedAt,
+    label: str,
+) -> Resolved:
+    assert where.box is not None
     try:
         followed = follow_box(
-            storage.video_path(project.info.video),
-            body.t,
-            body.box,
+            storage.video_path(_video(storage, project)),
+            where.t,
+            where.box,
             track_id=new_id("usr"),
-            label=body.label,
+            label=label,
             settings=_FOLLOW,
             index=index,
         )
@@ -235,24 +253,17 @@ def _follow_and_mask(
         raise HTTPException(
             status_code=500, detail="couldn't save the box: the project's files can't be written"
         ) from e
-    try:
-        return _mask(
-            project,
-            [*tracks, followed.track],
-            index.end,
-            followed.track,
-            "followed",
-            body,
-            lost=(followed.lost_before, followed.lost_after),
-            capped=(followed.capped_before, followed.capped_after),
-        )
-    except Exception:
-        # The mask wasn't written: don't leave a track nothing uses behind.
-        try:
-            project.save_user_tracks(drawn)
-        except OSError:
-            logger.exception("taking back a drawn track in project %s failed", project.id)
-        raise
+    return Resolved(
+        track=followed.track,
+        how="followed",
+        tracks=[*tracks, followed.track],
+        lost=(followed.lost_before, followed.lost_after),
+        capped=(followed.capped_before, followed.capped_after),
+        drawn_before=drawn,
+    )
+
+
+# --- Masking it -----------------------------------------------------------------------------
 
 
 def _mask(
@@ -321,6 +332,21 @@ def _say(
         return f"{done} the {track.label} in your box {article}while it's on screen."
     first, last = track.keyframes[0].t, track.keyframes[-1].t
     text = f"{done} your box {article}and followed it from {clock(first)} to {clock(last)}."
+    return text + _where_it_stopped(lost, capped)
+
+
+def follow_note(found: Resolved) -> str:
+    """For a chat reply (F-66): where a box followed for the request was seen, and where the
+    follower stopped. Empty unless the box was followed just now."""
+    if found.how != "followed":
+        return ""
+    first, last = found.track.keyframes[0].t, found.track.keyframes[-1].t
+    text = f" I followed your box from {clock(first)} to {clock(last)}."
+    return text + _where_it_stopped(found.lost, found.capped)
+
+
+def _where_it_stopped(lost: tuple[float | None, float | None], capped: tuple[bool, bool]) -> str:
+    text = ""
     sides = (("before", lost[0], capped[0]), ("after", lost[1], capped[1]))
     limited = [f"{side} {clock(at)}" for side, at, limit in sides if at is not None and limit]
     gone = [f"{side} {clock(at)}" for side, at, limit in sides if at is not None and not limit]

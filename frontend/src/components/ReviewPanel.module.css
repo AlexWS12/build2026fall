@@ -10,11 +10,38 @@
   color: var(--warn);
 }
 
+.badge,
+.badgeOk {
+  padding: 2px 9px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.badge {
+  border-color: rgb(246 180 68 / 0.3);
+  background: rgb(246 180 68 / 0.12);
+  color: #ffd68a;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.badgeOk {
+  border-color: rgb(61 220 151 / 0.25);
+  background: rgb(61 220 151 / 0.1);
+  color: var(--ok);
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+/* About four rows: the chat above gets the height, and the list scrolls. */
 .items {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  max-height: 180px;
+  gap: 2px;
+  max-height: 150px;
   margin: 0;
   padding: 0;
   overflow-y: auto;
@@ -35,9 +62,9 @@
   align-items: baseline;
   gap: 2px 8px;
   min-width: 0;
-  padding: 3px 6px;
+  padding: 6px 8px;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   background: none;
   color: var(--text);
   font: inherit;
@@ -47,6 +74,10 @@
 
 .row:hover {
   background: var(--sunken);
+}
+
+.row:focus-visible {
+  outline-offset: -2px;
 }
 
 .kind {
@@ -64,13 +95,36 @@
 }
 
 .button {
-  padding: 3px 10px;
+  height: 28px;
+  padding: 0 11px;
   border: 1px solid var(--border-strong);
-  border-radius: 8px;
-  background: none;
+  border-radius: var(--radius-md);
+  background: var(--sunken);
   color: var(--text);
   font-size: 0.83rem;
   cursor: pointer;
+}
+
+.button:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+/* Cutting footage is the bigger step, so it doesn't compete with Confirm. */
+.quiet {
+  border-color: transparent;
+  background: none;
+  color: var(--muted);
+}
+
+.quiet:hover:not(:disabled) {
+  border-color: rgb(255 111 97 / 0.5);
+  background: rgb(255 111 97 / 0.08);
+  color: var(--danger);
+}
+
+.item:hover .row {
+  background: var(--sunken);
 }
 
 .button:disabled {

@@ -68,14 +68,34 @@ DEFAULT_VISION_EVERY = 3
 labelled clips, at a third of the time (D-022)."""
 
 
-def vision_detectors() -> list[str]:
+DEFAULT_FACE_THRESHOLD = 0.6
+"""YuNet's score threshold in the app's default detectors (D-022)."""
+DEFAULT_FACE_GROW = 2.2
+"""How much the app's default YuNet boxes are grown around their centre (D-022)."""
+
+
+def vision_detectors_from_env() -> bool:
+    """``VIBE_VISION_DETECTORS`` is set, so the Settings page can't change the detectors."""
+    return bool(os.environ.get("VIBE_VISION_DETECTORS", "").strip())
+
+
+def vision_detectors(
+    face_threshold: float = DEFAULT_FACE_THRESHOLD, face_grow: float = DEFAULT_FACE_GROW
+) -> list[str]:
     """Detector specs the app's Analyse button runs (``VIBE_VISION_DETECTORS``, ``;``-separated).
 
     E.g. ``rfdetr-s;yunet:weights=@yunet``. See ``python -m vibe.modules.vision detectors``.
+    Without it, D-022's default with YuNet's threshold and grow as given (from Settings). At the
+    defaults the specs are exactly ``DEFAULT_VISION_DETECTORS``, so cache keys don't change.
     """
     value = os.environ.get("VIBE_VISION_DETECTORS", "")
     specs = [s.strip() for s in value.split(";") if s.strip()]
-    return specs or list(DEFAULT_VISION_DETECTORS)
+    if specs:
+        return specs
+    return [
+        DEFAULT_VISION_DETECTORS[0],
+        f"yunet:weights=@yunet,threshold={face_threshold:g},grow={face_grow:g}",
+    ]
 
 
 def vision_every() -> int:
@@ -122,3 +142,16 @@ def vlm_model() -> str | None:
 
     No default: which VLM to use is D-020, still Proposed, and not a choice to make silently."""
     return os.environ.get("VIBE_VLM_MODEL") or None
+
+
+def topic_url() -> str:
+    """The server the F-21 topic judge asks (``VIBE_TOPIC_URL``): anything that speaks the
+    OpenAI chat API, such as Ollama (the default, this machine's port 11434). It gets transcript
+    text only, never media (D-017)."""
+    return os.environ.get("VIBE_TOPIC_URL") or "http://localhost:11434"
+
+
+def topic_model() -> str:
+    """The model the topic judge asks for (``VIBE_TOPIC_MODEL``). Defaults to ``gemma4:e4b``,
+    D-023's planner LLM (Gemma 4 E4B, 4-bit; ``ollama pull gemma4:e4b``)."""
+    return os.environ.get("VIBE_TOPIC_MODEL") or "gemma4:e4b"

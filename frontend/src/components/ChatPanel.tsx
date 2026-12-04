@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import type { PreviewReply, StepReport } from '../api/types'
+import type { PreviewReply, Selection, StepReport } from '../api/types'
 import type { ChatEntry } from '../state/session'
 import { Panel } from './Panel'
 import { PreviewBar } from './PreviewBar'
 import styles from './ChatPanel.module.css'
+import { formatTime } from './timeline'
 
 const SUGGESTIONS = ['blur faces', 'cut the first 5 seconds', 'mute the first 5 seconds']
 
@@ -63,6 +64,8 @@ export function ChatPanel({
   pending = null,
   pendingError = null,
   deciding = false,
+  selection = null,
+  onClearSelection,
   onSend,
   onFocusRequest,
   onAccept,
@@ -83,6 +86,9 @@ export function ChatPanel({
   pendingError?: string | null
   /** True while applying or discarding it is in flight. */
   deciding?: boolean
+  /** What the user pointed at in the player (F-66): sent with the next message. */
+  selection?: Selection | null
+  onClearSelection?: () => void
   onSend: (text: string) => void
   onFocusRequest?: (requestId: string | null) => void
   onAccept?: () => void
@@ -135,7 +141,8 @@ export function ChatPanel({
             onReject={() => onReject?.()}
           />
         )}
-        {!disabled && !waiting && (
+        {/* Examples help a first request; after that they only take room from the conversation. */}
+        {!disabled && !waiting && entries.length === 0 && (
           <div className={styles.suggestions} aria-label="Examples">
             {SUGGESTIONS.map((text) => (
               <button
@@ -149,6 +156,19 @@ export function ChatPanel({
                 {text}
               </button>
             ))}
+          </div>
+        )}
+        {selection && (
+          <div className={styles.pointed} role="status">
+            <span>
+              Pointing at {selection.box ? 'a box' : 'what you clicked'} at{' '}
+              {formatTime(selection.t)}. Say what to do with it, like &ldquo;blur this&rdquo;.
+            </span>
+            {onClearSelection && (
+              <button type="button" aria-label="Stop pointing at it" onClick={onClearSelection}>
+                ×
+              </button>
+            )}
           </div>
         )}
         <form
@@ -182,7 +202,6 @@ export function ChatPanel({
             </svg>
           </button>
         </form>
-        <p className={styles.hint}>Enter sends. Press / to jump here.</p>
       </div>
     </Panel>
   )

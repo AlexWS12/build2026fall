@@ -35,11 +35,14 @@ def test_it_joins_other_timed_clauses() -> None:
     assert [c.tool for c in plan.calls] == ["find_speech", "mute", "cut_range"]
 
 
-@pytest.mark.parametrize(
-    "text", ["cut where she talks about the weather", "mute where he says", 'mute the word ""']
-)
-def test_topics_and_missing_words_are_not_templated(text: str) -> None:
+@pytest.mark.parametrize("text", ["mute where he says", 'mute the word ""'])
+def test_missing_words_are_not_templated(text: str) -> None:
     assert parse(text) is None
+
+
+def test_a_topic_is_not_searched_for_as_words() -> None:
+    plan = parse("cut where she talks about the weather")  # F-21 topics: test_topic_templates
+    assert plan is not None and "find_speech" not in [c.tool for c in plan.calls]
 
 
 @pytest.mark.parametrize(

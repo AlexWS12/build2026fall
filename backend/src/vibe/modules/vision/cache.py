@@ -25,7 +25,7 @@ from pathlib import Path
 
 from pydantic import TypeAdapter
 
-from vibe.contract import Track
+from vibe.contract import TimelineState, Track
 from vibe.modules.vision.analyze import DetectionsFile
 from vibe.modules.vision.detection import Detector
 from vibe.modules.vision.tracking import TrackerSettings
@@ -230,6 +230,52 @@ def load_tracks(storage: Storage, sha256: str, key: str | None = None) -> list[T
     return _TRACKS.validate_json(path.read_bytes())
 
 
+def detector_tracks(
+    storage: Storage,
+    project: Project,
+    key: str | None = None,
+    state: TimelineState | None = None,
+) -> list[Track] | None:
+    """The project's cached detector tracks in project time, or ``None`` if not analysed.
+
+    A project that is one video reads its video's tracks. A multi-clip project (F-62 phase 2,
+    D-032) reads each clip's **segment**, in the timeline's current clip order: each track gets
+    its clip's id in front of its own (``clip_x_trk_...``), so it keeps that id in any order and
+    two clips never share one, and its keyframes move to where the clip plays. ``None`` if any
+    clip in play hasn't been analysed: half an analysis must not look like a whole one.
+    """
+    state = state if state is not None else project.state()
+    if not state.clips:
+        return load_tracks(storage, project.info.video.sha256, key)
+    out: list[Track] = []
+    for span in state.clips:
+        segment = project.info.clip(span.clip_id).segment
+        if segment is None:
+            return None
+        tracks = load_tracks(storage, segment.sha256, key)
+        if tracks is None:
+            return None
+        out.extend(_place(t, span.clip_id, span.start, span.end) for t in tracks)
+    return [t for t in out if t is not None]
+
+
+def clip_track_id(clip_id: str, track_id: str) -> str:
+    """A segment's track id as a multi-clip project knows it."""
+    return f"{clip_id}_{track_id}"
+
+
+def _place(track: Track, clip_id: str, start: float, end: float) -> Track | None:
+    length = end - start
+    keyframes = [
+        k.model_copy(update={"t": k.t + start}) for k in track.keyframes if k.t < length - 1e-9
+    ]
+    if not keyframes:
+        return None
+    return track.model_copy(
+        update={"track_id": clip_track_id(clip_id, track.track_id), "keyframes": keyframes}
+    )
+
+
 def project_tracks(
     storage: Storage, project: Project, key: str | None = None
 ) -> list[Track] | None:
@@ -239,7 +285,7 @@ def project_tracks(
     Still ``None`` when the video was never analysed, even if boxes were drawn by hand: a few
     drawn boxes must not make "blur every face" look done.
     """
-    tracks = load_tracks(storage, project.info.video.sha256, key)
+    tracks = detector_tracks(storage, project, key)
     if tracks is None:
         return None
     return [*tracks, *project.user_tracks()]

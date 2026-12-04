@@ -1,4 +1,5 @@
 import type {
+  CloudReply,
   AnalysisReply,
   ChatRecord,
   ChatReply,
@@ -14,7 +15,10 @@ import type {
   TargetRequest,
   TimelineState,
   TracksReply,
+  SettingsReply,
+  SettingsUpdate,
   Transcript,
+  Selection,
 } from './types'
 
 /**
@@ -25,8 +29,21 @@ export interface ApiClient {
   health(): Promise<Health>
   /** Projects on this server, newest first. */
   listProjects(): Promise<ProjectInfo[]>
-  /** Upload a video and create a project on it. */
-  createProject(file: File): Promise<ProjectInfo>
+  /**
+   * Upload a video and create a project on it. Several files, in order, make a multi-clip
+   * project (F-62): the server joins them into one video and lists them in `info.clips`.
+   */
+  createProject(files: File[]): Promise<ProjectInfo>
+  /** Put a multi-clip project's clips in a new order (F-62); edits move with their clips. */
+  reorderClips(projectId: string, order: string[]): Promise<ProjectDetail>
+  /** Add a clip to a multi-clip project at `index` (default: last). Undo takes it out. */
+  addClip(projectId: string, file: File, index?: number): Promise<ProjectDetail>
+  /** Take a clip out of a multi-clip project, with its edits. Undo brings it back. */
+  removeClip(projectId: string, clipId: string): Promise<ProjectDetail>
+  /** Give a project a new name. */
+  renameProject(projectId: string, name: string): Promise<ProjectInfo>
+  /** Delete a project: its timeline, chat and exports. There is no undo. */
+  deleteProject(projectId: string): Promise<void>
   getProject(projectId: string): Promise<ProjectDetail>
   /** Where the project's source video plays from. */
   videoUrl(projectId: string): string
@@ -35,8 +52,11 @@ export interface ApiClient {
    * timeline (the default); `source` fits the original video, which is what the player plays.
    */
   captionsUrl(projectId: string, format: 'srt' | 'vtt', timing?: 'output' | 'source'): string
-  /** Send a chat request; the agent plans it and the server applies it to the timeline. */
-  sendRequest(projectId: string, text: string): Promise<ChatReply>
+  /**
+   * Send a chat request; the agent plans it and the server applies it to the timeline.
+   * `selection` is what the user pointed at with it (F-66), so "blur this" knows what "this" is.
+   */
+  sendRequest(projectId: string, text: string, selection?: Selection): Promise<ChatReply>
   /** The cut or keep waiting for a go-ahead, or null when none waits (F-44). */
   getPreview(projectId: string): Promise<PreviewReply | null>
   /** Apply the waiting edit. */
@@ -70,6 +90,14 @@ export interface ApiClient {
   exportVideo(projectId: string): Promise<ExportReply>
   /** The video's transcript, made on the server if it isn't cached yet (slow the first time). */
   transcribe(projectId: string): Promise<Transcript>
+  /** Which models plan and judge, the Ollama server, and whether each cloud key is set. */
+  getSettings(): Promise<SettingsReply>
+  /** Save settings; the server checks them first and refuses (422) any that can't work. */
+  saveSettings(update: SettingsUpdate): Promise<SettingsReply>
+  /** Whether this project allows cloud models (D-017: off by default). */
+  getCloud(projectId: string): Promise<CloudReply>
+  /** Allow or stop cloud models in this project. */
+  setCloud(projectId: string, allowed: boolean): Promise<CloudReply>
 }
 
 export class ApiError extends Error {
@@ -116,39 +144,62 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
     const fallback = gateway ? SERVER_DOWN : `${init?.method ?? 'GET'} ${path} failed: ${response.status}`
     throw new ApiError(response.status, await errorMessage(response, fallback))
   }
+  if (response.status === 204) return undefined as T
   return (await response.json()) as T
 }
 
 const project = (projectId: string, rest = '') =>
   `/api/projects/${encodeURIComponent(projectId)}${rest}`
 const post = <T>(path: string) => call<T>(path, { method: 'POST' })
+const put = <T>(path: string, body: unknown) =>
+  call<T>(path, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
 
 export const httpClient: ApiClient = {
   health: () => call('/api/health'),
   listProjects: () => call('/api/projects'),
-  createProject: (file) => {
+  createProject: (files) => {
     const body = new FormData()
-    body.append('file', file)
+    for (const file of files) body.append('file', file)
     return call('/api/projects', { method: 'POST', body })
   },
+  renameProject: (projectId, name) =>
+    call(project(projectId), {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name }),
+    }),
+  deleteProject: (projectId) => call<void>(project(projectId), { method: 'DELETE' }),
+  reorderClips: (projectId, order) =>
+    call(project(projectId, '/clips'), {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ order }),
+    }),
+  addClip: (projectId, file, index) => {
+    const body = new FormData()
+    body.append('file', file)
+    if (index !== undefined) body.append('index', String(index))
+    return call(project(projectId, '/clips'), { method: 'POST', body })
+  },
+  removeClip: (projectId, clipId) =>
+    call(project(projectId, `/clips/${encodeURIComponent(clipId)}`), { method: 'DELETE' }),
   getProject: (projectId) => call(project(projectId)),
   videoUrl: (projectId) => project(projectId, '/video'),
   captionsUrl: (projectId, format, timing = 'output') =>
     project(projectId, `/captions?format=${format}&timing=${timing}`),
-  sendRequest: (projectId, text) =>
+  sendRequest: (projectId, text, selection) =>
     call(project(projectId, '/requests'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text }),
+      body: JSON.stringify(selection ? { text, selection } : { text }),
     }),
-  getPreview: async (projectId) => {
-    try {
-      return await call<PreviewReply>(project(projectId, '/preview'))
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 404) return null // nothing is waiting
-      throw error
-    }
-  },
+  // A 200 with null when nothing waits (bug F: a 404 here filled the console after every
+  // request). A 404 now means the project itself is gone, which is an error like any other.
+  getPreview: (projectId) => call<PreviewReply | null>(project(projectId, '/preview')),
   acceptPreview: (projectId) => post(project(projectId, '/preview/accept')),
   rejectPreview: (projectId) => post(project(projectId, '/preview/reject')),
   getState: (projectId) => call(project(projectId, '/state')),
@@ -185,4 +236,8 @@ export const httpClient: ApiClient = {
   analyse: (projectId) => post(project(projectId, '/analysis')),
   exportVideo: (projectId) => post(project(projectId, '/exports')),
   transcribe: (projectId) => post(project(projectId, '/transcript')),
+  getSettings: () => call('/api/settings'),
+  saveSettings: (update) => put('/api/settings', update),
+  getCloud: (projectId) => call(project(projectId, '/cloud')),
+  setCloud: (projectId, allowed) => put(project(projectId, '/cloud'), { allowed }),
 }

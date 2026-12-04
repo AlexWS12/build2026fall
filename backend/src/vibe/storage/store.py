@@ -3,13 +3,15 @@
 Layout (docs/ARCHITECTURE.md, "Storage"; decision D-014)::
 
     <data dir>/
+      settings.json                           the Settings page: models and API keys (mode 600)
       videos/<sha256>.<ext>                   each uploaded video, stored once
       cache/<sha256>/<kind>/<key>.json        AI analysis per video (tracks, transcript...); F-08
       projects/<project_id>/
-        project.json                          ProjectInfo
+        project.json                          ProjectInfo (a multi-clip one lists its clips)
         timeline.jsonl                        the op log (contract file format)
         chat.jsonl                            the chat: one ChatRecord per line (made on first use)
         tracks.user.json                      tracks drawn or corrected by hand
+        cloud.json                            the cloud-model opt-in (D-017), only once given
         exports/                              rendered files
 
 Writes are atomic (temp file + rename), and an op or a chat record is appended as one line, so
@@ -30,13 +32,32 @@ from typing import Any, Literal
 from pydantic import Field, TypeAdapter, ValidationError
 
 from vibe import config
-from vibe.contract import OP_ADAPTER, History, Op, OpLog, TimelineState, Track, new_id
+from vibe.contract import (
+    OP_ADAPTER,
+    ClipLength,
+    History,
+    Op,
+    OpLog,
+    TimelineState,
+    Track,
+    new_id,
+)
 from vibe.contract.common import Model
 
 log = logging.getLogger(__name__)
 
-STORAGE_VERSION = 1
-"""Version of the folder layout and ``project.json``. Bump it on a breaking change."""
+STORAGE_VERSION = 3
+"""Version of the folder layout and ``project.json``. Bump it on a breaking change.
+
+2 (F-62): ``project.json`` may list ``clips``. Only a multi-clip project is written as version 2;
+a single-clip one is still written as version 1, exactly as before, so older code can open it.
+
+3 (F-62 phase 2, D-032): a clip may name its ``segment``, and ``added_clips`` lists clips added
+after the project was made. Only a project that has either is written as version 3; others are
+written as before, so phase 1 code still opens them.
+"""
+
+READABLE_STORAGE_VERSIONS = frozenset({1, 2, 3})
 
 _SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@-]{0,127}$")
 _TRACKS = TypeAdapter(list[Track])
@@ -56,12 +77,81 @@ class VideoRef(Model):
         return f"{self.sha256}{self.ext}"
 
 
+class ClipRef(Model):
+    """One clip of a multi-clip project (F-62), and where it sat when the project was made.
+
+    Where it plays now is the timeline's business: ``TimelineState.clips`` (phase 2, D-032).
+    """
+
+    clip_id: str = Field(default_factory=lambda: new_id("clip"))
+    video: VideoRef = Field(
+        description="The clip as uploaded (a photo: its one-frame video), stored by hash."
+    )
+    start: float = Field(
+        ge=0, description="Seconds into the project's first joined video. 0 for an added clip."
+    )
+    duration: float = Field(gt=0, description="Seconds it lasts in the project's video.")
+    photo: bool = Field(default=False, description="A photo, shown for a few seconds.")
+    segment: VideoRef | None = Field(
+        default=None,
+        description=(
+            "The clip alone at the project's frame size and rate, as it plays in any join: "
+            "what is analysed (phase 2). Made when first needed."
+        ),
+    )
+
+    @property
+    def end(self) -> float:
+        return self.start + self.duration
+
+
 class ProjectInfo(Model):
-    storage_version: int = STORAGE_VERSION
+    storage_version: int = 1
     project_id: str
     name: str
     created_at: datetime
-    video: VideoRef
+    video: VideoRef = Field(
+        description="The video every edit refers to. In a multi-clip project, the clips joined."
+    )
+    clips: list[ClipRef] = Field(
+        default_factory=list,
+        description=(
+            "A multi-clip project's clips in the order it was made with (F-62), which is the "
+            "order of `video`. Empty: one clip, `video`. The current order is the timeline's."
+        ),
+    )
+    added_clips: list[ClipRef] = Field(
+        default_factory=list,
+        description="Clips added after the project was made (F-62 phase 2), oldest first.",
+    )
+
+    def clip(self, clip_id: str) -> ClipRef:
+        """One of the project's clips, made with it or added since. ``KeyError`` if unknown."""
+        for clip in (*self.clips, *self.added_clips):
+            if clip.clip_id == clip_id:
+                return clip
+        raise KeyError(clip_id)
+
+    def clip_lengths(self) -> list[ClipLength]:
+        """The clips the project was made with, as the timeline's header lists them."""
+        return [ClipLength(clip_id=c.clip_id, duration=c.duration) for c in self.clips]
+
+    def to_json(self) -> str:
+        """``project.json``, at the lowest storage version that can hold it, so older code
+        still opens a project that uses nothing newer."""
+        every = [*self.clips, *self.added_clips]
+        if self.added_clips or any(c.segment is not None for c in every):
+            version, exclude = 3, None
+        elif self.clips:
+            version, exclude = 2, {"added_clips": True, "clips": {"__all__": {"segment"}}}
+        else:
+            version, exclude = 1, {"clips", "added_clips"}
+        info = self.model_copy(update={"storage_version": version})
+        return info.model_dump_json(indent=2, exclude=exclude) + "\n"
+
+
+_JOINS = TypeAdapter(dict[str, VideoRef])
+"""``joins.json``: comma-joined clip ids in play order -> the video joined in that order."""
 
 
 class ChatRecord(Model):
@@ -76,6 +166,13 @@ class ChatRecord(Model):
         default_factory=list, description="The tool calls that ran, as the plan executor reports."
     )
     at: datetime
+
+
+class CloudOptIn(Model):
+    """A project's opt-in to cloud models (D-017): requests, transcript text and crops of people
+    may go to the provider of the model chosen in Settings. No file means no opt-in."""
+
+    allowed_at: datetime
 
 
 class PendingPreview(Model):
@@ -94,6 +191,13 @@ class PendingPreview(Model):
         ),
     )
     at: datetime
+    selection: list[str] | None = Field(
+        default=None,
+        description=(
+            "Track ids the user pointed at with the request (F-66), so the dry run and accept "
+            "plan the same targets. None: nothing was pointed at (or a file saved before this)."
+        ),
+    )
 
 
 def _safe(name: str, what: str) -> str:
@@ -149,6 +253,32 @@ class Project:
         return self.dir / "pending.json"
 
     @property
+    def cloud_path(self) -> Path:
+        return self.dir / "cloud.json"
+
+    def cloud_opt_in(self) -> CloudOptIn | None:
+        """The project's cloud-model opt-in, or None. An unreadable file counts as none (fail
+        closed: nothing goes to the cloud)."""
+        if not self.cloud_path.is_file():
+            return None
+        try:
+            return CloudOptIn.model_validate_json(self.cloud_path.read_bytes())
+        except (OSError, ValidationError):
+            log.warning("project %s: cloud.json can't be read; cloud models stay off", self.id)
+            return None
+
+    def cloud_allowed(self) -> bool:
+        return self.cloud_opt_in() is not None
+
+    def set_cloud_allowed(self, allowed: bool) -> None:
+        if allowed:
+            if not self.cloud_allowed():
+                opt_in = CloudOptIn(allowed_at=datetime.now(UTC))
+                _atomic_write(self.cloud_path, opt_in.model_dump_json(indent=2) + "\n")
+        else:
+            self.cloud_path.unlink(missing_ok=True)
+
+    @property
     def user_tracks_path(self) -> Path:
         return self.dir / "tracks.user.json"
 
@@ -165,7 +295,8 @@ class Project:
             text, _, partial = text.rpartition("\n")
             log.warning("%s: dropped an incomplete last line: %.80s", self.timeline_path, partial)
             text += "\n"
-        return OpLog.from_jsonl(text)
+        # A phase 1 project's header doesn't list its clips; project.json still does.
+        return OpLog.from_jsonl(text, clips=self.info.clip_lengths())
 
     def append(self, op: Op) -> Op:
         """Validate ``op`` against the whole log, then append it as one line.
@@ -249,6 +380,32 @@ class Project:
     def clear_pending(self) -> None:
         self.pending_path.unlink(missing_ok=True)
 
+    # --- Joined videos for other clip orders (F-62 phase 2; a cache, not an edit) ----------
+
+    @property
+    def joins_path(self) -> Path:
+        return self.dir / "joins.json"
+
+    def joined_video(self, order: Sequence[str]) -> VideoRef | None:
+        """The video joined for this clip order earlier, or None. An unreadable file counts as
+        none: the clips are simply joined again."""
+        try:
+            joins = _JOINS.validate_json(self.joins_path.read_bytes())
+        except FileNotFoundError:
+            return None
+        except (ValidationError, OSError) as e:
+            log.warning("%s: unreadable, ignored: %s", self.joins_path, e)
+            return None
+        return joins.get(",".join(order))
+
+    def remember_join(self, order: Sequence[str], video: VideoRef) -> None:
+        try:
+            joins = _JOINS.validate_json(self.joins_path.read_bytes())
+        except (FileNotFoundError, ValidationError, OSError):
+            joins = {}
+        joins[",".join(order)] = video
+        _atomic_write(self.joins_path, _JOINS.dump_json(joins, indent=2).decode() + "\n")
+
     # --- Tracks drawn or corrected by hand (edits, so they live with the project) ---------
 
     def user_tracks(self) -> list[Track]:
@@ -305,20 +462,80 @@ class Storage:
 
     # --- Projects -------------------------------------------------------------------------
 
-    def create_project(self, video: Path, name: str | None = None) -> Project:
+    def create_project(
+        self, video: Path, name: str | None = None, clips: Sequence[ClipRef] = ()
+    ) -> Project:
+        """A new project on ``video``. ``clips``: the clips ``video`` was joined from (F-62),
+        already stored with ``add_video``."""
         ref = self.add_video(video)
         info = ProjectInfo(
             project_id=new_id("prj"),
             name=name or Path(video).stem,
             created_at=datetime.now(UTC),
             video=ref,
+            clips=list(clips),
         )
+        info = ProjectInfo.model_validate_json(info.to_json())  # as it reads back
         root = self.projects_dir / info.project_id
         root.mkdir(parents=True)
         (root / "exports").mkdir()
-        _atomic_write(root / "timeline.jsonl", OpLog().to_jsonl())
-        _atomic_write(root / "project.json", info.model_dump_json(indent=2) + "\n")
+        _atomic_write(root / "timeline.jsonl", OpLog(clips=info.clip_lengths()).to_jsonl())
+        _atomic_write(root / "project.json", info.to_json())
         return Project(root, info)
+
+    def rename_project(self, project: Project, name: str) -> Project:
+        """Give the project a new display name. Only ``project.json`` changes."""
+        if not name.strip():
+            raise StorageError("a project name can't be empty")
+        info = project.info.model_copy(update={"name": name.strip()})
+        _atomic_write(project.dir / "project.json", info.to_json())
+        return Project(project.dir, info)
+
+    def delete_project(self, project: Project) -> None:
+        """Remove the project's folder: its timeline, chat and exports.
+
+        The source video stays in ``videos/``: it is stored by content hash and another
+        project may use it, as may the analysis cache."""
+        root = (self.projects_dir / _safe(project.id, "project id")).resolve()
+        if root.parent != self.projects_dir.resolve():
+            raise StorageError(f"refusing to delete {root}: not a project folder")
+        # Move aside first, so a half-deleted folder is never listed as a project.
+        trash = root.with_name(f".deleted-{root.name}")
+        os.replace(root, trash)
+        shutil.rmtree(trash)
+
+    def add_clip(self, project: Project, clip: ClipRef) -> Project:
+        """Record a clip added after the project was made (F-62 phase 2). Only ``project.json``
+        changes: the ``add_clip`` op that puts it in the timeline is the caller's to write."""
+        if not project.info.clips:
+            raise StorageError(f"project {project.id!r} is one video: clips can't be added")
+        if any(c.clip_id == clip.clip_id for c in (*project.info.clips, *project.info.added_clips)):
+            raise StorageError(f"project {project.id!r} already has a clip {clip.clip_id!r}")
+        info = project.info.model_copy(update={"added_clips": [*project.info.added_clips, clip]})
+        return self._write_info(project, info)
+
+    def set_segment(self, project: Project, clip_id: str, segment: VideoRef) -> Project:
+        """Record where a clip's segment is stored (made from it with ``render_clip``)."""
+
+        def with_segment(clips: list[ClipRef]) -> list[ClipRef]:
+            return [
+                c.model_copy(update={"segment": segment}) if c.clip_id == clip_id else c
+                for c in clips
+            ]
+
+        project.info.clip(clip_id)  # KeyError for a clip the project doesn't have
+        info = project.info.model_copy(
+            update={
+                "clips": with_segment(project.info.clips),
+                "added_clips": with_segment(project.info.added_clips),
+            }
+        )
+        return self._write_info(project, info)
+
+    def _write_info(self, project: Project, info: ProjectInfo) -> Project:
+        info = ProjectInfo.model_validate_json(info.to_json())  # as it reads back
+        _atomic_write(project.dir / "project.json", info.to_json())
+        return Project(project.dir, info)
 
     def open_project(self, project_id: str) -> Project:
         root = self.projects_dir / _safe(project_id, "project id")
@@ -326,10 +543,10 @@ class Storage:
         if not info_path.exists():
             raise StorageError(f"no project {project_id!r} in {self.projects_dir}")
         info = ProjectInfo.model_validate_json(info_path.read_bytes())
-        if info.storage_version != STORAGE_VERSION:
+        if info.storage_version not in READABLE_STORAGE_VERSIONS:
             raise StorageError(
                 f"project {project_id!r} has storage_version {info.storage_version}; "
-                f"this code reads {STORAGE_VERSION}"
+                f"this code reads {sorted(READABLE_STORAGE_VERSIONS)}"
             )
         return Project(root, info)
 

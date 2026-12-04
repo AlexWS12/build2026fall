@@ -12,6 +12,7 @@ from typing import Any, Literal
 from vibe.agent.plan import Plan, ToolCall, mixes_history, ref, too_many_keeps
 from vibe.agent.timeparse import TimeParseError, parse_time_phrase
 from vibe.contract import WHOLE_CLIP, TimeRange
+from vibe.toolbox.tools import ON_SCREEN_LABELS
 
 _EDIT_VERBS = (
     r"blur|pixelate|black ?box|box|hide|mute|silence|unmute|restore|cut|remove|delete"
@@ -54,12 +55,31 @@ explicit "always" / "from now on" / "whenever" phrasings: plain "blur faces" sta
 Offline, "from now on" means the whole clip: a request doesn't carry the playhead. Before
 ``_MASK``, which would take "blur everyone" and fail on the rest. Nobody is excepted: "everyone
 except me" doesn't match, and the planner says it needs enrollment (F-52)."""
+_POINTED = (
+    # What's inside the box: "the person in there", "whoever's in the box", "what's in my box".
+    # First, so "that guy in the box" isn't read as "that guy" followed by a time. No
+    # "everyone in the box": a selection is one track, so the others in it would stay visible;
+    # that wording is asked about instead.
+    r"(?:(?:the|that)\s+(?:person|guy|man|woman|thing|object|car|one)"
+    r"|whoever(?:['’]s|\s+is)?|what(?:ever)?(?:['’]s|\s+is))"
+    r"\s+in\s+(?:there|here|it|(?:the|my|that|this)\s+(?:box|selection))"
+    r"|(?:this|that)(?:\s+(?:one|person|guy|man|woman|thing|object|car|sign|logo|screen))?"
+    r"|it|him|her|them"
+    r"|the\s+selected(?:\s+(?:one|thing|target|person|area))?"
+    r"|what\s+i\s+(?:selected|pointed\s+at|boxed|drew\s+(?:a\s+box\s+)?around)"
+)
+_MASK_POINTED = re.compile(rf"{_MASK_VERB}\s+(?:{_POINTED})\b(.*)")
+"""Masking what the user pointed at (F-66): "blur this", "pixelate him after 0:30". Planned
+only when the request carries a selection; without one ``parse`` gives None as before and the
+planner asks the user to point first (``points_at_something``), never guessing who "him" is."""
 _RULE_STOP = re.compile(
     rf"(?:stop\s+(?:blurring|pixelating|hiding|boxing|masking|covering)\s+{_TARGETS}"
     rf"|(?:remove|delete|drop|cancel|turn off)\s+(?:the\s+)?(?:standing\s+)?rules?\s+"
     rf"(?:for|on|about)\s+{_TARGETS})"
 )
-_MUTE = re.compile(r"(?:mute|silence)(?:\s+(?:the\s+)?(?:audio|sound|video|clip))?\b(.*)")
+_MUTE = re.compile(
+    r"(?:mute|silence)(?:\s+(?:the\s+)?(?:audio|sound|video|clip)(?!\s+(?:#|number\s+)?\d))?\b(.*)"
+)
 """No "it": "mute it" may mean a person or a sound the user is pointing at, not the whole clip,
 so it goes to the LLM or gets asked about, like other pronouns ("mute him")."""
 _NUMBER_WORDS = {
@@ -99,11 +119,11 @@ def _speaker(rest: str) -> tuple[str, str] | None:
 
 
 _UNMUTE = re.compile(
-    r"(?:unmute(?:\s+(?:the\s+)?(?:audio|sound|video|clip))?"
+    r"(?:unmute(?:\s+(?:the\s+)?(?:audio|sound|video|clip)(?!\s+(?:#|number\s+)?\d))?"
     r"|restore\s+(?:the\s+)?(?:audio|sound))\b(.*)"
 )
 _DENOISE = re.compile(
-    r"(?:denoise(?:\s+(?:the\s+)?(?:audio|sound|video|clip|it))?"
+    r"(?:denoise(?:\s+(?:the\s+)?(?:audio|sound|video|clip(?!\s+(?:#|number\s+)?\d)|it))?"
     r"|(remove|reduce|cut|delete)\s+(?:the\s+)?(?:background\s+)?(?:noises?|hiss(?:es)?|hums?)"
     r"(?:\s+(?:in|from)\s+(?:the\s+)?(?:audio|sound|video|clip))?)\b(.*)"
 )
@@ -117,10 +137,11 @@ STEADY_NOISE_WORDS = frozenset(
 """Steady sounds: ``denoise`` (F-33) is enough for them."""
 CLICK_WORDS = frozenset(
     "tap taps tapping click clicks clicking typing knock knocks knocking thump thumps "
-    "bump bumps sounds".split()
+    "bump bumps".split()
 )
-"""Short sounds (and "background sounds", which may be anything): ``denoise`` doesn't touch
-them, so they plan ``isolate_voice`` (F-34), which keeps the voices and turns the rest down."""
+"""Short sounds: ``denoise`` doesn't touch them, so they plan ``isolate_voice`` (F-34), which
+keeps the voices and turns the rest down. "background sounds" plans it too (see ``_sounds``),
+but a bare "sounds" isn't here: "mute the sounds" is about muting, not a noise."""
 NOISE_WORDS = STEADY_NOISE_WORDS | CLICK_WORDS
 VOICE_WORDS = frozenset("voice voices speech talking speakers dialogue".split())
 
@@ -156,16 +177,64 @@ _CUT = re.compile(r"(?:cut|remove|delete)(?:\s+out)?\b(.*)")
 _KEEP = re.compile(r"(?:(?:only|just)\s+)?keep(?:\s+(?:only|just))?\b(.*)")
 """Keep only a range: the toolbox cuts everything around it."""
 _HISTORY = re.compile(
-    r"(undo|redo)(?:\s+(?:that|it|this|(?:the|my)\s+last\s+(?:edit|change|one|thing)))?"
+    r"(undo|redo)"
+    r"(?:\s+(?:that|it|this|(?:the|my)\s+last\s+(?:edit|change|one|thing))"
+    r"|\s+(?:the\s+|my\s+)?last\s+(?P<last>\w+)\s+(?:edits|changes|ones|things)"
+    r"|\s+(?P<times>\w+)\s+(?:edits|changes|times)"
+    r"|\s+(?P<word>twice|thrice)"
+    r"|\s+(?P<all>everything|all(?:\s+(?:of\s+(?:it|them)|(?:(?:of\s+)?(?:the|my)\s+)?"
+    r"(?:edits|changes)))?)"
+    r")?"
 )
-"""Undo is linear: it only ever acts on the latest request, so "undo the blur" (which may not
-be the latest) isn't matched and gets asked about."""
+"""Undo is linear: it only ever acts on the latest requests, so "undo the blur" (which may not
+be the latest) isn't matched and gets asked about. A count takes back (or brings back) that
+many, newest first: "undo the last 3 edits", "undo twice", "redo everything"."""
+_COUNT_WORDS = {
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+    "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+    "twice": 2, "thrice": 3,
+}  # fmt: skip
+
+
+def _history_count(match: re.Match[str]) -> int | str | None:
+    """1, a number, ``"all"``, or None for a count that isn't one ("undo the last few edits")."""
+    if match.group("all"):
+        return "all"
+    word = match.group("last") or match.group("times") or match.group("word")
+    if word is None:
+        return 1
+    count = int(word) if word.isdigit() else _COUNT_WORDS.get(word)
+    return count if count else None  # "undo 0 edits" is asked about
+
+
 _SPOKEN = re.compile(
     r"(?:the\s+(?:part|bit|section)\s+)?(?:where|when)\s+"
     r"(?:(?:he|she|they|i|you|we|someone|somebody)\s+)?(?:says?|said)\s+(.+)"
     r"|the\s+words?\s+(.+)"
 )
-"""Where words are said (F-21, words only: "where she talks about X" is a topic, for the LLM)."""
+"""Where words are said (F-21, words: ``find_speech``). Before ``_TOPIC``."""
+
+_TOPIC = re.compile(
+    r"(?:(?:the\s+)?(?P<which>first|second|third|fourth|fifth|last|1st|2nd|3rd|4th|5th)\s+time"
+    r"\s+(?:that\s+)?"
+    r"|(?:(?:all\s+)?the\s+(?:parts?|bits?|sections?)\s+)?(?:where|when)\s+)"
+    r"(?:(?:he|she|they|i|you|we|someone|somebody|people)"
+    r"(?:'s|'re|'m|\s+(?:is|are|was|were|am))?\s+)?"
+    r"(?:(?:talks?|talked|talking|speaks?|spoke|speaking)\s+about|discuss(?:es|ed|ing)?)"
+    r"\s+(?P<topic>.+)"
+    r"|(?:all\s+)?the\s+(?:parts?|bits?|sections?)\s+about\s+(?P<about>.+)"
+)
+"""Where a topic is talked about (F-21: ``find_topic``): "where she talks about the weather",
+"the parts about her job", "the first time he talks about money". Every stretch unless one is
+picked; a time after the topic narrows where to look (see ``_topic``)."""
+_ORDINALS = {"first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5, "last": -1}
+_ORDINALS |= {"1st": 1, "2nd": 2, "3rd": 3, "4th": 4, "5th": 5}
+# "the" / "a" / "an": what's left when the topic was only a time phrase ("talks about the last 5
+# seconds"); a judge could match that to anything, so it's asked instead (#91 review).
+_VAGUE_TOPICS = frozenset(
+    "it that this them him her those these something stuff things the a an".split()
+)
+"""A topic only the conversation knows ("cut where she talks about it"): asked, not guessed."""
 
 _EFFECTS = {"blur": "blur", "hide": "blur", "pixelate": "pixelate", "box": "box"}
 _LABELS = {
@@ -182,6 +251,70 @@ _LABELS = {
     "plates": "license_plate",
 }
 """Singular nouns mask every match too ("blur the face" = all faces): fail closed for privacy."""
+
+_ON_SCREEN_SYNONYMS: dict[str, str] = {
+    "puppy": "dog",
+    "puppies": "dog",
+    "bike": "bicycle",
+    "bikes": "bicycle",
+    "motorbike": "motorcycle",
+    "motorbikes": "motorcycle",
+    "phone": "cell phone",
+    "phones": "cell phone",
+    "cellphone": "cell phone",
+    "cellphones": "cell phone",
+    "people": "person",
+    "buses": "bus",
+    "plate": "license_plate",
+    "plates": "license_plate",
+    "licence plate": "license_plate",
+    "licence plates": "license_plate",
+    "license plate": "license_plate",
+    "license plates": "license_plate",
+}
+"""Words a user says for a detector label that isn't just the label with an "s" (a plural of
+a label is found by ``_ON_SCREEN_NOUNS`` below, so it isn't repeated here). No words for one
+individual ("the man", "someone"): a label finds everyone with it, so those are asked about."""
+_ON_SCREEN_NOUNS: dict[str, str] = {
+    **{label: label for label in ON_SCREEN_LABELS},
+    **{f"{label}s": label for label in ON_SCREEN_LABELS},
+    **_ON_SCREEN_SYNONYMS,
+}
+"""Every noun a cut may name ("cut every part with the dog"), mapped to its detector label. Only
+these match: an unknown noun ("cut the parts with the sunset") isn't found by a label, so it
+falls through to the existing behaviour (asked about)."""
+_ON_SCREEN_NOUN = (
+    r"(" + "|".join(re.escape(n) for n in sorted(_ON_SCREEN_NOUNS, key=len, reverse=True)) + r")"
+)
+_ON_SCREEN_THING = rf"(?:an?\s+|the\s+)?{_ON_SCREEN_NOUN}"
+_ON_SCREEN_SEEN = r"\s+(?:appears|is on screen|shows up)"
+_ON_SCREEN = (
+    # "cut every part with the dog" (also "cut out the parts with a dog": _CUT takes "out")
+    re.compile(
+        r"(?:(?:every|all)\s+)?(?:the\s+)?(?:parts?|bits?|scenes?|sections?|moments?)\s+"
+        rf"(?:with|where|showing)\s+{_ON_SCREEN_THING}(?:{_ON_SCREEN_SEEN})?"
+    ),
+    # "cut wherever a dog appears"
+    re.compile(rf"wherever\s+{_ON_SCREEN_THING}{_ON_SCREEN_SEEN}"),
+)
+"""Cuts by what's on screen (F-22), matched against the text after the verb. A noun in
+``_ON_SCREEN_NOUNS`` only, so "cut the part where she talks about X" (no such noun) and "remove
+the dog" (no part/wherever phrase) never reach ``find_on_screen``."""
+_ON_SCREEN_PERSON = (
+    r"(?:an?\s+|the\s+)?(?:person|people)\s+((?:in|wearing|with|dressed\s+in)\s+.+?)"
+)
+_ON_SCREEN_DESCRIBED = (
+    # "cut every part with the person in red"
+    re.compile(
+        r"(?:(?:every|all)\s+)?(?:the\s+)?(?:parts?|bits?|scenes?|sections?|moments?)\s+"
+        rf"(?:with|where|showing)\s+{_ON_SCREEN_PERSON}(?:{_ON_SCREEN_SEEN})?"
+    ),
+    # "cut wherever the person in red appears"
+    re.compile(rf"wherever\s+{_ON_SCREEN_PERSON}{_ON_SCREEN_SEEN}"),
+)
+"""Cuts by a described person (F-22 with F-13): "the parts with the person in red". People only,
+like masks (``_DESCRIBED``). The description is checked by ``_is_description``; anything else
+("the person on the left", "the person in red from 0:10") is asked about."""
 
 
 class _Steps:
@@ -200,7 +333,8 @@ class _Steps:
     def add_filter(self, tool: str, args: dict[str, Any]) -> None:
         """An audio filter step, once. ``isolate_voice`` already turns down steady noise, so
         "remove the noise and keep the voices" is one ``isolate_voice``, not a ``denoise`` too.
-        Only exact repeats merge: same literal range, or both the whole clip."""
+        Only exact repeats merge: the same literal range, the same time phrase (one shared
+        ``resolve_time`` step, see ``time_arg``), or both the whole clip."""
         same = [c for c in self.calls if c.tool in ("denoise", "isolate_voice") and c.args == args]
         if any(c.tool in (tool, "isolate_voice") for c in same):
             return
@@ -209,8 +343,13 @@ class _Steps:
         self.add(tool, args)
 
     def time_arg(self, phrase: TimeRange | str) -> dict[str, Any]:
-        """A literal range, or a ``resolve_time`` step and a ref to it."""
+        """A literal range, or a ``resolve_time`` step and a ref to it. A phrase said twice
+        ("... for the first half and ... for the first half") reuses the first step, so both
+        edits point at the same range and ``add_filter`` can see they repeat."""
         if isinstance(phrase, str):
+            for call in self.calls:
+                if call.tool == "resolve_time" and call.args == {"phrase": phrase}:
+                    return ref(call.step_id)
             return ref(self.add("resolve_time", {"phrase": phrase}))
         return phrase.model_dump(exclude_none=True)
 
@@ -296,6 +435,16 @@ look. The template declines, so the planner asks or the LLM reads it, instead of
 description nobody gave."""
 
 
+def _is_description(description: str) -> bool:
+    """Whether ``description`` ("in red", "wearing a hat") is only about how someone looks, so a
+    judge can check it. Masks (``_described``) and cuts (``_cut_on_screen``) take the same ones."""
+    words = [w for w in (word.strip(",") for word in description.split()) if w]
+    if len(words) < 2 or words[-1] in _DANGLING:
+        return False  # "with the" before a time, or "in" alone: nothing to look for
+    # A second time ("... from 0:10 to 0:20 and from 0:30"), a place, an effect: not a look.
+    return not (set(words) & _NOT_A_DESCRIPTION or _TIME_WORDS.search(description))
+
+
 def _described(rest: str, verb: str, steps: _Steps) -> tuple[str, object, bool] | None:
     """Split "in red from 0:10 to 0:20" into a ``find_by_description`` step, its time, and
     whether the mask should follow the target (``add_mask``'s ``while_tracked``).
@@ -323,11 +472,9 @@ def _described(rest: str, verb: str, steps: _Steps) -> tuple[str, object, bool] 
         rest, before_time = _cut_sure_only(" ".join(words).rstrip(" ,"))
         words, sure_only = rest.split(), sure_only or before_time
     description = " ".join(words).strip(" ,")  # the user's words, commas inside included
+    if not _is_description(description):
+        return None
     words = [w for w in (word.strip(",") for word in words) if w]
-    if len(words) < 2 or words[-1] in _DANGLING:
-        return None  # "with the" before a time, or "in" alone: nothing to look for
-    if set(words) & _NOT_A_DESCRIPTION or _TIME_WORDS.search(description):
-        return None  # a second time ("... from 0:10 to 0:20 and from 0:30"), a place, an effect
     if verb.endswith("box") and words == ["in", "black"]:
         return None  # "box everyone in black": a black box, or the people in black?
     if exclude and sure_only:
@@ -409,6 +556,70 @@ def _for_speaker(tool: str, rest: str, steps: _Steps) -> Matched:
     return _scope(when)
 
 
+def _topic(rest: str, steps: _Steps) -> dict[str, Any] | None:
+    """``{"time_ranges": $ref}`` to a ``find_topic`` step for "where she talks about X", for
+    ``cut_ranges`` or ``mute_ranges``, else None. "the first / last time ..." picks one stretch
+    (``which``). A time after the topic ("about the weather in the first half") is where to
+    look (``time_range``)."""
+    match = _TOPIC.fullmatch(rest.strip())
+    if match is None:
+        return None
+    split = _topic_and_time(match.group("topic") or match.group("about"))
+    if split is None:
+        return None
+    topic, when = split
+    args: dict[str, Any] = {"topic": topic, **_time_args(when, steps)}
+    if match.group("which"):
+        args["which"] = _ORDINALS[match.group("which")]
+    return {"time_ranges": ref(steps.add("find_topic", args))}
+
+
+def _topic_and_time(text: str) -> tuple[str, object] | None:
+    """The topic in the user's words and the time after it (``_NO_TIME`` if none), or None.
+
+    Unquoted, the time is the longest ending that reads as a time phrase, and a topic with a
+    time word left in it is asked about ("the weather in the last minute" may be a time no
+    grammar reads yet). Quoting the topic skips that check: "'his first car' after 1:00".
+    """
+    text = text.strip()
+    if len(text) > 1 and text[0] in "\"'":
+        close = text.find(text[0], 1)
+        if close < 0:
+            return None
+        topic, when = text[1:close].strip(), _time(text[close + 1 :].strip(" ,"))
+    else:
+        words, when = text.split(), _NO_TIME
+        for i in range(1, len(words)):
+            found = parse_time_phrase(" ".join(words[i:]))
+            if found is not None:
+                words, when = words[:i], found
+                break
+        topic = " ".join(words).strip(" ,")
+        if _TIME_WORDS.search(topic):
+            return None
+    if when is None or not topic or topic in _VAGUE_TOPICS:
+        return None
+    return topic, when
+
+
+def _mask_pointed(match: re.Match[str], steps: _Steps) -> Matched:
+    verb, rest = match.groups()
+    when = _time(rest)
+    if when is None:
+        return None  # "blur him in red": not a time, so not this template
+    targets = steps.add("selected_targets", {})
+    # Like one found target, it's masked while it's on screen; add_mask keeps a hand-drawn
+    # track masked over the whole range anyway (privacy fails closed).
+    args: dict[str, Any] = {
+        "targets": ref(targets),
+        "effect": _effect(verb),
+        **_time_args(when, steps),
+        "while_tracked": True,
+    }
+    steps.add("add_mask", args)
+    return _scope(when)
+
+
 def _effect(verb: str) -> dict[str, str]:
     return {"type": _EFFECTS[verb.replace("black", "").strip()]}
 
@@ -436,6 +647,9 @@ def _mute(match: re.Match[str], steps: _Steps) -> Matched:
         return _for_speaker("mute", match.group(1), steps)
     if (spoken := _spoken(match.group(1), steps, bare_words=True)) is not None:
         steps.add("mute", spoken)
+        return "timed"
+    if (topic := _topic(match.group(1), steps)) is not None:
+        steps.add("mute_ranges", topic)
         return "timed"
     when = _time(match.group(1))
     if when is None:
@@ -472,7 +686,10 @@ def _sounds(match: re.Match[str], steps: _Steps) -> Matched:
         return None
     if verb in ("cut", "delete") and when is not _NO_TIME and when != WHOLE_CLIP:
         return None  # cut that part out, or filter it? Ask.
-    clicks = not CLICK_WORDS.isdisjoint(re.findall(r"[a-z]+", sounds))
+    # "background sounds" may be anything, so it gets the filter that covers short sounds too.
+    clicks = not CLICK_WORDS.isdisjoint(re.findall(r"[a-z]+", sounds)) or bool(
+        re.search(r"\bbackground\s+sounds?\b", sounds)
+    )
     steps.add_filter("isolate_voice" if clicks else "denoise", _time_args(when, steps))
     return _scope(when)
 
@@ -488,9 +705,34 @@ def _isolate(match: re.Match[str], steps: _Steps) -> Matched:
     return _scope(when)
 
 
+def _cut_on_screen(rest: str, steps: _Steps) -> Matched:
+    """``find_on_screen`` then ``cut_ranges`` on its ``$ref``, for "every part with the dog"."""
+    for pattern in _ON_SCREEN:
+        if match := pattern.fullmatch(rest.strip()):
+            find = steps.add("find_on_screen", {"label": _ON_SCREEN_NOUNS[match.group(1)]})
+            steps.add("cut_ranges", {"time_ranges": ref(find)})
+            return "timed"
+    for pattern in _ON_SCREEN_DESCRIBED:
+        if match := pattern.fullmatch(rest.strip()):
+            # A cut only ever takes sure matches, so "only if sure" adds nothing: drop it.
+            description = _cut_sure_only(match.group(1))[0].strip(" ,")
+            if not _is_description(description):
+                return None
+            args = {"label": "person", "description": description}
+            find = steps.add("find_on_screen", args)
+            steps.add("cut_ranges", {"time_ranges": ref(find)})
+            return "timed"
+    return None
+
+
 def _cut(match: re.Match[str], steps: _Steps) -> Matched:
     if (spoken := _spoken(match.group(1), steps)) is not None:
         steps.add("cut_range", spoken)
+        return "timed"
+    if (on_screen := _cut_on_screen(match.group(1), steps)) is not None:
+        return on_screen
+    if (topic := _topic(match.group(1), steps)) is not None:
+        steps.add("cut_ranges", topic)
         return "timed"
     when = _time(match.group(1))
     if when is None or when is _NO_TIME or when == WHOLE_CLIP:  # never guess what to cut
@@ -508,7 +750,10 @@ def _keep(match: re.Match[str], steps: _Steps) -> Matched:
 
 
 def _history(match: re.Match[str], steps: _Steps) -> Matched:
-    steps.add(match.group(1), {})
+    count = _history_count(match)
+    if count is None:
+        return None
+    steps.add(match.group(1), {} if count == 1 else {"count": count})
     return "history"
 
 
@@ -544,11 +789,12 @@ def normalize(text: str) -> str:
     return re.sub(r"[,.!?]+$", "", _POLITE_START.sub("", text))
 
 
-def parse(text: str) -> Plan | None:
+def parse(text: str, selected: bool = False) -> Plan | None:
     """A plan if every clause of ``text`` matches a template, else None.
 
     Raises ``TimeParseError`` when a template matches but its time can't be used (e.g. a
-    backwards range), so the planner can ask about that specifically.
+    backwards range), so the planner can ask about that specifically. ``selected``: the user
+    pointed at something with this request (F-66); without it, "blur this" gives None.
     """
     text = normalize(text)
     if not text:
@@ -558,7 +804,7 @@ def parse(text: str) -> Plan | None:
     steps = _Steps()
     scopes: set[Matched] = set()
     for clause in _CLAUSE_SPLIT.split(text):
-        scope = _parse_clause(clause, steps)
+        scope = _parse_clause(clause, steps, selected)
         if scope is None:
             return None
         scopes.add(scope)
@@ -575,7 +821,15 @@ def parse(text: str) -> Plan | None:
     return Plan(calls=tuple(steps.calls))
 
 
-def _parse_clause(clause: str, steps: _Steps) -> Matched:
+def points_at_something(text: str) -> bool:
+    """Whether a clause of ``text`` masks "this" / "him" / "the selected one" (F-66)."""
+    text = re.sub(r"^from now on,\s*", "from now on ", normalize(text))
+    return any(_MASK_POINTED.fullmatch(clause) for clause in _CLAUSE_SPLIT.split(text))
+
+
+def _parse_clause(clause: str, steps: _Steps, selected: bool = False) -> Matched:
+    if selected and (pointed := _MASK_POINTED.fullmatch(clause)):
+        return _mask_pointed(pointed, steps)
     for pattern, build in _TEMPLATES:
         if match := pattern.fullmatch(clause):
             return build(match, steps)

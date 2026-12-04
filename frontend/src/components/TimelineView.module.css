@@ -1,9 +1,42 @@
 .timeline {
   --name-width: 104px;
+  --lane-h: 26px;
+}
+
+/* Sticks to the top of the panel's scrolling body (whose padding is 12px), over the lanes. */
+.head {
+  position: sticky;
+  top: -12px;
+  z-index: 2;
+  margin: -12px -12px 6px;
+  padding: 12px 12px 4px;
+  background: var(--surface);
+}
+
+.targetLane:hover .track {
+  box-shadow: inset 0 0 0 1px var(--warn);
+}
+
+.targetLane:hover .laneName {
+  color: var(--warn);
+}
+
+.jump {
+  cursor: pointer;
+}
+
+.jump:hover {
+  text-decoration: underline;
 }
 
 .empty {
+  display: grid;
+  place-items: center;
+  min-height: 96px;
   margin: 0;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-md);
+  background: repeating-linear-gradient(180deg, var(--surface-2) 0 26px, transparent 26px 32px);
   color: var(--muted);
 }
 
@@ -13,33 +46,56 @@
   color: var(--faint);
 }
 
+/* The ruler: a baseline, a tick under each label, labels in mono. */
 .axis {
   position: relative;
-  height: 18px;
+  height: 22px;
   margin-left: var(--name-width);
+  border-bottom: 1px solid var(--border-strong);
   font-family: var(--font-mono);
   font-size: 0.73rem;
+  font-variant-numeric: tabular-nums;
   color: var(--faint);
 }
 
 .axis span {
   position: absolute;
+  top: 1px;
   transform: translateX(-50%);
+}
+
+.axis span::after {
+  position: absolute;
+  bottom: -7px;
+  left: 50%;
+  width: 1px;
+  height: 5px;
+  background: var(--border-strong);
+  content: '';
 }
 
 .axis span:first-child {
   transform: none;
 }
 
+.axis span:first-child::after {
+  left: 0;
+}
+
 .axis span:last-child {
   transform: translateX(-100%);
 }
 
-/* About 8 lanes, then the lanes scroll. The padding keeps the playhead's ends (-3px) visible. */
+.axis span:last-child::after {
+  left: auto;
+  right: 0;
+}
+
+/* About 7 lanes, then the lanes scroll. The padding keeps the playhead's ends visible. */
 .scroll {
-  max-height: min(220px, 32vh);
+  max-height: min(232px, 32vh);
   overflow-y: auto;
-  padding: 3px 0;
+  padding: 6px 0 3px;
   overscroll-behavior: contain;
 }
 
@@ -58,7 +114,7 @@
 /* Spans the track area only, so the playhead's percentage matches the spans'. */
 .playheadRail {
   position: absolute;
-  top: -3px;
+  top: -6px;
   bottom: -3px;
   left: var(--name-width);
   right: 0;
@@ -73,9 +129,22 @@
 }
 
 .body.scrub:focus-visible {
-  outline: 2px solid var(--lane-mask);
+  outline: 2px solid var(--accent-text);
   outline-offset: 4px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
+}
+
+/* Cut stretches: not on screen, so greyed over every lane (bug 3). */
+.cutShade {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-inline: 1px solid rgb(255 111 97 / 0.35);
+  background: repeating-linear-gradient(
+    -45deg,
+    rgb(8 8 11 / 0.6) 0 4px,
+    rgb(8 8 11 / 0.35) 4px 8px
+  );
 }
 
 .playhead {
@@ -84,27 +153,29 @@
   bottom: 0;
   width: 2px;
   margin-left: -1px;
-  border-radius: 1px;
-  background: var(--text);
-  box-shadow: 0 0 8px rgb(243 240 248 / 0.6);
+  background: #fff;
+  box-shadow:
+    0 0 0 1px rgb(0 0 0 / 0.35),
+    0 0 12px rgb(255 255 255 / 0.55);
 }
 
-/* The grip at the top: shows the playhead can be dragged. */
+/* The grip at the top: a small pennant, so the playhead reads as draggable. */
 .playhead::before {
   position: absolute;
-  top: -7px;
-  left: -5px;
-  width: 12px;
+  top: -2px;
+  left: -6px;
+  width: 14px;
   height: 12px;
-  border-radius: 50%;
-  background: var(--text);
+  border-radius: 3px 3px 0 0;
+  background: #fff;
+  clip-path: polygon(0 0, 100% 0, 100% 55%, 50% 100%, 0 55%);
   content: '';
 }
 
 .lanes {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -115,32 +186,195 @@
   align-items: center;
 }
 
+/* A lane appears with the first edit of its kind: it opens downward, then its clip grows in.
+   Keys are stable, so only a new lane plays it. */
+.lanes > li {
+  animation: lane-in var(--dur-slow) var(--ease-out) backwards;
+}
+
+@keyframes lane-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+}
+
+/* --- Kind tags: the lane's colour as a small chip ------------------------------------------ */
+.tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 20px;
+  padding: 0 8px 0 7px;
+  border-radius: 6px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.tag::before {
+  width: 6px;
+  height: 6px;
+  border-radius: 2px;
+  background: currentColor;
+  box-shadow: 0 0 6px currentColor;
+  content: '';
+}
+
+/* Higher than `.span.mask` etc.: a tag is tinted, never a filled clip. */
+.tag.mask,
+.tag.cut,
+.tag.mute,
+.tag.filter {
+  outline: 0;
+  box-shadow: inset 0 0 0 1px var(--tag-line);
+  background: var(--tag-fill);
+}
+
+.tag.mask {
+  --tag-fill: rgb(139 123 255 / 0.14);
+  --tag-line: rgb(139 123 255 / 0.35);
+  color: #c9c1ff;
+}
+
+.tag.cut {
+  --tag-fill: rgb(255 111 97 / 0.12);
+  --tag-line: rgb(255 111 97 / 0.35);
+  color: #ffb3ab;
+}
+
+.tag.mute {
+  --tag-fill: rgb(246 180 68 / 0.12);
+  --tag-line: rgb(246 180 68 / 0.35);
+  color: #ffd68a;
+}
+
+.tag.filter {
+  --tag-fill: rgb(47 211 186 / 0.12);
+  --tag-line: rgb(47 211 186 / 0.35);
+  color: #8ff0e0;
+}
+
+/* The Mask group's header row: its tag, how many targets, and the fold button. */
+.group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 22px;
+}
+
+.count {
+  font-size: 0.78rem;
+  color: var(--faint);
+}
+
+.fold {
+  height: 22px;
+  padding: 0 9px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+
+.fold:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+/* Target lanes sit under the Mask tag, indented and joined by a thin violet rule. */
+.inGroup .laneName {
+  padding-left: 12px;
+  background: linear-gradient(rgb(139 123 255 / 0.35), rgb(139 123 255 / 0.35)) 3px 0 / 1px 100%
+    no-repeat;
+}
+
+/* No edits yet: one dashed row that names the lanes to come. */
+.emptyLane {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 52px;
+  padding: 8px 12px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  font-size: 0.87rem;
+  color: var(--faint);
+}
+
 .laneName {
   flex: 0 0 var(--name-width);
   overflow: hidden;
+  padding-right: 8px;
+  box-sizing: border-box;
   font-size: 0.83rem;
   color: var(--muted);
   text-overflow: ellipsis;
   white-space: nowrap;
+  transition: color var(--dur-fast);
+}
+
+.lane:hover .laneName {
+  color: var(--text);
 }
 
 .track {
   position: relative;
   flex: 1;
-  height: 20px;
+  height: var(--lane-h);
   overflow: hidden;
-  border-radius: 5px;
-  background: var(--sunken);
+  border-radius: 7px;
+  background: var(--surface-2);
+  box-shadow: inset 0 0 0 1px var(--hairline);
   cursor: pointer;
+  transition: box-shadow var(--dur-fast);
 }
 
+/* Clips: a lit top edge, a darker body, rounded like an NLE clip. A clip that just arrived
+   grows from its start and glows once: the chat request landing on the timeline. Keys are
+   stable, so only new clips play it. */
 .span {
   position: absolute;
-  top: 2px;
-  bottom: 2px;
-  border-radius: 4px;
-  box-shadow: inset -1px 0 0 var(--surface);
-  transition: opacity 120ms;
+  top: 3px;
+  bottom: 3px;
+  border-radius: 5px;
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.3),
+    inset 0 -1px 0 rgb(0 0 0 / 0.25),
+    inset -1px 0 0 rgb(0 0 0 / 0.35);
+  transform-origin: left center;
+  transition: opacity var(--dur-fast);
+  /* `backwards`, not `both`: once played, `.dimmed` must still be able to set the opacity. */
+  animation:
+    clip-land var(--dur-slow) var(--ease-out) backwards,
+    clip-glow 1.2s ease-out var(--dur-slow) 1 backwards;
+}
+
+@keyframes clip-land {
+  from {
+    opacity: 0;
+    transform: scaleX(0.02);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes clip-glow {
+  0% {
+    filter: brightness(1.35) drop-shadow(0 0 8px var(--glow, rgb(139 123 255 / 0.9)));
+  }
+  100% {
+    filter: none;
+  }
 }
 
 .dimmed {
@@ -148,35 +382,46 @@
 }
 
 .mask {
-  background: var(--lane-mask);
+  --glow: rgb(139 123 255 / 0.9);
+  background: linear-gradient(180deg, #a193ff, #7f6efa);
 }
 
 /* Hatched: this stretch is gone from the output. */
 .cut {
-  background: repeating-linear-gradient(135deg, var(--lane-cut) 0 5px, #b9504a 5px 10px);
+  --glow: rgb(255 111 97 / 0.9);
+  outline: 1px solid var(--lane-cut);
+  outline-offset: -1px;
+  background: repeating-linear-gradient(
+    135deg,
+    rgb(255 111 97 / 0.75) 0 5px,
+    rgb(255 111 97 / 0.3) 5px 10px
+  );
 }
 
 .mute {
-  background: var(--lane-mute);
+  --glow: rgb(246 180 68 / 0.9);
+  background: linear-gradient(180deg, #ffc861, #efa92e);
 }
 
 .filter {
-  background: var(--lane-filter);
+  --glow: rgb(47 211 186 / 0.9);
+  background: linear-gradient(180deg, #4fe3cc, #22bfa8);
 }
 
 /* --- Trim handles: two range inputs over one track; outside the kept part is shaded --- */
 .trimLane {
   flex-wrap: wrap;
   gap: 6px 0;
-  margin-bottom: 8px;
+  margin-bottom: 10px;
 }
 
 .trimTrack {
   position: relative;
   flex: 1;
-  height: 22px;
-  border-radius: 5px;
-  background: var(--sunken);
+  height: 24px;
+  border-radius: 7px;
+  background: var(--surface-2);
+  box-shadow: inset 0 0 0 1px var(--hairline);
 }
 
 /* Trimmed away already: hatched like the Cuts lane. */
@@ -184,8 +429,11 @@
   position: absolute;
   top: 0;
   bottom: 0;
-  background: repeating-linear-gradient(135deg, var(--lane-cut) 0 5px, #b9504a 5px 10px);
-  opacity: 0.85;
+  background: repeating-linear-gradient(
+    135deg,
+    rgb(255 111 97 / 0.7) 0 5px,
+    rgb(255 111 97 / 0.28) 5px 10px
+  );
 }
 
 .trimNote {
@@ -199,15 +447,18 @@
   position: absolute;
   top: 0;
   bottom: 0;
-  background: repeating-linear-gradient(135deg, rgb(0 0 0 / 0.35) 0 5px, transparent 5px 10px);
+  background: repeating-linear-gradient(135deg, rgb(0 0 0 / 0.45) 0 5px, transparent 5px 10px);
 }
 
 .trimKept {
   position: absolute;
   top: 0;
   bottom: 0;
+  box-sizing: border-box;
   border: 2px solid var(--lane-mask);
-  border-radius: 5px;
+  border-radius: 7px;
+  background: rgb(139 123 255 / 0.08);
+  box-shadow: 0 0 14px -4px rgb(139 123 255 / 0.7);
 }
 
 /* Only the thumbs take the pointer, so both handles can be grabbed where they overlap the track. */
@@ -223,24 +474,35 @@
 }
 
 .trimHandle::-webkit-slider-thumb {
-  width: 10px;
-  height: 26px;
-  border-radius: 3px;
-  background: var(--lane-mask);
-  box-shadow: 0 0 0 2px var(--surface);
+  width: 12px;
+  height: 30px;
+  border-radius: 4px;
+  background: linear-gradient(180deg, #fff, #d9d3ff);
+  box-shadow:
+    0 0 0 2px var(--lane-mask),
+    0 4px 10px rgb(0 0 0 / 0.5);
   cursor: ew-resize;
   pointer-events: auto;
   appearance: none;
 }
 
 .trimHandle::-moz-range-thumb {
-  width: 10px;
-  height: 26px;
+  width: 12px;
+  height: 30px;
   border: none;
-  border-radius: 3px;
-  background: var(--lane-mask);
+  border-radius: 4px;
+  background: linear-gradient(180deg, #fff, #d9d3ff);
+  box-shadow:
+    0 0 0 2px var(--lane-mask),
+    0 4px 10px rgb(0 0 0 / 0.5);
   cursor: ew-resize;
   pointer-events: auto;
+}
+
+.trimHandle:focus-visible::-webkit-slider-thumb {
+  box-shadow:
+    0 0 0 2px var(--lane-mask),
+    0 0 0 5px rgb(180 169 255 / 0.6);
 }
 
 .trimHandle:disabled::-webkit-slider-thumb {
@@ -257,13 +519,19 @@
 
 .trimButton,
 .trimReset {
-  padding: 4px 10px;
-  border: 1px solid var(--border, rgb(255 255 255 / 0.15));
-  border-radius: 6px;
-  background: var(--surface);
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--sunken);
   color: var(--text);
   font-size: 0.8rem;
   cursor: pointer;
+}
+
+.trimButton:hover:not(:disabled),
+.trimReset:hover {
+  background: var(--raised);
 }
 
 .trimButton:disabled {
@@ -278,7 +546,141 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .lanes > li,
   .span {
     transition: none;
+    animation: none;
   }
+}
+
+/* Clips of a multi-clip project (F-62): where each one sits in the joined video. */
+.clipLane {
+  margin-bottom: 10px;
+}
+
+.clipTrack {
+  position: relative;
+  flex: 1;
+  height: 28px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-radius: 7px;
+  background: var(--surface-2);
+  box-shadow: inset 0 0 0 1px var(--hairline);
+}
+
+.clip {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 0 6px;
+  box-sizing: border-box;
+  border-left: 2px solid var(--accent);
+  border-radius: 5px;
+  background: var(--raised);
+  box-shadow: var(--highlight);
+}
+
+.clip + .clip {
+  border-left-color: var(--accent-text);
+}
+
+.clipLabel {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 0.78rem;
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.clipMoves {
+  display: flex;
+  flex: none;
+  gap: 2px;
+}
+
+.clipMoves button {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  line-height: 1;
+  cursor: pointer;
+}
+
+.clipMoves button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+/* Remove a clip (F-62 phase 2): same size as the move buttons, set apart on the right. */
+.clipRemove {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--muted);
+  line-height: 1;
+  cursor: pointer;
+}
+
+.clipRemove:hover:not(:disabled) {
+  color: var(--text);
+}
+
+.clipRemove:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+/* Add a clip: a "+" next to the lane's name, with the file picker inside it. */
+.clipAdd {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  margin-left: 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 0.85rem;
+  line-height: 1;
+  vertical-align: middle;
+  cursor: pointer;
+}
+
+.clipAdd[aria-disabled='true'] {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.clipAdd input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.visuallyHidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }

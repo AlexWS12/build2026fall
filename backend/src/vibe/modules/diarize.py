@@ -44,9 +44,10 @@ from vibe.config import Backend, model_backend
 from vibe.contract.common import Model
 from vibe.modules.backend import Analysis, register, replay, run_analysis
 from vibe.modules.cache import ModuleError, NoAnalysis
-from vibe.storage import Storage, VideoRef
+from vibe.storage import Project, Storage, VideoRef
 
 if TYPE_CHECKING:
+    from vibe.contract import TimelineState
     from vibe.modules.transcribe import Transcript, Word
 
 KIND = "speakers"
@@ -421,6 +422,24 @@ def cached_diarization(storage: Storage, video: VideoRef) -> Diarization | None:
     except NoAnalysis:
         return None
     return _parse(result.data, str(result.path))
+
+
+def project_diarization(
+    storage: Storage, project: Project, state: "TimelineState | None" = None
+) -> Diarization | None:
+    """Who spoke when, in project time, or ``None`` (cached only).
+
+    A project that is one video, or whose clips still play in the order it was made with, plays
+    ``info.video``, so its diarization's times are the project's. Clips in another order play a
+    different joined video, whose times the diarization doesn't match: ``None``, so a speaker
+    mute is refused there rather than landing on the wrong person. Raises like
+    ``cached_diarization``.
+    """
+    state = state if state is not None else project.state()
+    order = [c.clip_id for c in state.clips]
+    if order and order != [c.clip_id for c in project.info.clips]:
+        return None
+    return cached_diarization(storage, project.info.video)
 
 
 def diarize_video(

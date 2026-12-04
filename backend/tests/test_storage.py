@@ -8,7 +8,7 @@ import pytest
 
 from vibe import config
 from vibe.contract import AddMask, ContractError, Effect, Keyframe, Track, Undo
-from vibe.storage import ChatRecord, PendingPreview, Storage, StorageError
+from vibe.storage import ChatRecord, ClipRef, PendingPreview, Storage, StorageError
 
 
 @pytest.fixture
@@ -363,3 +363,146 @@ def test_a_pending_file_whose_replace_fails_raises_and_leaves_no_temp_file(
 
     assert project.pending() == waiting("r_1")
     assert set(project.dir.iterdir()) == before  # the temp file was cleaned up
+
+
+# --- Rename and delete --------------------------------------------------------------------
+
+
+def test_rename_a_project_keeps_everything_else(store: Storage, clip: Path) -> None:
+    project = store.create_project(clip)
+    project.append(blur("req_1"))
+    renamed = store.rename_project(project, "  Holiday cut  ")
+    assert renamed.info.name == "Holiday cut"
+    reopened = store.open_project(project.id)
+    assert reopened.info.name == "Holiday cut"
+    assert reopened.info.video == project.info.video
+    assert len(reopened.log()) == 1
+
+
+def test_rename_to_blank_is_an_error(store: Storage, clip: Path) -> None:
+    project = store.create_project(clip)
+    with pytest.raises(StorageError):
+        store.rename_project(project, "   ")
+
+
+def test_delete_a_project_keeps_the_shared_video(store: Storage, clip: Path) -> None:
+    gone = store.create_project(clip)
+    kept = store.create_project(clip)
+    store.delete_project(gone)
+    assert [i.project_id for i in store.list_projects()] == [kept.id]
+    assert not gone.dir.exists()
+    assert store.video_path(kept.info.video).is_file()
+    with pytest.raises(StorageError):
+        store.open_project(gone.id)
+
+
+# --- Multi-clip projects (F-62) ------------------------------------------------------------
+
+
+def two_clips(store: Storage, tmp_path: Path) -> list[ClipRef]:
+    refs = []
+    for i, name in enumerate(["first.mp4", "second.mp4"]):
+        path = tmp_path / name
+        path.write_bytes(f"clip {i}".encode())
+        refs.append(ClipRef(video=store.add_video(path), start=2.0 * i, duration=2.0))
+    return refs
+
+
+def test_a_single_clip_project_is_still_written_as_version_1(store: Storage, clip: Path) -> None:
+    project = store.create_project(clip)
+    text = (project.dir / "project.json").read_text()
+    assert '"storage_version": 1' in text
+    assert "clips" not in text  # older code, which rejects unknown fields, can still open it
+    assert project.info.clips == []
+
+
+def test_a_multi_clip_project_lists_its_clips(store: Storage, clip: Path, tmp_path: Path) -> None:
+    clips = two_clips(store, tmp_path)
+    project = store.create_project(clip, name="Trip", clips=clips)
+
+    again = store.open_project(project.id)
+    assert again.info.storage_version == 2
+    assert again.info.clips == clips
+    assert again.info == project.info
+    assert [c.end for c in again.info.clips] == [2.0, 4.0]
+    assert [p.project_id for p in store.list_projects()] == [project.id]
+
+
+def test_added_clips_and_segments_are_storage_version_3(
+    store: Storage, clip: Path, tmp_path: Path
+) -> None:
+    clips = two_clips(store, tmp_path)
+    project = store.create_project(clip, clips=clips)
+    project = store.set_segment(project, clips[0].clip_id, store.add_video(clip))
+    assert store.open_project(project.id).info.storage_version == 3
+    extra = tmp_path / "third.mp4"
+    extra.write_bytes(b"clip 3")
+    added = ClipRef(video=store.add_video(extra), start=0, duration=1.5)
+    project = store.add_clip(project, added)
+
+    again = store.open_project(project.id)
+    assert again.info.added_clips == [added]
+    assert again.info.clip(added.clip_id) == added
+    assert again.info.clips[0].segment is not None
+    with pytest.raises(StorageError, match="already has"):
+        store.add_clip(again, added)
+
+
+def test_a_multi_clip_project_without_phase_2_fields_is_still_version_2(
+    store: Storage, clip: Path, tmp_path: Path
+) -> None:
+    project = store.create_project(clip, clips=two_clips(store, tmp_path))
+    text = (project.dir / "project.json").read_text()
+    assert '"storage_version": 2' in text
+    assert "segment" not in text and "added_clips" not in text  # phase 1 code still opens it
+
+
+def test_the_timeline_header_lists_the_clips_it_was_made_with(
+    store: Storage, clip: Path, tmp_path: Path
+) -> None:
+    clips = two_clips(store, tmp_path)
+    project = store.create_project(clip, clips=clips)
+    header = project.timeline_path.read_text().splitlines()[0]
+    assert '"clips"' in header
+    assert [c.clip_id for c in project.state().clips] == [c.clip_id for c in clips]
+
+
+def test_a_phase_1_timeline_gets_its_clips_from_project_json(
+    store: Storage, clip: Path, tmp_path: Path
+) -> None:
+    clips = two_clips(store, tmp_path)
+    project = store.create_project(clip, clips=clips)
+    project.timeline_path.write_text('{"schema_version": 1}\n')  # as phase 1 wrote it
+    assert [c.clip_id for c in project.state().clips] == [c.clip_id for c in clips]
+
+
+def test_adding_a_clip_to_a_single_video_project_is_refused(store: Storage, clip: Path) -> None:
+    project = store.create_project(clip)
+    with pytest.raises(StorageError, match="one video"):
+        store.add_clip(project, ClipRef(video=project.info.video, start=0, duration=1))
+
+
+def test_a_newer_storage_version_is_refused(store: Storage, clip: Path) -> None:
+    project = store.create_project(clip)
+    path = project.dir / "project.json"
+    path.write_text(path.read_text().replace('"storage_version": 1', '"storage_version": 4'))
+    with pytest.raises(StorageError, match="storage_version 4"):
+        store.open_project(project.id)
+
+
+def test_renaming_keeps_the_storage_version_and_clips(
+    store: Storage, clip: Path, tmp_path: Path
+) -> None:
+    single = store.create_project(clip)
+    store.rename_project(single, "One clip")
+    text = (single.dir / "project.json").read_text()
+    assert '"storage_version": 1' in text
+    assert "clips" not in text
+
+    clips = two_clips(store, tmp_path)
+    multi = store.create_project(clip, clips=clips)
+    store.rename_project(multi, "Two clips")
+    again = store.open_project(multi.id)
+    assert again.info.name == "Two clips"
+    assert again.info.storage_version == 2
+    assert again.info.clips == clips

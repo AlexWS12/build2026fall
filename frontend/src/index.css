@@ -1,35 +1,85 @@
-/* "Lamplight": the cozy dark direction. One theme for now; a light one can restate these
-   tokens later. Lane colours keep the meaning they always had: mask, cut, mute, filter. */
-:root {
-  --bg: #15131a;
-  --surface: #1c1a22;
-  --sunken: #24212c;
-  --well: #15131a;
-  --border: #2e2a38;
-  --border-strong: #4a4459;
-  --text: #f3f0f8;
-  --muted: #b9b2c6;
-  --faint: #9a92a9;
-  --accent: #8f81f7;
-  --accent-fill: #6f5fe6;
-  --accent-text: #a79bfa;
-  --on-accent: #fff;
-  --ok: #63cf9c;
-  --danger: #f39a93;
-  --warn: #f2b866;
-  --lane-mask: #8f81f7;
-  --lane-cut: #f0766e;
-  --lane-mute: #f2b866;
-  --lane-filter: #55bdb4;
+/* "Darkroom": near-black surfaces lit from above, one violet accent that glows only where the
+   agent acts, and colour kept for edits. Lane colours keep their meaning: mask violet, cut coral,
+   mute amber, filter teal. They differ in lightness too, so they read on a washed-out projector.
 
+   The original token names (--bg, --surface, --sunken, --border, --muted, --faint…) are kept,
+   so every module that used them still works. New tokens add depth, radius, shadow and motion. */
+:root {
+  /* Surfaces, back to front. */
+  --bg: #08080b;
+  --well: #0b0b0f;
+  --surface: #121219;
+  --surface-2: #17171f;
+  --sunken: #1c1c25;
+  --raised: #24242f;
+
+  /* Hairlines: white at low alpha, so they suit any surface they sit on. */
+  --border: rgb(255 255 255 / 0.08);
+  --border-strong: rgb(255 255 255 / 0.14);
+  --hairline: rgb(255 255 255 / 0.05);
+  --highlight: inset 0 1px 0 rgb(255 255 255 / 0.05);
+
+  /* Text. Contrast on --surface: 16:1, 7.6:1, 5.4:1. */
+  --text: #ededf3;
+  --muted: #a1a1b3;
+  --faint: #8a8a9c;
+
+  /* Accent. */
+  --accent: #8b7bff;
+  --accent-fill: #7563ff;
+  --accent-text: #b4a9ff;
+  --accent-gradient: linear-gradient(180deg, #9686ff 0%, #7563ff 100%);
+  --accent-glow: 0 8px 24px -8px rgb(124 107 255 / 0.75);
+  --accent-soft: rgb(139 123 255 / 0.12);
+  --on-accent: #fff;
+
+  /* Status. */
+  --ok: #3ddc97;
+  --danger: #ff8a7f;
+  --warn: #f6b444;
+
+  /* Lanes. */
+  --lane-mask: #8b7bff;
+  --lane-cut: #ff6f61;
+  --lane-mute: #f6b444;
+  --lane-filter: #2fd3ba;
+
+  /* Radius. */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 18px;
+
+  /* Elevation: e1 panels, e2 cards, e3 menus and popovers. */
+  --shadow-1: 0 1px 0 rgb(0 0 0 / 0.4), var(--highlight);
+  --shadow-2: 0 10px 28px -14px rgb(0 0 0 / 0.85), var(--highlight);
+  --shadow-3: 0 24px 56px -16px rgb(0 0 0 / 0.9), inset 0 1px 0 rgb(255 255 255 / 0.07);
+
+  /* Motion: transform and opacity only. */
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --dur-fast: 120ms;
+  --dur-base: 220ms;
+  --dur-slow: 420ms;
+
+  /* One family for UI and display (tight tracking does the display work); mono only for time. */
   --font-ui: 'Geist', system-ui, 'Segoe UI', Roboto, sans-serif;
-  --font-display: 'Bricolage Grotesque', 'Geist', system-ui, sans-serif;
+  --font-display: 'Geist', system-ui, sans-serif;
   --font-mono: 'Geist Mono', ui-monospace, 'SF Mono', Menlo, monospace;
 
   font: 15px/1.5 var(--font-ui);
+  font-feature-settings: 'ss01', 'cv11';
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
   color-scheme: dark;
   color: var(--text);
   background: var(--bg);
+}
+
+/* A projector or big monitor: everything sized in rem grows with it. */
+@media (min-width: 1680px) {
+  :root {
+    font-size: 16px;
+  }
 }
 
 body {
@@ -41,11 +91,55 @@ button {
   font: inherit;
 }
 
+button {
+  transition:
+    background-color var(--dur-fast),
+    border-color var(--dur-fast),
+    color var(--dur-fast),
+    box-shadow var(--dur-fast),
+    transform var(--dur-fast);
+}
+
+button:not(:disabled):active {
+  transform: translateY(0.5px) scale(0.985);
+}
+
 :focus-visible {
   outline: 2px solid var(--accent-text);
   outline-offset: 2px;
 }
 
+::selection {
+  background: rgb(139 123 255 / 0.35);
+}
+
 a {
   color: var(--accent-text);
+}
+
+/* Thin, quiet scrollbars inside panels. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgb(255 255 255 / 0.14) transparent;
+}
+
+@keyframes vibe-rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+  }
 }

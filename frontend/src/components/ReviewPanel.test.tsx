@@ -46,3 +46,9 @@ test('an explicit mask item still offers Confirm and Cut', () => {
   expect(screen.getByRole('button', { name: /^Confirm/ })).toBeInTheDocument()
   expect(screen.getByRole('button', { name: /^Cut/ })).toBeInTheDocument()
 })
+
+test('review items keep tenths, so "Cut 1.8 s" never sits next to "0:00–0:01" (bug D)', () => {
+  show([item({ start: 0, end: 1.8 })])
+  expect(screen.getByText('0:00–0:01.8')).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: /^Go to 0:00: .*0:00–0:01.8/ })).toBeInTheDocument()
+})

@@ -17,12 +17,17 @@ export function createAutoClient(
   return {
     health: () => pick().then((c) => c.health()),
     listProjects: () => pick().then((c) => c.listProjects()),
-    createProject: (file) => pick().then((c) => c.createProject(file)),
+    createProject: (files) => pick().then((c) => c.createProject(files)),
+    reorderClips: (id, order) => pick().then((c) => c.reorderClips(id, order)),
+    addClip: (id, file, index) => pick().then((c) => c.addClip(id, file, index)),
+    removeClip: (id, clipId) => pick().then((c) => c.removeClip(id, clipId)),
+    renameProject: (id, name) => pick().then((c) => c.renameProject(id, name)),
+    deleteProject: (id) => pick().then((c) => c.deleteProject(id)),
     getProject: (id) => pick().then((c) => c.getProject(id)),
     // Only used to reopen a stored project, which demo data never has.
     videoUrl: (id) => real.videoUrl(id),
     captionsUrl: (id, format, timing) => real.captionsUrl(id, format, timing),
-    sendRequest: (id, text) => pick().then((c) => c.sendRequest(id, text)),
+    sendRequest: (id, text, selection) => pick().then((c) => c.sendRequest(id, text, selection)),
     getPreview: (id) => pick().then((c) => c.getPreview(id)),
     acceptPreview: (id) => pick().then((c) => c.acceptPreview(id)),
     rejectPreview: (id) => pick().then((c) => c.rejectPreview(id)),
@@ -40,6 +45,10 @@ export function createAutoClient(
     analyse: (id) => pick().then((c) => c.analyse(id)),
     exportVideo: (id) => pick().then((c) => c.exportVideo(id)),
     transcribe: (id) => pick().then((c) => c.transcribe(id)),
+    getSettings: () => pick().then((c) => c.getSettings()),
+    saveSettings: (update) => pick().then((c) => c.saveSettings(update)),
+    getCloud: (id) => pick().then((c) => c.getCloud(id)),
+    setCloud: (id, allowed) => pick().then((c) => c.setCloud(id, allowed)),
   }
 }
 

@@ -239,8 +239,39 @@ def test_undo_runs_as_a_plan_of_its_own() -> None:
 
     (op,) = done.ops
     assert isinstance(op, Undo) and (op.undo_request_id, op.source) == ("r_1", "user")
-    assert done.steps[0].result == {"op_ids": [op.op_id], "undone_request_id": "r_1"}
+    assert done.steps[0].result == {
+        "op_ids": [op.op_id],
+        "undone_request_id": "r_1",
+        "undone_request_ids": ["r_1"],
+    }
     assert log.state().mutes == []
+
+
+def test_undo_with_a_count_is_one_request_that_redo_all_brings_back() -> None:
+    log = OpLog()
+    run("mute the audio", log, request_id="r_1")
+    run(plan(("s1", "cut_range", {"time_range": {"start": 1, "end": 2}})), log, request_id="r_2")
+    edited = log.state()
+
+    done = run(plan(("s1", "undo", {"count": 2})), log, request_id="r_3")
+
+    assert [op.request_id for op in done.ops] == ["r_3", "r_3"]
+    assert [op.undo_request_id for op in done.ops] == ["r_2", "r_1"]
+    assert log.state() == OpLog().state()
+
+    run(plan(("s1", "redo", {"count": "all"})), log, request_id="r_4")
+
+    assert log.state() == edited
+
+
+def test_undoing_more_than_there_is_writes_nothing() -> None:
+    log = OpLog()
+    run("mute the audio", log, request_id="r_1")
+
+    done = run(plan(("s1", "undo", {"count": 3})), log, request_id="r_2")
+
+    assert (done.ok, done.error) == (False, "undo: only 1 edit to undo, not 3")
+    assert len(log.state().mutes) == 1
 
 
 def test_nothing_to_undo_is_a_refusal() -> None:
@@ -561,3 +592,123 @@ def test_a_spoken_range_is_reported_in_on_screen_time_after_a_cut() -> None:
     assert mute.time_range.start < 13.9  # written in source time (padded around the word)
     reply = describe(plan, done)
     assert reply.startswith("Muted 0:09")  # on screen: 4 s were cut before it
+
+
+# --- find_on_screen -> cut_ranges (F-22) ----------------------------------------------------
+
+DOG_PLAN = plan(
+    ("s1", "find_on_screen", {"label": "dog"}),
+    ("s2", "cut_ranges", {"time_ranges": {"$ref": "s1"}}),
+)
+
+
+def dog(track_id: str, times: Sequence[float]) -> Track:
+    keyframes = [
+        {"t": t, "box": (0.1, 0.1, 0.3, 0.3), "conf": 0.9, "state": "detected"} for t in times
+    ]
+    return Track.model_validate(
+        {"track_id": track_id, "label": "dog", "source": "detector", "keyframes": keyframes}
+    )
+
+
+def stretch(start: float, end: float) -> list[float]:
+    """Keyframes every half second from ``start`` to ``end``, as a detector samples a moving dog."""
+    return [start + 0.5 * i for i in range(round((end - start) / 0.5) + 1)]
+
+
+def test_cut_ranges_cuts_where_the_detector_saw_the_label() -> None:
+    log = OpLog()
+    dogs = [dog("trk_d1", stretch(1.25, 2.75)), dog("trk_d2", stretch(6.25, 7.75))]
+
+    done = run(DOG_PLAN, log, duration=10.0, tracks=dogs)
+
+    # One find_on_screen padded to the grid: 1-3 s and 6-8 s, cut as two ops in one batch.
+    assert done.ok, done.error
+    assert [(op.kind, op.time_range) for op in log.ops] == [
+        ("cut", TimeRange(start=1, end=3)),
+        ("cut", TimeRange(start=6, end=8)),
+    ]
+    assert len({op.request_id for op in done.ops}) == 1
+
+
+def test_cut_ranges_from_find_on_screen_are_reported_in_on_screen_time_after_a_cut() -> None:
+    # The find is in source time (not converted); the reply shows the cut as the user sees it.
+    log = OpLog()
+    log.append(Cut(request_id="r_0", source="agent", time_range=TimeRange(start=2, end=6)))
+    dogs = [dog("trk_d1", stretch(10.25, 11.75))]
+
+    done = execute_plan(DOG_PLAN, log, request_id="r_1", duration=20.0, tracks=dogs)
+
+    assert done.ok, done.error
+    assert [(op.time_range.start, op.time_range.end) for op in done.ops] == [(10, 12)]
+    assert done.steps[0].result["time_ranges"] == [{"start": 10.0, "end": 12.0}]
+    assert done.steps[-1].args == {"time_ranges": [{"start": 6.0, "end": 8.0}]}
+
+
+def test_no_dog_on_screen_writes_nothing() -> None:
+    log = OpLog()
+
+    done = run(DOG_PLAN, log, tracks=[person("trk_1", (1.0, 2.0))])
+
+    assert (done.ok, done.failed_step, len(log)) == (False, "s1", 0)
+    assert "no dog was seen on screen" in done.error
+
+
+def test_an_ambiguous_analysis_fails_a_find_on_screen_with_its_own_reason(
+    storage: Storage, clip: Path
+) -> None:
+    project = storage.create_project(clip)
+    sha = project.info.video.sha256
+    save_tracks(storage, sha, "k-aaaa1111", [dog("trk_1", stretch(1.0, 2.0))])
+    save_tracks(storage, sha, "k-bbbb2222", [dog("trk_1", stretch(1.0, 2.0))])  # no default
+
+    done = execute_request(storage, project, DOG_PLAN, "r_1")
+
+    assert (done.ok, done.error) == (False, UNREADABLE_ANALYSIS)
+    assert len(project.log()) == 0
+
+
+def test_an_ambiguous_analysis_doesnt_take_over_a_topic_requests_reason(
+    storage: Storage, clip: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # find_topic returns time ranges too, but reads the transcript, not the tracks (F-21).
+    monkeypatch.setenv("VIBE_BACKEND", "stub")
+    project = storage.create_project(clip)
+    sha = project.info.video.sha256
+    save_tracks(storage, sha, "k-aaaa1111", [face()])
+    save_tracks(storage, sha, "k-bbbb2222", [face()])  # no default
+
+    done = execute_request(
+        storage, project, planned("cut where she talks about the weather"), "r_1"
+    )
+
+    assert not done.ok and "no transcript yet" in (done.error or "")
+    assert len(project.log()) == 0
+
+
+# --- What the user pointed at (F-66) ------------------------------------------------------
+
+SELECTED = plan(
+    ("s1", "selected_targets", {}),
+    ("s2", "add_mask", {"targets": {"$ref": "s1"}, "effect": {"type": "blur"}}),
+)
+
+
+def test_a_selection_is_passed_on_through_selected_targets() -> None:
+    log = OpLog()
+    done = run(SELECTED, log, selection=[t for t in TRACKS if t.track_id == PEOPLE[0]])
+    assert done.ok, done.error
+    assert list(log.state().masks) == [PEOPLE[0]]
+    assert done.steps[0].result == {"track_ids": [PEOPLE[0]], "count": 1}
+
+
+def test_selected_targets_is_not_a_tool_without_a_selection() -> None:
+    with pytest.raises(PlanError, match="unknown tool 'selected_targets'"):
+        run(SELECTED, OpLog())
+
+
+def test_an_empty_selection_masks_nothing() -> None:
+    log = OpLog()
+    done = run(SELECTED, log, selection=[])
+    assert not done.ok and "nothing is pointed at" in (done.error or "")
+    assert len(log) == 0

@@ -96,7 +96,7 @@ The core loop, end to end, on real footage:
 - the cloud LLM is used only when a rule is set, never per frame, so live never waits on a network call;
 - a **live feasibility spike** (measuring latency on our actual hardware) is in the backlog early, so we know as soon as possible whether it's realistic.
 
-Output would likely go through a virtual camera that OBS or another streaming app picks up. Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#live-mode).
+Output goes to an MP4 or to a virtual camera that OBS or a video call picks up (F-54). Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#live-mode).
 
 ### Other stretches
 - Photos, treated as one-frame videos (KnightHacks already did this).
@@ -160,6 +160,7 @@ The backend and frontend live side by side, each with its own toolchain. The cod
 backend/               Python backend (uv): pyproject.toml, uv.lock, src/vibe/, tests/
 frontend/              React + Vite + TS UI (npm), created by F-07
 package.json           root scripts: npm run dev / test / lint
+scripts/dev-backend.mjs  starts the backend for npm run dev, with .env when present
 .github/workflows/     CI, one workflow per side
 README.md              this file
 CLAUDE.md              rules and reading map for Claude (loaded automatically)
@@ -187,6 +188,8 @@ npm run dev            # the UI at http://localhost:5173 and the backend at http
 npm test               # backend tests, then frontend tests
 npm run lint           # Ruff lint and format check, then oxlint and the TypeScript check
 ```
+
+`npm run dev` starts the backend with the repo's `.env` when there is one (`scripts/dev-backend.mjs`), so a line such as `VIBE_BACKEND=local` there applies on the next start; `--reload` doesn't re-read it. A variable set in your shell wins over `.env`.
 
 The UI runs against a mock API by default, so it works before the backend's routes exist. Set `VITE_API_MODE=http` to use the real backend through the `/api` proxy. Each side also has its own scripts: `test:backend`, `test:frontend`, `lint:backend`, `lint:frontend`.
 
@@ -223,5 +226,7 @@ uv run python -m vibe.modules doctor     # GPU, driver, PyTorch build, tier, war
 
 - **Model weights:** `uv run python -m vibe.modules models` lists them with license and tier; `... download NAME` fetches one into `VIBE_MODELS_DIR` (default `data/models/`) and checks its sha256. Gated weights (EgoBlur) say where to get them by hand.
 - **Analyse button (vision, F-10b, D-022):** with `VIBE_BACKEND=local`, the app's Analyse button runs the detectors in `VIBE_VISION_DETECTORS` (`;`-separated specs) on every `VIBE_VISION_EVERY`-th frame. The default is `tv-frcnn-mobile;yunet:weights=@yunet,threshold=0.6,grow=2.2` every 3rd frame, with fragments stitched and head boxes for faces YuNet misses. Install it with `uv sync --extra cpu --extra vision` (or `cu128` on an NVIDIA GPU) and `uv run python -m vibe.modules download yunet`. torchvision downloads its Faster R-CNN weights from download.pytorch.org on the first run. Without PyTorch, set `VIBE_VISION_DETECTORS="yunet:weights=@yunet,grow=2.6"` for faces only: it's about 8x faster on an M2, but it misses faces hidden by hair, and "blur people" finds nobody. `weights=@NAME` names a `models.json` entry instead of a path. On `stub`, the button only replays the cache.
+- **Live mode (F-53, F-54):** `uv run python -m vibe.live webcam:<name> --log rules.jsonl --detectors tv-frcnn-mobile --detectors "yunet:weights=@yunet,threshold=0.6,grow=2.2" -o out.mp4` (on Windows, `ffmpeg -list_devices true -f dshow -i dummy` lists the camera names). For a live view, add `--sink vcam` and install the extra (`uv sync --inexact --extra vcam`) and OBS Studio: then pick "OBS Virtual Camera" in OBS or a video call once the run has started. `--help` lists the options.
+- **Topic judge ("cut where she talks about X", F-21):** on `local` and `remote` it asks a text model which parts of the transcript are about X: `gemma4:e4b` on this machine's Ollama by default (`ollama pull gemma4:e4b`; change with `VIBE_TOPIC_MODEL` and `VIBE_TOPIC_URL`). It gets transcript text only, never media. In the app, the planner model chosen in Settings is asked instead (for a cloud model such as Claude, only in a project that allowed cloud models; D-031), unless `VIBE_TOPIC_MODEL` is set. On `stub` it only matches the topic's words, so "it's pouring outside" isn't found for "the weather".
 - **Model packages a module needs** (e.g. `rfdetr`) are installed by hand for now with `uv pip install`. A plain `uv sync` removes them again; use `uv sync --inexact --extra ...` to keep them. OpenCV for YuNet is the `vision` extra.
 - **Remote backend:** on the GPU machine, `uv run python -m vibe.modules serve --host 0.0.0.0` (on a private network such as Tailscale only, with `VIBE_REMOTE_TOKEN` set in `.env`; without a token it refuses to listen beyond localhost unless you pass `--insecure`). On your laptop, set `VIBE_BACKEND=remote`, `VIBE_REMOTE_URL=http://<host>:8765`, `VIBE_REMOTE_HOSTS=<host>` and the same token. Only team-controlled hosts go in `VIBE_REMOTE_HOSTS` (D-017). The video is uploaded once, and results are cached on both machines.

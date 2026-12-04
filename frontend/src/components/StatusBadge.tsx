@@ -36,9 +36,12 @@ export function StatusBadge({ api }: { api: ApiClient }) {
   return (
     <span
       role="status"
+      title={text}
       className={status.kind === 'checking' ? styles.badge : `${styles.badge} ${styles[status.kind]}`}
     >
-      {text}
+      {/* On narrow windows only the dot shows while the backend answers (bug C); the words stay
+          for screen readers and in the tooltip, and "unreachable" always shows. */}
+      <span className={styles.text}>{text}</span>
     </span>
   )
 }

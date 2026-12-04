@@ -841,6 +841,102 @@ def test_redo_brings_back_the_most_recently_undone_request() -> None:
     assert log.state() == muted
 
 
+def _three_edits() -> OpLog:
+    log = OpLog()
+    call_tool("mute", {"time_range": {"start": 0, "end": 1}}, _as("req_1", log))
+    call_tool("cut_range", {"time_range": {"start": 2, "end": 3}}, _as("req_2", log))
+    call_tool("denoise", {"time_range": {"start": 4, "end": 5}}, _as("req_3", log))
+    return log
+
+
+def test_undo_with_a_count_takes_back_the_latest_requests_newest_first() -> None:
+    log = _three_edits()
+
+    result = call_tool("undo", {"count": 2}, _as("req_4", log, source="user"))
+
+    ops = log.ops[-2:]
+    assert all(isinstance(op, Undo) and op.request_id == "req_4" for op in ops)
+    assert [op.undo_request_id for op in ops] == ["req_3", "req_2"]
+    assert result.undone_request_ids == ["req_3", "req_2"]
+    assert result.undone_request_id == "req_3"
+    assert result.op_ids == [op.op_id for op in ops]
+    assert log.history().active == ("req_1",)
+    assert log.state().cuts == [] and len(log.state().mutes) == 1
+
+
+def test_undo_all_takes_back_every_request_in_effect() -> None:
+    log = _three_edits()
+    call_tool("undo", {}, _as("req_4", log))  # req_3 is already undone
+
+    result = call_tool("undo", {"count": "all"}, _as("req_5", log))
+
+    assert result.undone_request_ids == ["req_2", "req_1"]
+    assert log.state() == OpLog().state()
+
+
+def test_undo_one_is_the_same_as_no_count() -> None:
+    log = _three_edits()
+
+    result = call_tool("undo", {"count": 1}, _as("req_4", log))
+
+    assert result.undone_request_ids == ["req_3"] and len(log) == 4
+
+
+def test_undo_more_than_there_is_is_refused_and_writes_nothing() -> None:
+    log = _three_edits()
+
+    with pytest.raises(ToolError, match="undo: only 3 edits to undo, not 4"):
+        call_tool("undo", {"count": 4}, _as("req_4", log))
+
+    assert len(log) == 3
+
+
+def test_redo_with_a_count_brings_requests_back_in_order() -> None:
+    log = _three_edits()
+    edited = log.state()
+    call_tool("undo", {"count": "all"}, _as("req_4", log))
+
+    first = call_tool("redo", {"count": 2}, _as("req_5", log))
+
+    assert first.redone_request_ids == ["req_1", "req_2"]
+    assert log.history().active == ("req_1", "req_2")
+
+    rest = call_tool("redo", {"count": "all"}, _as("req_6", log))
+
+    assert rest.redone_request_ids == ["req_3"]
+    assert log.state() == edited
+
+
+def test_redo_more_than_was_undone_is_refused_and_writes_nothing() -> None:
+    log = _three_edits()
+    call_tool("undo", {}, _as("req_4", log))
+
+    with pytest.raises(ToolError, match="redo: only 1 undone edit to redo, not 2"):
+        call_tool("redo", {"count": 2}, _as("req_5", log))
+
+    assert len(log) == 4
+
+
+def test_undo_n_can_itself_be_redone_one_request_at_a_time() -> None:
+    log = _three_edits()
+    call_tool("undo", {"count": 3}, _as("req_4", log))
+
+    call_tool("redo", {}, _as("req_5", log))
+
+    assert log.history().active == ("req_1",)
+
+
+@pytest.mark.parametrize("tool", ["undo", "redo"])
+@pytest.mark.parametrize("count", [0, -1, "some", 2.5, None])
+def test_undo_and_redo_refuse_a_count_that_isnt_one(tool: str, count: object) -> None:
+    log = _three_edits()
+
+    with pytest.raises(ToolError, match="bad arguments"):
+        call_tool(tool, {"count": count}, _as("req_4", log))
+
+    assert len(log) == 3
+
+
 @pytest.mark.parametrize("tool", ["undo", "redo"])
 def test_undo_and_redo_refuse_an_empty_timeline(tool: str) -> None:
     log = OpLog()

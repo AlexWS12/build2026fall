@@ -1,7 +1,8 @@
 """Time phrases in plain requests ("0:10 to 0:20", "the first 5 seconds", "after 1:30").
 
 Pure functions, no video needed. Phrases that need the video's duration ("first half",
-"last 10 seconds") come back as text for a ``resolve_time`` step, not as numbers.
+"last 10 seconds") or its clips ("the second clip", F-62) come back as text for a
+``resolve_time`` step, not as numbers.
 """
 
 import re
@@ -12,6 +13,7 @@ from vibe.contract import WHOLE_CLIP, TimeRange
 from vibe.toolbox.timecodes import AFTER as _AFTER
 from vibe.toolbox.timecodes import BEFORE as _BEFORE
 from vibe.toolbox.timecodes import BETWEEN as _BETWEEN
+from vibe.toolbox.timecodes import CLIP as _CLIP
 from vibe.toolbox.timecodes import FRACTION as _HALF
 from vibe.toolbox.timecodes import LEADING_WORDS as _LEADING_WORDS
 from vibe.toolbox.timecodes import SPAN as _RANGE
@@ -45,6 +47,8 @@ def parse_time_phrase(text: str) -> TimeRange | str | None:
         return WHOLE_CLIP
     if match := _HALF.fullmatch(text):
         return match.group(1)
+    if _CLIP.fullmatch(text):  # "the second clip" (F-62): resolve_time knows the clips
+        return text
     if match := _FIRST.fullmatch(text):
         # Through resolve_time like "last N", so a span longer than the video is caught
         # ("cut the first 2 minutes" of a 1-minute clip must not cut everything).

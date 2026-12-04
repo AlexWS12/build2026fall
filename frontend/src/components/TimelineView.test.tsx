@@ -1,7 +1,7 @@
 import { render, screen } from '@testing-library/react'
-import { expect, test } from 'vitest'
+import { describe, expect, test } from 'vitest'
 import type { TimelineState } from '../api/types'
-import { fallbackDuration } from './timeline'
+import { fallbackDuration, fromScreen, toScreen } from './timeline'
 import { TimelineView } from './TimelineView'
 
 const empty: TimelineState = {
@@ -41,7 +41,7 @@ test('an open-ended span runs to the end of the video', () => {
     cuts: [{ start: 20, end: null }],
   }
   render(<TimelineView state={openEnded} duration={40} />)
-  expect(screen.getByTitle('cut: 0:20–end')).toHaveStyle({ left: '50%', width: '50%' })
+  expect(screen.getByTitle('cut at 0:20 (source 0:20–end)')).toHaveStyle({ left: '50%', width: '50%' })
 })
 
 test('without a duration, fits the latest time in the state', () => {
@@ -52,6 +52,44 @@ test('without a duration, fits the latest time in the state', () => {
 test('shows a placeholder before there is a state', () => {
   render(<TimelineView state={null} duration={null} />)
   expect(screen.getByText('No edits yet.')).toBeInTheDocument()
+})
+
+// --- Lanes appear with edits ---------------------------------------------------------------
+
+test('with no edits there are no lanes, only a row naming the lanes to come', () => {
+  render(<TimelineView state={empty} duration={10} />)
+  const lanes = screen.getByRole('list', { name: 'Timeline lanes' })
+  expect(lanes.children).toHaveLength(1)
+  expect(lanes).toHaveTextContent('Edits land here as lanes')
+})
+
+test('only kinds with edits get a lane, in the order mask, cut, mute, filter', () => {
+  const state: TimelineState = {
+    ...blurFirstHalf,
+    mutes: [{ start: 2, end: 4, op_id: 'op_2', request_id: 'r_2', speaker: null }],
+  }
+  render(<TimelineView state={state} duration={30} />)
+  const lanes = screen.getByRole('list', { name: 'Timeline lanes' })
+  expect(lanes).toHaveTextContent(/Mask.*1 target.*trk_1.*Mute/)
+  expect(screen.queryByText('Cut')).not.toBeInTheDocument()
+  expect(screen.queryByText('Filter')).not.toBeInTheDocument()
+})
+
+test('more than four targets fold into one lane until the viewer opens them', async () => {
+  const { fireEvent } = await import('@testing-library/react')
+  const span = blurFirstHalf.masks.trk_1[0]
+  const masks = Object.fromEntries(
+    [1, 2, 3, 4, 5].map((n) => [`trk_${n}`, [{ ...span, op_id: `op_${n}` }]]),
+  )
+  render(<TimelineView state={{ ...empty, masks }} duration={30} />)
+  expect(screen.getByText('5 targets')).toBeInTheDocument()
+  expect(screen.getByText('All targets')).toBeInTheDocument()
+  expect(screen.queryByText('trk_3')).not.toBeInTheDocument()
+
+  fireEvent.click(screen.getByRole('button', { name: 'Show each' }))
+  expect(screen.getByText('trk_3')).toBeInTheDocument()
+  expect(screen.queryByText('All targets')).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Fold' })).toHaveAttribute('aria-expanded', 'true')
 })
 
 // --- Trim handles --------------------------------------------------------------------------
@@ -204,4 +242,63 @@ test('standing rules are listed in plain words, with their time', () => {
       'Standing rules: blur every face (whole video); black box every license plate except id_me (0:10 on)',
     ),
   ).toBeInTheDocument()
+})
+
+// Bug D: a trim, a span or a review item reads the same time as the chat line about it.
+test('formatAt keeps tenths and formatTime stays whole for clocks', async () => {
+  const { formatAt, formatTime } = await import('./timeline')
+  expect(formatAt(2)).toBe('0:02')
+  expect(formatAt(1.8)).toBe('0:01.8')
+  expect(formatAt(19.04)).toBe('0:19')
+  expect(formatAt(59.96)).toBe('1:00')
+  expect(formatAt(61.25)).toBe('1:01.3')
+  expect(formatTime(8.7)).toBe('0:08')
+})
+
+test('the trim labels and span titles keep tenths, like the chat says them', () => {
+  const trimmedAtTenths: TimelineState = {
+    ...empty,
+    cuts: [
+      { start: 0, end: 1.8 },
+      { start: 19, end: null },
+    ],
+  }
+  render(<TimelineView state={trimmedAtTenths} duration={20} onTrim={() => {}} />)
+  expect(screen.getByText('Kept 0:01.8–0:19. Undo brings the rest back.')).toBeInTheDocument()
+  expect(screen.getByTitle('cut at 0:00 (source 0:00–0:01.8)')).toBeInTheDocument()
+})
+
+describe('after a cut, times read on screen, as chat reads them (bug 3)', () => {
+  const cutTwoToFour: TimelineState = {
+    ...empty,
+    cuts: [{ start: 2, end: 4 }],
+    mutes: [{ start: 6, end: 8, op_id: 'op_2', request_id: 'r_2', speaker: null }],
+  }
+
+  test('source and on-screen time convert both ways, like the backend', () => {
+    expect(toScreen(cutTwoToFour, 1)).toBe(1)
+    expect(toScreen(cutTwoToFour, 3)).toBe(2) // inside the cut: at the cut point
+    expect(toScreen(cutTwoToFour, 6)).toBe(4)
+    expect(fromScreen(cutTwoToFour, 2)).toBe(4) // at the cut point: the frame after the cut
+    expect(fromScreen(cutTwoToFour, 4)).toBe(6)
+    const tail: TimelineState = { ...empty, cuts: [{ start: 8, end: null }] }
+    expect(fromScreen(tail, 9)).toBe(8)
+  })
+
+  test('span titles and the playhead give on-screen times', () => {
+    render(<TimelineView state={cutTwoToFour} duration={20} time={6} onSeek={() => {}} />)
+    // Still drawn where it is in the source: 6 s of 20.
+    expect(screen.getByTitle('mute all audio (op_2, r_2): 0:04–0:06')).toHaveStyle({ left: '30%' })
+    expect(screen.getByTitle('cut at 0:02 (source 0:02–0:04)')).toBeInTheDocument()
+    expect(screen.getByRole('slider', { name: 'Playhead' })).toHaveAttribute('aria-valuetext', '0:04')
+  })
+
+  test('the ruler is labelled in on-screen time up to what the export lasts', () => {
+    const { container } = render(<TimelineView state={cutTwoToFour} duration={20} />)
+    const labels = [...container.querySelectorAll('[aria-hidden="true"] > span')]
+      .map((el) => el.textContent)
+      .filter((text) => text && /^\d+:\d\d$/.test(text))
+    expect(labels).toEqual(['0:00', '0:04', '0:09', '0:13', '0:18'])
+    expect(screen.getByText(/0:18 after cuts/)).toBeInTheDocument()
+  })
 })

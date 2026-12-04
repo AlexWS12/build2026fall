@@ -5,8 +5,9 @@
   min-height: 0;
   overflow: hidden;
   border: 1px solid var(--border);
-  border-radius: 14px;
-  background: var(--surface);
+  border-radius: var(--radius-xl);
+  background: linear-gradient(180deg, var(--surface-2), var(--surface) 120px);
+  box-shadow: var(--shadow-1);
 }
 
 .bar {
@@ -15,22 +16,77 @@
   align-items: center;
   justify-content: space-between;
   gap: 6px 12px;
-  min-height: 38px;
-  padding: 4px 12px;
-  border-bottom: 1px solid var(--border);
+  min-height: 44px;
+  box-sizing: border-box;
+  padding: 6px 12px 6px 16px;
+  border-bottom: 1px solid var(--hairline);
+}
+
+/* A panel showing only its title bar has nothing under the bar to separate. */
+.closed .bar {
+  border-bottom: 0;
+}
+
+.heading {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
 }
 
 .title {
   margin: 0;
-  font-size: 0.73rem;
+  font-size: 0.75rem;
   font-weight: 600;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.09em;
   text-transform: uppercase;
   color: var(--faint);
+}
+
+.toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: -4px -6px;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  cursor: pointer;
+}
+
+.toggle:hover {
+  color: var(--text);
+}
+
+.chevron {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform var(--dur-base) var(--ease-out);
+}
+
+.toggle[aria-expanded='true'] .chevron {
+  transform: rotate(90deg);
 }
 
 .body {
   flex: 1;
   min-height: 0;
   padding: 12px;
+  /* A panel with a height cap (the timeline) scrolls its content instead of clipping it. */
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chevron {
+    transition: none;
+  }
 }

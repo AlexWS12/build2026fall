@@ -5,10 +5,12 @@ the tools returned, so a reply never claims an edit that isn't in the timeline.
 """
 
 import re
+from collections.abc import Sequence
 from typing import Any
 
 from vibe.agent.execute import Execution, StepReport
 from vibe.agent.plan import Plan, as_ref
+from vibe.contract import AddMask, Op
 from vibe.toolbox import UI_TOOLS
 
 _NOUNS = {
@@ -71,10 +73,65 @@ def _left_visible(plan: Plan, step: StepReport, steps: dict[str, StepReport]) ->
     return f", leaving the {one} {found.args['description']} visible"
 
 
-def _sentence(plan: Plan, step: StepReport, steps: dict[str, StepReport]) -> str:
+_RANGE_FINDERS = ("find_on_screen", "find_topic")
+
+
+def _ranges_found(plan: Plan, step: StepReport, steps: dict[str, StepReport]) -> StepReport | None:
+    """The step a cut_ranges / mute_ranges step's ranges came from, if a finder found them."""
+    call = next(c for c in plan.calls if c.step_id == step.step_id)
+    found = steps.get(as_ref(call.args.get("time_ranges")) or "")
+    return found if found is not None and found.tool in _RANGE_FINDERS else None
+
+
+def _parts(verb: str, plan: Plan, step: StepReport, steps: dict[str, StepReport]) -> str:
+    """ "Cut 3 parts where a dog is on screen (0:04–0:09, 0:12–0:15, 0:20–0:22)." or "Muted the
+    part about the weather (0:04–0:09)." """
+    ranges = step.args["time_ranges"]
+    found = _ranges_found(plan, step, steps)
+    part = "the part" if len(ranges) == 1 else f"{len(ranges)} parts"
+    where = ""
+    label = description = None
+    if found is not None and found.tool == "find_topic":
+        where = f" about {found.args['topic']}"
+    elif found is not None:
+        label = str(found.args.get("label")).strip().lower()
+        description = found.args.get("description")
+    if label is not None:
+        one = _NOUNS.get(label, (label.replace("_", " "),))[0]
+        if description:  # "where the person in red is on screen"
+            where = f" where the {one} {description} is on screen"
+        else:
+            where = f" where {'an' if one[0] in 'aeiou' else 'a'} {one} is on screen"
+    listed = ", ".join(_when(r) for r in ranges)
+    unsure = int((found.result or {}).get("left_out_uncertain", 0)) if found is not None else 0
+    left_out = ""
+    if unsure:  # a count of keyframes, not sightings, so no number
+        left_out = " Some unsure sightings were left out."
+    short = int((found.result or {}).get("left_out_short", 0)) if found is not None else 0
+    if short:
+        brief = "sighting" if short == 1 else "sightings"
+        left_out += f" Left in {short} brief {brief} under half a second."
+    maybe = int((found.result or {}).get("left_out_unsure", 0)) if found is not None else 0
+    if maybe and label is not None and description:  # tracks, so a number reads right
+        nouns = _NOUNS.get(label, (label, f"{label}s"))
+        who = nouns[0] if maybe == 1 else nouns[1]
+        left_out += f" Left in {maybe} {who} who might also be {description}."
+    return f"{verb} {part}{where} ({listed}).{left_out}"
+
+
+def _sentence(
+    plan: Plan, step: StepReport, steps: dict[str, StepReport], ops: Sequence[Op] = ()
+) -> str:
     args = step.args
     when = _when(args.get("time_range"))
     match step.tool:
+        case "add_mask" if _pointed_at(plan, step, steps):
+            effect = args["effect"]["type"]
+            tail = " with a black box" if effect == "box" else ""
+            # From the ops written, not the arguments: a hand-drawn box stays masked over the
+            # whole range even when asked to follow it, so only say "while on screen" if so.
+            follow = ", while it's on screen" if _shorter(ops, args) else ""
+            return f"{_MASKED.get(effect, 'Hid')} what you pointed at{tail}{follow} ({when})."
         case "add_mask":
             what = _counted(_label(plan, step, steps), len(args["targets"]))
             effect = args["effect"]["type"]
@@ -88,6 +145,11 @@ def _sentence(plan: Plan, step: StepReport, steps: dict[str, StepReport]) -> str
             return f"Marked {what} as checked ({when})."
         case "cut_range":
             return f"Cut {when}."
+        case "cut_ranges":
+            return _parts("Cut", plan, step, steps)
+        case "mute_ranges":
+            who = f" speaker {args['speaker']} in" if args.get("speaker") else ""
+            return _parts(f"Muted{who}", plan, step, steps)
         case "keep_range":
             return f"Kept only {when}; the rest is cut."
         case "mute" | "unmute":
@@ -109,10 +171,8 @@ def _sentence(plan: Plan, step: StepReport, steps: dict[str, StepReport]) -> str
             removed = (step.result or {}).get("removed") or [None]
             ranges = "; ".join(_when(r) for r in removed)
             return f"Stopped the standing rule for {many} ({ranges})."
-        case "undo":
-            return "Undid the last edit."
-        case "redo":
-            return "Brought back the last undone edit."
+        case "undo" | "redo":
+            return _history_sentence(step)
     return f"Ran {step.tool}."
 
 
@@ -121,11 +181,28 @@ def speaker_name(speaker: str) -> str:
     return f"speaker {speaker[1:]}" if re.fullmatch("S[1-9][0-9]*", speaker) else speaker
 
 
+def _history_sentence(step: StepReport) -> str:
+    """ "Undid the last edit." / "Undid the last 3 edits." / "Undid all 5 edits." """
+    result = step.result or {}
+    key = "undone_request_ids" if step.tool == "undo" else "redone_request_ids"
+    n = len(result.get(key) or [None])
+    everything = step.args.get("count") == "all"
+    if step.tool == "undo":
+        if n == 1:
+            return "Undid the only edit." if everything else "Undid the last edit."
+        return f"Undid all {n} edits." if everything else f"Undid the last {n} edits."
+    if n == 1:
+        return "Brought back the last undone edit."
+    return (
+        f"Brought back all {n} undone edits." if everything else f"Brought back {n} undone edits."
+    )
+
+
 def describe(plan: Plan, done: Execution) -> str:
     """One sentence per edit step of a plan that ran, e.g. "Muted 0:00–0:05."."""
     steps = {s.step_id: s for s in done.steps}
     return " ".join(
-        _sentence(plan, s, steps) for s in done.steps if s.ok and UI_TOOLS[s.tool].kind == "edit"
+        _sentence(plan, s, steps, done.ops) for s in done.steps if s.ok and _is_edit(s.tool)
     )
 
 
@@ -143,3 +220,32 @@ def explain_failure(plan: Plan, done: Execution) -> str:
     if reason[-1] not in ".?!":
         reason += "."
     return f"I couldn't do that: {reason} Nothing was changed."
+
+
+def _is_edit(tool: str) -> bool:
+    """Query tools offered only with a selection (``selected_targets``) aren't in ``UI_TOOLS``."""
+    spec = UI_TOOLS.get(tool)
+    return spec is not None and spec.kind == "edit"
+
+
+def _pointed_at(plan: Plan, step: StepReport, steps: dict[str, StepReport]) -> bool:
+    """Whether a mask's targets came from ``selected_targets`` (F-66)."""
+    call = next(c for c in plan.calls if c.step_id == step.step_id)
+    source = steps.get(as_ref(call.args.get("targets")) or "")
+    return source is not None and source.tool == "selected_targets"
+
+
+def _shorter(ops: Sequence[Op], args: dict[str, Any]) -> bool:
+    """Whether a mask op for these targets covers less than the range asked for."""
+    asked = args.get("time_range") or {}
+    start, end = asked.get("start", 0), asked.get("end")
+    targets = set(args["targets"])
+    for op in ops:
+        if not isinstance(op, AddMask) or not targets & set(op.targets):
+            continue
+        span = op.time_range
+        if span is None:  # the whole clip
+            continue
+        if span.start > start or (span.end is not None and (end is None or span.end < end)):
+            return True
+    return False

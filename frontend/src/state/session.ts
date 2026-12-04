@@ -7,12 +7,15 @@ import type {
   PreviewReply,
   ProjectDetail,
   ReviewReply,
+  Selection,
   StepReport,
   TargetReply,
   TimelineState,
   Track,
   Transcript,
 } from '../api/types'
+import { formatAt } from '../components/timeline'
+import { restoredExport, withNotes, type SavedProject } from './saved'
 
 /**
  * The editing session as one explicit state machine.
@@ -96,7 +99,11 @@ export interface Snapshot extends ReviewData, PendingData {
   history: HistoryReply
   tracks: Track[]
   analysed: boolean
+  /** Analysed, but with other vision settings than Settings has now. */
+  outdated?: boolean
   messages: ChatRecord[]
+  /** What this browser kept from an earlier visit (saved.ts): notes and the export link. */
+  saved?: SavedProject | null
 }
 
 export interface OpenProject extends ReviewData, PendingData {
@@ -106,11 +113,17 @@ export interface OpenProject extends ReviewData, PendingData {
   history: HistoryReply
   tracks: Track[]
   analysed: boolean
+  /** Analysed, but with other vision settings than Settings has now: the header offers to
+   * analyse again. */
+  outdated?: boolean
   /** The video's transcript (F-31), once it has been asked for in this session. */
   transcript: Transcript | null
   chat: ChatEntry[]
   activity: Activity
   export: ExportState
+  /** What the user pointed at for their next chat message (F-66), or null. Sent with it, and
+   * cleared once a request that used it is applied or proposed. */
+  selection: Selection | null
 }
 
 export type Session =
@@ -131,10 +144,15 @@ export type SessionEvent =
   | { type: 'open_failed'; message: string }
   | { type: 'closed' }
   | { type: 'request_started'; text: string }
-  | { type: 'request_settled'; reply: ChatReply; sync: Sync }
+  /** `tracks`: read again when the request carried a selection, since a drawn box it followed
+   * is a new hand-drawn track the player needs to draw its mask. */
+  | { type: 'request_settled'; reply: ChatReply; sync: Sync; tracks?: Track[] }
+  /** The user pointed at something to talk about (F-66), or took it back (`null`). */
+  | { type: 'selection_set'; selection: Selection | null }
   | { type: 'undo_started' }
   | { type: 'redo_started' }
-  | { type: 'history_settled'; sync: Sync }
+  /** `tracks`: read again when the clips moved (F-62 phase 2), since their times moved too. */
+  | { type: 'history_settled'; sync: Sync; tracks?: Track[] }
   | { type: 'remove_started'; label: string }
   | { type: 'remove_settled'; sync: Sync }
   | { type: 'analysis_started' }
@@ -142,7 +160,15 @@ export type SessionEvent =
    * `quiet`: the analysis the UI starts by itself after an upload, on a server that can't analyse.
    * Nothing to say in the chat: the header still offers "Analyse video".
    */
-  | ({ type: 'analysis_settled'; analysed: boolean; tracks: Track[]; quiet?: boolean } & ReviewData)
+  | ({
+      type: 'analysis_settled'
+      analysed: boolean
+      outdated?: boolean
+      tracks: Track[]
+      quiet?: boolean
+    } & ReviewData)
+  /** Whether the analysis still matches Settings' vision thresholds, read after they changed. */
+  | { type: 'analysis_checked'; outdated: boolean }
   | { type: 'transcript_started' }
   | { type: 'transcript_settled'; transcript: Transcript }
   | { type: 'export_started' }
@@ -166,8 +192,10 @@ export type SessionEvent =
       tracks: Track[] | null
       refreshError: string | null
     }
-  /** The activity in flight failed. `sync`, when the server could still be read, is the truth. */
-  | { type: 'activity_failed'; message: string; sync?: Sync }
+  /** The activity in flight failed. `sync`, when the server could still be read, is the truth.
+   * `quiet`: one the UI started by itself (bringing a transcript back on reopen), so the chat
+   * says nothing and the button that starts it stays offered. */
+  | { type: 'activity_failed'; message: string; sync?: Sync; quiet?: boolean }
 
 export const initialSession: Session = { status: 'empty', error: null }
 
@@ -219,10 +247,14 @@ function projectTransition(project: OpenProject, event: ProjectEvent): OpenProje
     case 'request_settled': {
       if (activity.kind !== 'requesting') return project
       const { reply } = event
+      // A question or a refusal keeps it, so the user can rephrase and send again.
+      const used = reply.status === 'applied' || reply.status === 'preview'
       return synced(
         {
           ...project,
           activity: IDLE,
+          tracks: event.tracks ?? project.tracks,
+          selection: used ? null : project.selection,
           chat: [
             ...project.chat,
             {
@@ -254,6 +286,7 @@ function projectTransition(project: OpenProject, event: ProjectEvent): OpenProje
           ...project,
           activity: IDLE,
           chat: [...project.chat, { kind: 'note', id: nextId(project), text }],
+          ...(event.tracks && { tracks: event.tracks }),
         },
         event.sync,
       )
@@ -287,12 +320,15 @@ function projectTransition(project: OpenProject, event: ProjectEvent): OpenProje
         ...project,
         activity: IDLE,
         analysed: event.analysed,
+        outdated: event.outdated === true,
         tracks: event.tracks,
         review: event.review,
         reviewError: event.reviewError,
         chat: quiet ? project.chat : [...project.chat, { kind: 'note', id: nextId(project), text }],
       }
     }
+    case 'analysis_checked':
+      return { ...project, outdated: project.analysed && event.outdated }
     case 'transcript_started':
       if (!idle || waiting(project)) return project
       return { ...project, activity: { kind: 'transcribing' } }
@@ -315,7 +351,7 @@ function projectTransition(project: OpenProject, event: ProjectEvent): OpenProje
       return { ...project, activity: { kind: 'trimming' } }
     case 'trim_settled': {
       if (activity.kind !== 'trimming') return project
-      const text = `Trimmed to ${clock(event.start)}–${clock(event.end)}.`
+      const text = `Trimmed to ${formatAt(event.start)}–${formatAt(event.end)}.`
       return synced(
         { ...project, activity: IDLE, chat: [...project.chat, { kind: 'note', id: nextId(project), text }] },
         event.sync,
@@ -371,6 +407,8 @@ function projectTransition(project: OpenProject, event: ProjectEvent): OpenProje
         },
         event.sync,
       )
+    case 'selection_set':
+      return { ...project, selection: event.selection }
     case 'target_started':
       if (!idle || waiting(project)) return project
       return { ...project, activity: { kind: 'targeting' } }
@@ -401,8 +439,9 @@ function projectTransition(project: OpenProject, event: ProjectEvent): OpenProje
     }
     case 'activity_failed': {
       if (idle) return project
-      const failed: OpenProject =
-        activity.kind === 'exporting'
+      const failed: OpenProject = event.quiet
+        ? { ...project, activity: IDLE }
+        : activity.kind === 'exporting'
           ? { ...project, activity: IDLE, export: { kind: 'failed', message: event.message } }
           : {
               ...project,
@@ -436,14 +475,16 @@ function fromSnapshot(snapshot: Snapshot): OpenProject {
     history: snapshot.history,
     tracks: snapshot.tracks,
     analysed: snapshot.analysed,
+    outdated: snapshot.outdated === true,
     review: snapshot.review,
     reviewError: snapshot.reviewError,
     pending: snapshot.pending,
     pendingError: snapshot.pendingError,
     transcript: null,
-    chat,
+    chat: withNotes(chat, snapshot.saved?.notes ?? []),
     activity: IDLE,
-    export: { kind: 'none' },
+    export: restoredExport(snapshot.saved?.export ?? null, snapshot.timeline),
+    selection: null,
   }
 }
 
@@ -453,14 +494,6 @@ const withProject = (
 ): Session => (project === session.project ? session : { ...session, project, error: null })
 
 /** Takes the server's timeline and history, and marks a finished export stale if they moved. */
-/** Seconds as M:SS, with tenths when there are some: 2 -> "0:02", 8.5 -> "0:08.5". */
-function clock(seconds: number): string {
-  const tenths = Math.round(seconds * 10)
-  const whole = Math.floor(tenths / 10)
-  const text = `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`
-  return tenths % 10 ? `${text}.${tenths % 10}` : text
-}
-
 function synced(project: OpenProject, sync: Sync): OpenProject {
   const moved = JSON.stringify(sync.timeline) !== JSON.stringify(project.timeline)
   const exported =

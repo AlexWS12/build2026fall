@@ -18,7 +18,7 @@ from pydantic import TypeAdapter, ValidationError
 from vibe.contract import OpLog, TimelineState, Track, new_id
 from vibe.modules.cache import ModuleError
 from vibe.modules.denoise import cached_noise_profile
-from vibe.modules.diarize import cached_diarization
+from vibe.modules.diarize import project_diarization
 from vibe.modules.vision import cache
 from vibe.render.errors import RenderError
 from vibe.render.export import RenderResult, export
@@ -85,12 +85,12 @@ def _cached_tracks(storage: Storage, project: Project, key: str | None) -> list[
     Raises ``cache.CacheError`` when the cache can't say which set to use: with no ``key``, several
     sets and no default it's ``AmbiguousAnalysis``, which names the keys to choose from.
     """
-    sha256 = project.info.video.sha256
-    tracks = cache.load_tracks(storage, sha256, key)
+    tracks = cache.detector_tracks(storage, project, key)
     if tracks is not None:
         return tracks
     if key is None:
         return None
+    sha256 = project.info.video.sha256
     cached = ", ".join(cache.track_keys(storage, sha256)) or "none, the video isn't analysed"
     raise CliError(f"no cached tracks {key!r} for video {sha256[:12]} (cached: {cached})")
 
@@ -118,9 +118,11 @@ def _run(args: argparse.Namespace) -> RenderResult:
     except (StorageError, ValueError) as exc:
         raise CliError(str(exc)) from None
     output = args.output or project.exports_dir / f"{new_id('export')}.mp4"
-    video = project.info.video
+    from vibe.video.clips import project_video
+
+    video = project_video(storage, project, state)  # a multi-clip project's current order
     try:
-        diarization = cached_diarization(storage, video)  # F-32: for speaker mutes
+        diarization = project_diarization(storage, project, state)  # F-32: speaker mutes
     except ModuleError as exc:
         raise CliError(f"can't use the video's diarization: {exc}") from None
     return export(

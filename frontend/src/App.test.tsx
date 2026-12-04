@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { describe, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import App from './App'
 import type { ApiClient } from './api'
 import { ApiError } from './api/client'
@@ -76,7 +76,7 @@ describe('App shell', () => {
     expect(await screen.findByText('street')).toBeInTheDocument()
     expect(screen.getByLabelText('Request')).toBeEnabled()
     const lanes = within(screen.getByRole('list', { name: 'Timeline lanes' }))
-    for (const lane of ['trk_1', 'trk_2', 'Cuts', 'Mutes', 'Audio filters']) {
+    for (const lane of ['trk_1', 'trk_2', 'Cut', 'Mute', 'Filter']) {
       expect(lanes.getByText(lane)).toBeInTheDocument()
     }
   })
@@ -376,7 +376,7 @@ describe('App wired to a backend', () => {
 
     fireEvent.change(screen.getByLabelText('Request'), { target: { value: 'mute the first 5 seconds' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-    expect(await screen.findByText('The timeline changed since.')).toBeInTheDocument()
+    expect(await screen.findByText('Out of date')).toBeInTheDocument()
   })
 
   test('a failed export says why', async () => {
@@ -429,6 +429,25 @@ describe('App wired to a backend', () => {
       expect(analyse).toHaveBeenCalledWith('prj_mock')
       expect(await screen.findByText('Analysed the video: 0 targets found.')).toBeInTheDocument()
       expect(screen.getByText(/Analysed · 0 targets/)).toBeInTheDocument()
+    })
+
+    test('an analysis made with old thresholds is offered again', async () => {
+      let outdated = true
+      const analyse = vi.fn(() => {
+        outdated = false
+        return Promise.resolve({ analysed: true, tracks: 0 })
+      })
+      const getTracks = () => Promise.resolve({ analysed: true, outdated, tracks: [] })
+      render(<App api={backend({ analyse, getTracks })} />)
+      upload()
+      await opened()
+      expect(analyse).not.toHaveBeenCalled() // analysed already: never re-run without asking
+
+      fireEvent.click(await screen.findByRole('button', { name: /Analyse again/ }))
+
+      expect(analyse).toHaveBeenCalledWith('prj_mock')
+      expect(await screen.findByText(/Analysed · 0 targets/)).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /Analyse again/ })).not.toBeInTheDocument()
     })
 
     test("a server that can't analyse is not an error: the header still offers it", async () => {
@@ -855,5 +874,198 @@ describe('targets by hand (F-14)', () => {
     // The timeline that could be read is shown: the new mask is on it.
     const lanes = within(screen.getByRole('list', { name: 'Timeline lanes' }))
     expect(lanes.getByText('usr_1')).toBeInTheDocument()
+  })
+})
+
+describe('multi-clip projects (F-62)', () => {
+  // This backend can serve the video again, so the open project lands in the address: start
+  // each test from the start screen.
+  beforeEach(() => window.history.replaceState(null, '', ' '))
+  afterEach(() => window.history.replaceState(null, '', ' '))
+  const clipOf = (id: string, name: string, start: number, duration: number) => ({
+    clip_id: id,
+    video: { sha256: id.slice(-1).repeat(64), ext: '.mp4', original_name: name },
+    start,
+    duration,
+    photo: false,
+  })
+  const noEdits: TimelineState = {
+    schema_version: 1,
+    masks: {},
+    reviewed: {},
+    cuts: [],
+    mutes: [],
+    audio_filters: [],
+    rules: [],
+  }
+
+  /** A backend that joins clips and moves, adds and removes them in the timeline (phase 2). */
+  function joining(overrides: Partial<ApiClient> = {}) {
+    const info = {
+      storage_version: 2,
+      project_id: 'prj_join',
+      name: 'beach + 1 more',
+      created_at: '2026-12-02T00:00:00Z',
+      video: { sha256: 'a'.repeat(64), ext: '.mp4', original_name: 'joined.mp4' },
+      clips: [clipOf('clip_a', 'beach.mp4', 0, 4), clipOf('clip_b', 'party.mp4', 4, 6)],
+      added_clips: [] as ReturnType<typeof clipOf>[],
+    }
+    let order = ['clip_a', 'clip_b']
+    const timeline = (): TimelineState => {
+      const every = [...info.clips, ...info.added_clips]
+      let at = 0
+      const clips = order.map((id) => {
+        const duration = every.find((c) => c.clip_id === id)!.duration
+        at += duration
+        return { clip_id: id, start: at - duration, end: at }
+      })
+      return { ...noEdits, clips }
+    }
+    const detail = async () => ({
+      info,
+      video: { duration: 10, width: 640, height: 360, fps: 30, has_audio: true },
+      analysed: true,
+    })
+    const createProject = vi.fn(async (_files: File[]) => info)
+    const reorderClips = vi.fn(async (_id: string, next: string[]) => {
+      order = next
+      return detail()
+    })
+    const removeClip = vi.fn(async (_id: string, clipId: string) => {
+      order = order.filter((id) => id !== clipId)
+      return detail()
+    })
+    const addClip = vi.fn(async (_id: string, file: File) => {
+      info.added_clips.push(clipOf('clip_c', file.name, 0, 2))
+      order = [...order, 'clip_c']
+      return detail()
+    })
+    const api: ApiClient = {
+      ...mock(),
+      createProject,
+      reorderClips,
+      removeClip,
+      addClip,
+      getProject: detail,
+      getState: async () => timeline(),
+      getHistory: async () => ({ requests: [], can_undo: false, can_redo: false }),
+      getTracks: async () => ({ analysed: true, tracks: [] }),
+      videoUrl: (id) => `/api/projects/${id}/video`,
+      ...overrides,
+    }
+    return { api, createProject, reorderClips, removeClip, addClip }
+  }
+
+  function pick(...names: string[]) {
+    const files = names.map((name) => new File(['fake'], name, { type: 'video/mp4' }))
+    fireEvent.change(screen.getByLabelText('Video file'), { target: { files } })
+  }
+
+  test('several files are listed in order, can be reordered, and are joined in that order', async () => {
+    const { api, createProject } = joining()
+    render(<App api={api} />)
+
+    pick('beach.mp4', 'party.mp4')
+    pick('sunset.mp4') // added to the list, not uploaded on its own
+    const staged = within(screen.getByRole('region', { name: 'Clips to join' }))
+    expect(staged.getAllByRole('listitem').map((li) => li.textContent)).toEqual([
+      expect.stringContaining('beach.mp4'),
+      expect.stringContaining('party.mp4'),
+      expect.stringContaining('sunset.mp4'),
+    ])
+    fireEvent.click(staged.getByRole('button', { name: 'Move sunset.mp4 earlier' }))
+    fireEvent.click(staged.getByRole('button', { name: 'Remove beach.mp4' }))
+    fireEvent.click(staged.getByRole('button', { name: 'Join 2 clips' }))
+
+    await screen.findByText('beach + 1 more', { selector: 'strong' })
+    expect(createProject).toHaveBeenCalledTimes(1)
+    expect(createProject.mock.calls[0][0].map((f) => f.name)).toEqual(['sunset.mp4', 'party.mp4'])
+  })
+
+  test('one file still uploads straight away', async () => {
+    const { api, createProject } = joining()
+    render(<App api={api} />)
+    pick('beach.mp4')
+    await waitFor(() => expect(createProject).toHaveBeenCalledTimes(1))
+    expect(screen.queryByRole('region', { name: 'Clips to join' })).not.toBeInTheDocument()
+  })
+
+  test('the timeline shows the clips, and moving one joins them again', async () => {
+    const { api, reorderClips } = joining()
+    render(<App api={api} />)
+    pick('beach.mp4', 'party.mp4')
+    fireEvent.click(screen.getByRole('button', { name: 'Join 2 clips' }))
+    await screen.findByText('beach + 1 more', { selector: 'strong' })
+
+    const lane = within(screen.getByRole('list', { name: 'Clips' }))
+    expect(lane.getByTitle('1. beach.mp4: 0:00–0:04')).toBeInTheDocument()
+    fireEvent.click(lane.getByRole('button', { name: 'Move party.mp4 earlier' }))
+
+    await waitFor(() => expect(reorderClips).toHaveBeenCalledWith('prj_join', ['clip_b', 'clip_a']))
+    const moved = within(await screen.findByRole('list', { name: 'Clips' }))
+    expect(await moved.findByTitle('1. party.mp4: 0:00–0:06')).toBeInTheDocument()
+  })
+
+  test('clips still move after the first edit, and the player loads the new order', async () => {
+    const { api, reorderClips } = joining({
+      getHistory: async () => ({
+        requests: [
+          { request_id: 'r_1', source: 'agent', status: 'applied', kinds: ['mute'], text: null, reply: null },
+        ],
+        can_undo: true,
+        can_redo: false,
+      }),
+    })
+    const { container } = render(<App api={api} />)
+    pick('beach.mp4', 'party.mp4')
+    fireEvent.click(screen.getByRole('button', { name: 'Join 2 clips' }))
+    await screen.findByText('beach + 1 more', { selector: 'strong' })
+    const before = container.querySelector('video')?.getAttribute('src')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Move beach.mp4 later' }))
+
+    await waitFor(() => expect(reorderClips).toHaveBeenCalledWith('prj_join', ['clip_b', 'clip_a']))
+    const lane = within(await screen.findByRole('list', { name: 'Clips' }))
+    expect(await lane.findByTitle('2. beach.mp4: 0:06–0:10')).toBeInTheDocument()
+    const after = container.querySelector('video')?.getAttribute('src')
+    expect(after).toContain('order=')
+    expect(after).not.toEqual(before)
+  })
+
+  test('a clip can be removed and one added', async () => {
+    const { api, removeClip, addClip } = joining()
+    render(<App api={api} />)
+    pick('beach.mp4', 'party.mp4')
+    fireEvent.click(screen.getByRole('button', { name: 'Join 2 clips' }))
+    await screen.findByText('beach + 1 more', { selector: 'strong' })
+
+    fireEvent.change(screen.getByLabelText('Add a clip'), {
+      target: { files: [new File(['x'], 'sunset.mp4', { type: 'video/mp4' })] },
+    })
+    await waitFor(() => expect(addClip).toHaveBeenCalledTimes(1))
+    let lane = within(await screen.findByRole('list', { name: 'Clips' }))
+    expect(await lane.findByTitle('3. sunset.mp4: 0:10–0:12')).toBeInTheDocument()
+
+    fireEvent.click(lane.getByRole('button', { name: 'Remove beach.mp4' }))
+    await waitFor(() => expect(removeClip).toHaveBeenCalledWith('prj_join', 'clip_a'))
+    lane = within(await screen.findByRole('list', { name: 'Clips' }))
+    expect(await lane.findByTitle('1. party.mp4: 0:00–0:06')).toBeInTheDocument()
+  })
+
+  test("a refused reorder says why and keeps the project open", async () => {
+    const { api } = joining({
+      reorderClips: () => Promise.reject(new ApiError(400, 'this project has boxes drawn by hand')),
+    })
+    render(<App api={api} />)
+    pick('beach.mp4', 'party.mp4')
+    fireEvent.click(screen.getByRole('button', { name: 'Join 2 clips' }))
+    await screen.findByText('beach + 1 more', { selector: 'strong' })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Move beach.mp4 later' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      "Couldn't reorder the clips: this project has boxes drawn by hand",
+    )
+    expect(screen.getByLabelText('Request')).toBeInTheDocument()
   })
 })

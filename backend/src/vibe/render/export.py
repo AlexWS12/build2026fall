@@ -20,6 +20,7 @@ import av.error
 import numpy as np
 from av.container import OutputContainer
 from av.video.reformatter import ColorRange, Colorspace
+from av.video.stream import VideoStream
 
 from vibe.contract import TimelineState, Track
 from vibe.modules import denoise, isolate_voice
@@ -179,21 +180,15 @@ def _write(
     path: Path,
     profile: NoiseProfile | None,
 ) -> tuple[int, float]:
-    # yuv420p stores colour at half resolution, so it needs an even width and height.
-    width, height = info.width // 2 * 2, info.height // 2 * 2
+    width, height = encodable_size(info.width, info.height)
     try:
         with (
             av.open(str(path), "w", format="mp4", options={"movflags": "+faststart"}) as out,
             VideoReader(source, index=index) as reader,
         ):
-            video = out.add_stream(VIDEO_CODEC, rate=info.fps)
-            video.width, video.height, video.pix_fmt = width, height, PIX_FMT
+            video = add_video_stream(out, info.fps, width, height)
             # Output timestamps in the source's time base keep variable-frame-rate timing.
             video.codec_context.time_base = info.time_base
-            video.options = {"crf": str(CRF)}
-            context = video.codec_context
-            context.colorspace, context.color_range = COLORSPACE, COLOR_RANGE
-            context.color_primaries, context.color_trc = BT709_TAG, BT709_TAG
             sound = None
             if info.audio is not None:
                 sound = _AudioWriter(out, source, info.audio, index.end, state, profile)
@@ -205,7 +200,7 @@ def _write(
                 following = frame.index + 1
                 until = index.time_of(following) if following < len(index) else index.end
                 image = renderer.render(frame.image, frame.time, until)[:height, :width]
-                encoded = _to_bt709(image)
+                encoded = to_bt709(image)
                 encoded.time_base = info.time_base
                 output_time = state.source_to_output(frame.time)
                 # Rounding after a cut could land on the previous frame's tick: keep it after.
@@ -224,7 +219,23 @@ def _write(
     return frames, state.source_to_output(index.end)
 
 
-def _to_bt709(image: np.ndarray) -> av.VideoFrame:
+def encodable_size(width: int, height: int) -> tuple[int, int]:
+    """yuv420p stores colour at half resolution, so it needs an even width and height."""
+    return width // 2 * 2, height // 2 * 2
+
+
+def add_video_stream(out: OutputContainer, rate: Fraction, width: int, height: int) -> VideoStream:
+    """An H.264 stream tagged BT.709, at an ``encodable_size``. Also used for photos (F-60)."""
+    video = out.add_stream(VIDEO_CODEC, rate=rate)
+    video.width, video.height, video.pix_fmt = width, height, PIX_FMT
+    video.options = {"crf": str(CRF)}
+    context = video.codec_context
+    context.colorspace, context.color_range = COLORSPACE, COLOR_RANGE
+    context.color_primaries, context.color_trc = BT709_TAG, BT709_TAG
+    return video
+
+
+def to_bt709(image: np.ndarray) -> av.VideoFrame:
     """An RGB image as a tagged BT.709 frame. Left to itself, the conversion to yuv420p uses
     BT.601 and tags nothing, and players then show HD video with the wrong colours."""
     frame = av.VideoFrame.from_ndarray(np.ascontiguousarray(image), format="rgb24").reformat(

@@ -154,6 +154,38 @@ class RemoveRule(OpBase):
     rule_id: str
 
 
+# --- Clips (F-62 phase 2): a multi-clip project's clips, in order ---------------------------
+
+
+class AddClip(OpBase):
+    """Put a clip into the project at ``index`` (the end if null).
+
+    Project time is the clips played in order, so every clip after ``index`` moves later by
+    ``duration``; fold shifts earlier edits with their clips (docs/ARCHITECTURE.md, D-032).
+    """
+
+    kind: Literal["add_clip"] = "add_clip"
+    clip_id: str = Field(min_length=1, description="Unique among the project's clips.")
+    duration: float = Field(gt=0, description="Seconds it lasts in project time.")
+    index: int | None = Field(default=None, ge=0, description="Position from 0. Null: last.")
+
+
+class MoveClip(OpBase):
+    """Move a clip to ``index`` in the order. Edits on it move with it."""
+
+    kind: Literal["move_clip"] = "move_clip"
+    clip_id: str
+    index: int = Field(ge=0, description="Its position from 0 once moved.")
+
+
+class RemoveClip(OpBase):
+    """Take a clip out of the project, with every edit on it. A project keeps one clip at
+    least. Undo brings it back with its edits."""
+
+    kind: Literal["remove_clip"] = "remove_clip"
+    clip_id: str
+
+
 # --- History ------------------------------------------------------------------------------
 
 
@@ -184,6 +216,9 @@ EditOp = (
     | RemoveAudioFilter
     | AddRule
     | RemoveRule
+    | AddClip
+    | MoveClip
+    | RemoveClip
 )
 """Ops that change the timeline. Undo and redo act on these, a whole request at a time."""
 

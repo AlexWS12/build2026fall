@@ -227,3 +227,65 @@ test('the Target bar says it waits for the preview, not that it is working', () 
   expect(screen.getByText('Apply or discard the preview first.')).toBeInTheDocument()
   expect(screen.queryByText('Working on it…')).toBeNull()
 })
+
+// F-66: point at something for the chat instead of masking it now.
+describe('Player point out', () => {
+  function player(props: Partial<Parameters<typeof Player>[0]> = {}) {
+    const onTarget = vi.fn()
+    const onSelect = vi.fn()
+    const view = render(
+      <Player
+        src="/clip.mp4"
+        state={state}
+        tracks={[person]}
+        onDuration={() => {}}
+        onTarget={onTarget}
+        onSelect={onSelect}
+        editable
+        {...props}
+      />,
+    )
+    return { onTarget, onSelect, view }
+  }
+
+  test('a box in Point out goes to the chat, not the server', () => {
+    const { onTarget, onSelect } = player()
+    fireEvent.click(screen.getByRole('button', { name: 'Target' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Point out' }))
+    expect(screen.queryByRole('button', { name: 'Pixelate' })).toBeNull() // the chat says how
+    const video = document.querySelector('video') as HTMLVideoElement
+    video.currentTime = 1.25
+    drag(sized(screen.getByRole('application')), [20, 10], [100, 60])
+    expect(onSelect).toHaveBeenCalledWith({ t: 1.25, box: [0.1, 0.1, 0.5, 0.6] })
+    expect(onTarget).not.toHaveBeenCalled()
+  })
+
+  test('pointing out works while the project is busy: nothing goes to the server', () => {
+    const { onSelect } = player({ editable: false })
+    fireEvent.click(screen.getByRole('button', { name: 'Target' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Point out' }))
+    drag(sized(screen.getByRole('application')), [20, 10], [100, 60])
+    expect(onSelect).toHaveBeenCalled()
+  })
+
+  test('without a select handler there is no Point out choice', () => {
+    player({ onSelect: undefined })
+    fireEvent.click(screen.getByRole('button', { name: 'Target' }))
+    expect(screen.queryByRole('button', { name: 'Point out' })).toBeNull()
+  })
+
+  test('the pointed-at box is drawn on its frame only', () => {
+    const { view } = player({ selection: { t: 0, box: [0.1, 0.1, 0.5, 0.6] } })
+    expect(screen.getByTestId('pointed')).toBeInTheDocument()
+    view.rerender(
+      <Player
+        src="/clip.mp4"
+        state={state}
+        tracks={[person]}
+        onDuration={() => {}}
+        selection={{ t: 2, box: [0.1, 0.1, 0.5, 0.6] }}
+      />,
+    )
+    expect(screen.queryByTestId('pointed')).toBeNull()
+  })
+})

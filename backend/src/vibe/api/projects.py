@@ -1,9 +1,14 @@
 """Project routes (F-64): upload a video, chat with the agent, and everything the editor reads.
 
-    POST /api/projects                      upload a video, create a project
+    POST /api/projects                      upload a video (or several clips), create a project
     GET  /api/projects                      every project, newest first
     GET  /api/projects/{id}                 the project and its video's facts
+    PATCH /api/projects/{id}                rename the project
+    DELETE /api/projects/{id}               delete the project (its timeline, chat and exports)
     GET  /api/projects/{id}/video           the source video (HTTP Range works, so it seeks)
+    PUT  /api/projects/{id}/clips           put a multi-clip project's clips in a new order (F-62)
+    POST /api/projects/{id}/clips           add a clip to a multi-clip project (F-62 phase 2)
+    DELETE /api/projects/{id}/clips/{clip}  take a clip out of a multi-clip project (F-62 phase 2)
     POST /api/projects/{id}/requests        a chat request: plan it, run it, reply
     GET  /api/projects/{id}/messages        the chat so far
     GET  /api/projects/{id}/state           the timeline state
@@ -35,25 +40,28 @@ import logging
 import re
 import tempfile
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
-from pydantic import Field, ValidationError
+from pydantic import Field, ValidationError, field_validator, model_validator
 
 from vibe import config
 from vibe.agent import (
+    NO_TEMPLATE,
     Clarify,
     Execution,
     LlmError,
+    LlmPlanner,
     Plan,
     PlanError,
     StepReport,
     ToolCall,
+    Turn,
     execute_plan,
     execute_request,
     plan_request,
@@ -67,21 +75,32 @@ from vibe.api.previews import (
     comparable,
     summarise,
 )
-from vibe.contract import Redo, TimelineState, Track, Undo, fold, new_id
+from vibe.contract import (
+    AddClip,
+    ContractError,
+    MoveClip,
+    Op,
+    Redo,
+    RemoveClip,
+    TimelineState,
+    Track,
+    Undo,
+    fold,
+    new_id,
+)
 from vibe.contract.common import Model, Source
 from vibe.modules import ModuleError, NoAnalysis, run_analysis
 from vibe.modules.denoise import cached_noise_profile
-from vibe.modules.diarize import Diarization, cached_diarization
-from vibe.modules.transcribe import Transcript, cached_transcript, transcribe_video
+from vibe.modules.diarize import Diarization, project_diarization
+from vibe.modules.transcribe import Transcript, project_transcript
 from vibe.modules.vision import (
-    AmbiguousAnalysis,
     CacheError,
     VisionAnalysis,
-    load_tracks,
+    detector_tracks,
     set_default_tracks,
 )
 from vibe.modules.vision.analysis import VisionNotInstalled
-from vibe.modules.vision.cache import default_tracks_key
+from vibe.modules.vision.cache import default_tracks_key, track_keys
 from vibe.render import (
     NothingToRender,
     RenderError,
@@ -93,9 +112,22 @@ from vibe.render import (
     to_srt,
     to_vtt,
 )
-from vibe.storage import ChatRecord, PendingPreview, Project, ProjectInfo, Storage, StorageError
+from vibe.settings import PlannerUnavailable, SettingsError, planner_for, vision_analysis
+from vibe.storage import (
+    ChatRecord,
+    ClipRef,
+    PendingPreview,
+    Project,
+    ProjectInfo,
+    Storage,
+    StorageError,
+    VideoRef,
+)
 from vibe.toolbox import UI_TOOLS
 from vibe.video import FrameIndex, NoAudioStream, VideoError, VideoInfo, probe
+from vibe.video.clips import canvas, project_video, segment
+from vibe.video.join import MAX_CLIPS, JoinError, join_clips, render_clip
+from vibe.video.photo import ImageError, identify, photo_to_video
 
 logger = logging.getLogger(__name__)
 
@@ -149,9 +181,77 @@ def get_storage() -> Storage:
 
 StorageDep = Annotated[Storage, Depends(get_storage)]
 
+PlannerFactory = Callable[[Storage, Project], LlmPlanner | None]
+
+
+NO_PLANNER_HINT = (
+    "No planner model is chosen, so I only understand commands like these. To ask in your own "
+    "words, pick a planner model in Settings (the gear)."
+)
+
+
+def get_planners() -> PlannerFactory:
+    """Builds the planner LLM for one request in a project, from Settings and the project's
+    cloud opt-in (``vibe.settings.planner_for``). Tests override this dependency with a fake."""
+    return lambda storage, project: planner_for(storage.root, project)
+
+
+PlannersDep = Annotated[PlannerFactory, Depends(get_planners)]
+
+
+MIN_BOX = 0.005
+"""The smallest box side, as a fraction of the frame: under it, a drag is taken for a slip."""
+
+Box = tuple[float, float, float, float]
+
+
+class PointedAt(Model):
+    """A click or a drawn box on one frame: the F-14 target route and a chat request's
+    selection (F-66) both take it."""
+
+    t: float = Field(ge=0, description="Source time of the frame the user clicked or drew on.")
+    point: tuple[float, float] | None = Field(
+        default=None, description="A click, normalized [x, y]: the target under it."
+    )
+    box: Box | None = Field(
+        default=None, description="A drawn box, normalized [x1, y1, x2, y2]: what's in it."
+    )
+
+    @field_validator("point")
+    @classmethod
+    def _point_in_frame(cls, point: tuple[float, float] | None) -> tuple[float, float] | None:
+        if point is not None and not all(0 <= v <= 1 for v in point):
+            raise ValueError("point must be normalized: x and y between 0 and 1")
+        return point
+
+    @field_validator("box")
+    @classmethod
+    def _box_in_frame(cls, box: Box | None) -> Box | None:
+        if box is None:
+            return box
+        x1, y1, x2, y2 = box
+        if not (0 <= x1 < x2 <= 1 and 0 <= y1 < y2 <= 1):
+            raise ValueError("box must be normalized [x1, y1, x2, y2] with x1 < x2 and y1 < y2")
+        if x2 - x1 < MIN_BOX or y2 - y1 < MIN_BOX:
+            raise ValueError("box is too small to follow; drag a bigger box around the target")
+        return box
+
+    @model_validator(mode="after")
+    def _point_or_box(self) -> "PointedAt":
+        if (self.point is None) == (self.box is None):
+            raise ValueError("give either a point (a click) or a box (a drawn box), not both")
+        return self
+
 
 class ChatRequest(Model):
     text: str = Field(min_length=1, pattern=r"\S", description="The user's chat message.")
+    selection: PointedAt | None = Field(
+        default=None,
+        description=(
+            "What the user pointed at with this message (F-66): 'blur this' masks it. A box no "
+            "target fills is followed through the clip first, like the targets route."
+        ),
+    )
 
 
 ReplyStatus = Literal["applied", "clarify", "not_applied", "preview"]
@@ -226,6 +326,11 @@ class HistoryReply(Model):
 
 class TracksReply(Model):
     analysed: bool
+    outdated: bool = Field(
+        False,
+        description="Analysed, but with other vision settings than the ones in Settings now "
+        "(or a model comparison's): POST .../analysis runs it again with the current ones.",
+    )
     tracks: list[Track] = Field(
         description="The cached analysis's tracks, then the project's hand-drawn ones."
     )
@@ -339,26 +444,87 @@ def _save_upload(file: UploadFile, path: Path) -> None:
 
 
 @router.post("", status_code=201)
-def create_project(file: UploadFile, storage: StorageDep) -> ProjectInfo:
-    """Upload a video and create a project on it. Files that aren't a readable video get 400."""
-    name, ext = _split_name(file.filename)
+def create_project(file: Annotated[list[UploadFile], File()], storage: StorageDep) -> ProjectInfo:
+    """Upload a video and create a project on it. Files that aren't a readable video get 400.
+
+    Several ``file`` parts, in order, make a multi-clip project (F-62): the clips (videos or
+    photos) are joined into one video, which every edit then refers to, and ``clips`` says where
+    each one is. A photo among them stays on screen for a few seconds.
+    """
+    if len(file) > MAX_CLIPS:
+        raise HTTPException(status_code=400, detail=f"a project takes at most {MAX_CLIPS} clips")
     with tempfile.TemporaryDirectory(prefix="vibe-upload-") as tmp:
-        path = Path(tmp) / f"upload{ext}"
+        clips = [_prepare_upload(f, Path(tmp) / f"clip{i}") for i, f in enumerate(file)]
+        if len(clips) == 1:
+            path, name = clips[0]
+            return _store(lambda: storage.create_project(path, name=name), file[0].filename)
+        joined = Path(tmp) / "joined.mp4"
+        paths = [path for path, _ in clips]
         try:
-            _save_upload(file, path)
-        except OSError as e:
-            logger.exception("saving an upload failed")
-            raise HTTPException(status_code=500, detail="couldn't save the upload") from e
+            spans = join_clips(paths, joined)
+        except (JoinError, VideoError) as e:
+            logger.exception("joining %d clips failed", len(paths))
+            raise HTTPException(status_code=500, detail="couldn't join the clips") from e
+
+        def create() -> Project:
+            refs = [
+                ClipRef(
+                    video=storage.add_video(path).model_copy(
+                        update={"original_name": _clip_name(f.filename)}
+                    ),
+                    start=span.start,
+                    duration=span.duration,
+                    photo=span.photo,
+                )
+                for path, f, span in zip(paths, file, spans, strict=True)
+            ]
+            name = f"{clips[0][1]} + {len(clips) - 1} more"
+            return storage.create_project(joined, name=name, clips=refs)
+
+        return _store(create, "joined clips")
+
+
+def _prepare_upload(file: UploadFile, folder: Path) -> tuple[Path, str]:
+    """Save one uploaded file as a readable video in ``folder``: ``(its path, project name)``.
+
+    A photo (JPEG, PNG, WebP) becomes a one-frame video first (F-60); other pictures (HEIC,
+    RAW, GIF...) get 400 saying why, and so does anything that isn't a readable video."""
+    name, ext = _split_name(file.filename)
+    folder.mkdir()
+    path = folder / f"upload{ext}"
+    try:
+        _save_upload(file, path)
+    except OSError as e:
+        logger.exception("saving an upload failed")
+        raise HTTPException(status_code=500, detail="couldn't save the upload") from e
+    if identify(path) is not None:
+        photo = path.with_name("photo.mp4")
         try:
-            probe(path)
-        except VideoError as e:
-            logger.info("upload %r isn't a readable video: %s", file.filename, e)
-            raise HTTPException(status_code=400, detail="not a readable video") from e
-        try:
-            project = storage.create_project(path, name=name)
-        except (OSError, StorageError, ValidationError) as e:
-            logger.exception("storing upload %r failed", file.filename)
-            raise HTTPException(status_code=500, detail="couldn't store the upload") from e
+            photo_to_video(path, photo)
+        except ImageError as e:
+            logger.info("upload %r isn't a usable photo: %s", file.filename, e)
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        path = photo
+    try:
+        probe(path)
+    except VideoError as e:
+        logger.info("upload %r isn't a readable video: %s", file.filename, e)
+        raise HTTPException(status_code=400, detail="not a readable video") from e
+    return path, name
+
+
+def _clip_name(filename: str | None) -> str:
+    """The clip's name as the client gave it, cleaned the same way as a project name."""
+    name, ext = _split_name(filename)
+    return f"{name}{ext}"
+
+
+def _store(create: Callable[[], Project], what: str | None) -> ProjectInfo:
+    try:
+        project = create()
+    except (OSError, StorageError, ValidationError) as e:
+        logger.exception("storing upload %r failed", what)
+        raise HTTPException(status_code=500, detail="couldn't store the upload") from e
     return project.info
 
 
@@ -374,7 +540,7 @@ def get_project(project_id: str, storage: StorageDep) -> ProjectDetail:
     project = _open(storage, project_id)
     info = _probe(storage, project)
     try:
-        analysed = load_tracks(storage, project.info.video.sha256) is not None
+        analysed = detector_tracks(storage, project) is not None
     except (CacheError, ValidationError) as e:
         logger.warning("analysis cache for project %s can't be used: %s", project.id, e)
         analysed = False
@@ -391,54 +557,285 @@ def get_project(project_id: str, storage: StorageDep) -> ProjectDetail:
     )
 
 
+class ProjectRename(Model):
+    name: str = Field(min_length=1, max_length=_NAME_MAX, description="The new display name.")
+
+
+@router.patch("/{project_id}")
+def rename_project(project_id: str, body: ProjectRename, storage: StorageDep) -> ProjectInfo:
+    """Give the project a new name. Nothing else about it changes."""
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="a project name can't be empty")
+    with _one_request_at_a_time(project_id):
+        project = _open(storage, project_id)
+        try:
+            return storage.rename_project(project, name).info
+        except (OSError, StorageError, ValidationError) as e:
+            logger.exception("renaming project %s failed", project.id)
+            raise HTTPException(status_code=500, detail="couldn't rename the project") from e
+
+
+@router.delete("/{project_id}", status_code=204)
+def delete_project(project_id: str, storage: StorageDep) -> Response:
+    """Delete the project: its timeline, chat and exports. There is no undo for this.
+
+    The source video and its analysis stay, since they are shared by content hash. A project
+    busy with a request is 409."""
+    with _one_request_at_a_time(project_id):
+        project = _open(storage, project_id)
+        try:
+            storage.delete_project(project)
+        except (OSError, StorageError) as e:
+            logger.exception("deleting project %s failed", project.id)
+            raise HTTPException(status_code=500, detail="couldn't delete the project") from e
+    return Response(status_code=204)
+
+
 @router.get(
     "/{project_id}/video",
     response_class=FileResponse,
     responses={200: {"description": "The video file.", "content": {"video/*": {}}}},
 )
 def get_video(project_id: str, storage: StorageDep) -> FileResponse:
-    """The source video as uploaded. Supports HTTP Range, so a ``<video>`` element can seek."""
+    """The source video as uploaded. Supports HTTP Range, so a ``<video>`` element can seek.
+
+    A multi-clip project's is its clips joined in their current order (F-62 phase 2)."""
     project = _open(storage, project_id)
-    path = storage.video_path(project.info.video)
+    video = _video(storage, project)
+    path = storage.video_path(video)
     if not path.is_file():
         logger.error("project %s: its video %s is missing", project.id, path)
         raise HTTPException(status_code=404, detail="this project's video is missing")
-    media_type = _VIDEO_TYPES.get(project.info.video.ext, "application/octet-stream")
+    media_type = _VIDEO_TYPES.get(video.ext, "application/octet-stream")
     return FileResponse(path, media_type=media_type)
 
 
+class ClipOrder(Model):
+    order: list[str] = Field(description="Every clip id in play, once, in the new order.")
+
+
+@router.put("/{project_id}/clips")
+def reorder_clips(project_id: str, body: ClipOrder, storage: StorageDep) -> ProjectDetail:
+    """Put a multi-clip project's clips in a new order (F-62), before or after edits.
+
+    Written as ``move_clip`` ops in one request, so undo puts the old order back, and every edit
+    moves with its clip (D-032). The clips are joined in the new order now, which takes a while.
+    """
+    with _one_request_at_a_time(project_id):
+        project = _open(storage, project_id)
+        current = _clips_in_play(project)
+        if sorted(body.order) != sorted(current):
+            raise HTTPException(status_code=400, detail="the order must list every clip once")
+        ops: list[Op] = []
+        request_id, order = new_id("r"), list(current)
+        for index, clip_id in enumerate(body.order):
+            if order[index] != clip_id:
+                ops.append(
+                    MoveClip(request_id=request_id, source="user", clip_id=clip_id, index=index)
+                )
+                order.remove(clip_id)
+                order.insert(index, clip_id)
+        return _apply_clip_ops(storage, project, ops)
+
+
+@router.post("/{project_id}/clips", status_code=201)
+def add_clip(
+    project_id: str,
+    file: UploadFile,
+    storage: StorageDep,
+    index: Annotated[int | None, Form(ge=0)] = None,
+) -> ProjectDetail:
+    """Add a clip (a video or a photo) to a multi-clip project at ``index`` (default: last).
+
+    It's fitted to the project's frame size and rate like the others, and comes in unedited.
+    An ``add_clip`` op, so undo takes it out again. A project made of one video can't take more
+    clips yet (that needs its video kept as a clip too): 400.
+    """
+    with _one_request_at_a_time(project_id):
+        project = _open(storage, project_id)
+        current = _clips_in_play(project)
+        if len(current) >= MAX_CLIPS:
+            raise HTTPException(
+                status_code=400, detail=f"a project takes at most {MAX_CLIPS} clips"
+            )
+        if index is not None and index > len(current):
+            raise HTTPException(status_code=400, detail=f"index {index} is past the last clip")
+        _refuse_while_waiting(project, "before adding a clip")
+        with tempfile.TemporaryDirectory(prefix="vibe-clip-") as tmp:
+            path, _ = _prepare_upload(file, Path(tmp) / "clip")
+            seg = Path(tmp) / "segment.mp4"
+            try:
+                span = render_clip(path, seg, canvas(storage, project))
+                clip = ClipRef(
+                    video=storage.add_video(path).model_copy(
+                        update={"original_name": _clip_name(file.filename)}
+                    ),
+                    start=0,
+                    duration=span.duration,
+                    photo=span.photo,
+                    segment=storage.add_video(seg),
+                )
+            except (JoinError, VideoError) as e:
+                logger.exception("fitting a clip to project %s failed", project.id)
+                raise HTTPException(status_code=500, detail="couldn't prepare the clip") from e
+        op = AddClip(
+            request_id=new_id("r"),
+            source="user",
+            clip_id=clip.clip_id,
+            duration=clip.duration,
+            index=index,
+        )
+        try:
+            project = storage.add_clip(project, clip)
+        except (OSError, StorageError, ValidationError) as e:
+            logger.exception("recording a clip of project %s failed", project.id)
+            raise HTTPException(status_code=500, detail="couldn't store the clip") from e
+        return _apply_clip_ops(storage, project, [op])
+
+
+@router.delete("/{project_id}/clips/{clip_id}")
+def remove_clip(project_id: str, clip_id: str, storage: StorageDep) -> ProjectDetail:
+    """Take a clip out of a multi-clip project, with every edit on it. A ``remove_clip`` op:
+    undo brings the clip and its edits back. A project keeps one clip at least (400)."""
+    with _one_request_at_a_time(project_id):
+        project = _open(storage, project_id)
+        if clip_id not in _clips_in_play(project):
+            raise HTTPException(status_code=404, detail="no such clip in this project")
+        op = RemoveClip(request_id=new_id("r"), source="user", clip_id=clip_id)
+        return _apply_clip_ops(storage, project, [op])
+
+
+def _clips_in_play(project: Project) -> list[str]:
+    """The clip ids in play, in order; 400 for a project that is one video."""
+    clips = [c.clip_id for c in project.state().clips]
+    if not clips:
+        raise HTTPException(status_code=400, detail="this project is one video, not clips")
+    return clips
+
+
+def _apply_clip_ops(storage: Storage, project: Project, ops: list[Op]) -> ProjectDetail:
+    """Join the clips in the order ``ops`` make, then write ``ops`` as one request.
+
+    Joined first, so a join that fails leaves the timeline as it was. Refused (400) while the
+    project has boxes drawn by hand: those are in project time and don't move with clips yet,
+    so a mask on one would land on the wrong footage (fail closed).
+    """
+    if ops:
+        _refuse_while_waiting(project, "before changing the clips")
+        if project.user_tracks():
+            raise HTTPException(
+                status_code=400,
+                detail="this project has boxes drawn by hand, which don't move with clips yet; "
+                "remove them first",
+            )
+        log = project.log()
+        try:
+            log.append_many(ops)
+        except ContractError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        _video(storage, project, log.state())
+        try:
+            project.append_many(ops)
+        except (OSError, ValueError) as e:
+            logger.exception("writing clip ops of project %s failed", project.id)
+            raise HTTPException(status_code=500, detail="couldn't change the clips") from e
+    return get_project(project.id, storage)
+
+
 @router.post("/{project_id}/requests")
-def send_request(project_id: str, body: ChatRequest, storage: StorageDep) -> ChatReply:
+def send_request(
+    project_id: str, body: ChatRequest, storage: StorageDep, planners: PlannersDep
+) -> ChatReply:
     """Plan a chat request, run the plan, and reply. 409 if the project is already handling one.
 
     ``applied`` means every op of the plan is in the timeline. A step the toolbox refuses gives
-    ``not_applied`` and writes nothing.
+    ``not_applied`` and writes nothing. The templates plan first; what they can't read goes to
+    the planner LLM chosen in Settings. If that model can't be used here (a cloud model without
+    the project's opt-in, no key), the reply says why instead of falling back quietly.
     """
     project = _open(storage, project_id)
     with _one_request_at_a_time(project.id):
         _refuse_while_waiting(project, "before the next request")
         request_id = new_id("r")
+        unavailable: str | None = None
         try:
-            result = plan_request(body.text)
-        except LlmError as e:
-            logger.warning("planner LLM failed for %s: %s", request_id, e)
-            raise HTTPException(
-                status_code=503,
-                detail="the planner is unavailable; try again. Nothing was changed.",
-            ) from e
-        except (PlanError, ValueError) as e:  # a planner bug, not the user's fault
-            logger.exception("planning %s (%r) failed", request_id, body.text)
-            raise HTTPException(
-                status_code=500, detail="couldn't plan this request. Nothing was changed."
-            ) from e
-        if isinstance(result, Clarify):
-            reply = ChatReply(request_id=request_id, status="clarify", reply=result.question)
-        elif needs_preview(result):
-            reply = _propose(storage, project, result, request_id, body.text)
-        else:
-            reply = _run(storage, project, result, request_id)
+            llm = planners(storage, project)
+        except (PlannerUnavailable, SettingsError) as e:
+            logger.warning("planner LLM unavailable for %s: %s", request_id, e)
+            llm, unavailable = None, str(e)
+        found = None
+        if body.selection is not None:
+            # Lazy: the targets route imports this module.
+            from vibe.api.targets import resolve_target
+
+            _, tracks = _tracks(storage, project)
+            index = _frame_index(storage, project)
+            found = resolve_target(storage, project, tracks, index, body.selection)
+        try:
+            selection = [found.track.track_id] if found is not None else None
+            reply = _plan_and_run(
+                storage, project, body.text, request_id, llm, unavailable, selection
+            )
+        except Exception:
+            if found is not None:
+                found.take_back(project)
+            raise
+        if found is not None and reply.status in ("clarify", "not_applied"):
+            found.take_back(project)  # a box followed for nothing: don't keep it
+        elif found is not None:
+            from vibe.api.targets import follow_note
+
+            reply = reply.model_copy(update={"reply": reply.reply + follow_note(found)})
         _remember(project, body.text, reply)
         return reply
+
+
+def _plan_and_run(
+    storage: Storage,
+    project: Project,
+    text: str,
+    request_id: str,
+    llm: LlmPlanner | None,
+    unavailable: str | None,
+    selection: list[str] | None,
+) -> ChatReply:
+    """Plan ``text`` and run or propose the plan. ``selection``: the track ids the user pointed
+    at (F-66), offered to the planner as ``selected_targets``."""
+    try:
+        history = _chat_turns(project) if llm is not None else ()
+        result = plan_request(text, llm=llm, selection=selection is not None, history=history)
+        if unavailable and isinstance(result, Clarify) and result.reason == NO_TEMPLATE:
+            result = Clarify(
+                question=f"I can't plan that without the planner model: {unavailable}.",
+                reason="planner LLM unavailable",
+            )
+        elif llm is None and isinstance(result, Clarify) and result.reason == NO_TEMPLATE:
+            # No planner chosen: say so, or the user can't tell why it isn't asked.
+            result = Clarify(question=f"{result.question} {NO_PLANNER_HINT}", reason=NO_TEMPLATE)
+    except LlmError as e:
+        logger.warning("planner LLM failed for %s: %s", request_id, e)
+        raise HTTPException(
+            status_code=503,
+            detail="the planner is unavailable; try again. Nothing was changed.",
+        ) from e
+    except (PlanError, ValueError) as e:  # a planner bug, not the user's fault
+        logger.exception("planning %s (%r) failed", request_id, text)
+        raise HTTPException(
+            status_code=500, detail="couldn't plan this request. Nothing was changed."
+        ) from e
+    if isinstance(result, Clarify):
+        return ChatReply(request_id=request_id, status="clarify", reply=result.question)
+    if needs_preview(result):
+        return _propose(storage, project, result, request_id, text, selection)
+    return _run(storage, project, result, request_id, selection)
+
+
+def _chat_turns(project: Project) -> list[Turn]:
+    """The chat so far as the planner LLM reads it, oldest first: one turn per request, with
+    the reply it ended on (a proposal that was then applied reads as applied)."""
+    latest = {record.request_id: record for record in project.chat()}
+    return [Turn(request=record.text, reply=record.reply) for record in latest.values()]
 
 
 @router.get("/{project_id}/messages")
@@ -518,7 +915,7 @@ def get_captions(
     """
     project = _open(storage, project_id)
     try:
-        transcript = cached_transcript(storage, project.info.video)
+        transcript = project_transcript(storage, project)
     except ModuleError as e:  # a corrupt cache: the log names the file to delete
         logger.warning("the cached transcript of %s can't be used: %s", project.id, e)
         raise HTTPException(
@@ -551,9 +948,7 @@ def transcribe_project(project_id: str, storage: StorageDep) -> Transcript:
     with _one_request_at_a_time(project.id):
         _refuse_while_waiting(project, "before transcribing")
         try:
-            return transcribe_video(
-                storage, project.info.video, backend=config.transcribe_backend()
-            )
+            return _transcript(storage, project)
         # F-08's errors: also the model server failing, or a corrupt cached transcript (the
         # log names the file to delete). TranscribeError is one of them.
         except ModuleError as e:
@@ -618,8 +1013,11 @@ def remove_masks(project_id: str, body: RemoveMasksBody, storage: StorageDep) ->
 @router.get("/{project_id}/tracks")
 def get_tracks(project_id: str, storage: StorageDep) -> TracksReply:
     """Where the targets are over time, for drawing boxes over the preview."""
-    analysed, tracks = _tracks(storage, _open(storage, project_id))
-    return TracksReply(analysed=analysed, tracks=tracks)
+    project = _open(storage, project_id)
+    analysed, tracks = _tracks(storage, project)
+    return TracksReply(
+        analysed=analysed, outdated=analysed and _outdated(storage, project), tracks=tracks
+    )
 
 
 @router.get("/{project_id}/review")
@@ -694,35 +1092,96 @@ def act_on_review_item(
 def analyse(project_id: str, storage: StorageDep) -> AnalysisReply:
     """Make sure the video has a vision analysis (F-10). 503 when this server can't provide one.
 
-    A cached analysis is answered as it is. Otherwise the detectors in ``VIBE_VISION_DETECTORS``
-    run through F-08's backend: ``stub`` only replays the cache, ``local`` runs them here and
-    ``remote`` on the model server. Running them can take a while; the project is busy (409)
-    until it's done. A video that can't be analysed is 503, never an empty result.
+    A video whose track set in use was made with the app's current settings (Settings'
+    vision thresholds, ``VIBE_VISION_DETECTORS``) is answered as it is. Otherwise the app's
+    analysis runs through F-08's backend: ``stub`` only replays the cache, ``local`` runs it
+    here and ``remote`` on the model server. Running it can take a while; the project is busy
+    (409) until it's done. A video that can't be analysed is 503, never an empty result.
 
-    When a model comparison left several track sets and none is the default, this runs (or
-    replays) the app's own detectors and makes that set the default, instead of guessing.
+    The set it makes (or replays) becomes the video's default, so after the settings change,
+    this is how a video gets analysed again. It also settles a model comparison that left
+    several sets and no default, instead of guessing.
     """
     project = _open(storage, project_id)
+    analysis = _app_analysis(storage)
     with _one_request_at_a_time(project.id):
         _refuse_while_waiting(project, "before analysing")
-        sha = project.info.video.sha256
-        try:
-            needs_run = load_tracks(storage, sha) is None
-        except AmbiguousAnalysis:
-            needs_run = default_tracks_key(storage, sha) is None
-        except (CacheError, ValidationError):
-            needs_run = False  # unreadable, or a default pointing at nothing: _tracks says so
-        if needs_run:
-            _run_vision(storage, project)
+        clips = project.state().clips
+        if clips:
+            # Each clip's segment, so its tracks stay the same in any order (F-62 phase 2).
+            for span in clips:
+                try:
+                    project, video = segment(storage, project, span.clip_id)
+                except (JoinError, VideoError, OSError) as e:
+                    logger.exception("fitting a clip of %s for analysis failed", project.id)
+                    raise HTTPException(
+                        status_code=500, detail="couldn't read this project's clips"
+                    ) from e
+                if _needs_vision(storage, video.sha256, analysis):
+                    _run_vision(storage, project, video, analysis)
+        elif _needs_vision(storage, project.info.video.sha256, analysis):
+            _run_vision(storage, project, project.info.video, analysis)
         analysed, tracks = _tracks(storage, project)
         return AnalysisReply(analysed=analysed, tracks=len(tracks))
 
 
-def _run_vision(storage: Storage, project: Project) -> None:
-    """Detect and track the project's video, cache it and make it the video's default."""
-    video = project.info.video
+def _app_analysis(storage: Storage) -> VisionAnalysis:
+    """The analysis the app runs now, with Settings' vision thresholds."""
     try:
-        analysis = VisionAnalysis.default()
+        return vision_analysis(storage.root)
+    except SettingsError as e:
+        logger.error("%s", e)
+        raise HTTPException(500, "settings.json in the data folder can't be read") from e
+    except ValueError as e:  # a bad VIBE_VISION_DETECTORS spec
+        logger.warning("the app's vision analysis can't be built: %s", e)
+        raise HTTPException(status_code=503, detail=_VISION_FAILED) from e
+
+
+def _tracks_in_use(storage: Storage, sha: str) -> str | None:
+    """The key of the track set the app reads for this video (``load_tracks``): the default,
+    else the only one. ``None`` when there's none, or several and no default."""
+    key = default_tracks_key(storage, sha)
+    if key is not None:
+        return key
+    keys = track_keys(storage, sha)
+    return keys[0] if len(keys) == 1 else None
+
+
+def _needs_vision(storage: Storage, sha: str, analysis: VisionAnalysis) -> bool:
+    """Whether ``analysis`` should run (or be replayed) for this video: no set is in use, or
+    the one in use was made with other settings. The stub backend only replays, so there a
+    video that has a set keeps it unless ``analysis``'s own is cached."""
+    try:
+        in_use = _tracks_in_use(storage, sha)
+    except CacheError:
+        return False  # a broken default marker: _tracks says so
+    if in_use == analysis.key:
+        return False
+    if in_use is not None and config.model_backend() == "stub":
+        return storage.cache_path(sha, analysis.kind, analysis.key).exists()
+    return True
+
+
+def _outdated(storage: Storage, project: Project) -> bool:
+    """The project is analysed, but not with the app's current settings, so the UI offers to
+    analyse it again. False when the settings can't be read: the other routes say why."""
+    try:
+        analysis = vision_analysis(storage.root)
+    except (SettingsError, ValueError):
+        return False
+    clips = project.state().clips
+    if not clips:
+        return _needs_vision(storage, project.info.video.sha256, analysis)
+    segments = [project.info.clip(span.clip_id).segment for span in clips]
+    return any(_needs_vision(storage, s.sha256, analysis) for s in segments if s is not None)
+
+
+def _run_vision(
+    storage: Storage, project: Project, video: VideoRef, analysis: VisionAnalysis
+) -> None:
+    """Detect and track ``video`` (the project's, or a clip's segment) with ``analysis``, cache
+    it and make it the video's default."""
+    try:
         result = run_analysis(storage, video, analysis)
     except NoAnalysis as e:  # stub, nothing cached: never "no targets"
         raise HTTPException(status_code=503, detail=_NO_ANALYSIS) from e
@@ -735,16 +1194,17 @@ def _run_vision(storage: Storage, project: Project) -> None:
     except (VideoError, OSError) as e:
         logger.exception("reading the video of %s for analysis failed", project.id)
         raise HTTPException(status_code=500, detail="couldn't read this project's video") from e
-    if default_tracks_key(storage, video.sha256) is None:
-        # So a model comparison (CLI, bake-off) never leaves the app with unmarked sets to pick.
-        set_default_tracks(storage, video.sha256, result.key)
+    # The app reads the default: without this it would keep the old settings' set, and a model
+    # comparison (CLI, bake-off) would leave it unmarked sets to pick from.
+    set_default_tracks(storage, video.sha256, result.key)
 
 
 def _diarization(storage: Storage, project: Project) -> Diarization | None:
-    """The video's one cached diarization (F-32), or ``None``: never diarized, corrupt, or
-    several cached. Without it, an export with a speaker mute is refused (422), never guessed."""
+    """The project's diarization (F-32), or ``None``: never diarized, corrupt, several cached,
+    or clips reordered. Without it, an export with a speaker mute is refused (422), never
+    guessed."""
     try:
-        return cached_diarization(storage, project.info.video)
+        return project_diarization(storage, project)
     except ModuleError as exc:
         logger.warning("diarization for project %s can't be used: %s", project.id, exc)
         return None
@@ -761,14 +1221,16 @@ def create_export(project_id: str, storage: StorageDep) -> ExportReply:
         analysed, tracks = _tracks(storage, project)
         diarization = _diarization(storage, project)
         name = f"{new_id('export')}.mp4"
+        state = project.state()
+        video = _video(storage, project, state)
         try:
             result = export(
-                storage.video_path(project.info.video),
-                project.state(),
+                storage.video_path(video),
+                state,
                 tracks,
                 project.exports_dir / name,
                 noise_profile=lambda rate, layout: cached_noise_profile(
-                    storage, project.info.video, rate, layout
+                    storage, video, rate, layout
                 ),
                 diarization=diarization,
                 analysed=analysed,
@@ -783,8 +1245,11 @@ def create_export(project_id: str, storage: StorageDep) -> ExportReply:
             name=name,
             url=f"/api/projects/{project.id}/exports/{name}",
             duration=result.duration,
+            # Times in the exported file (on-screen time), where the user will look (bug 3).
             issues=[
-                f"{i.track_id}: {i.message} ({clock(i.first_seen)}–{clock(i.last_seen)})"
+                f"{i.track_id}: {i.message} "
+                f"({clock(state.source_to_output(i.first_seen))}–"
+                f"{clock(state.source_to_output(i.last_seen))})"
                 for i in result.issues
             ],
         )
@@ -808,15 +1273,20 @@ def get_export(project_id: str, name: str, storage: StorageDep) -> FileResponse:
 
 
 @router.get("/{project_id}/preview")
-def get_preview(project_id: str, storage: StorageDep) -> PreviewReply:
-    """The edit waiting for a go-ahead, shown as the state it would make. 404 if none waits.
+def get_preview(project_id: str, storage: StorageDep) -> PreviewReply | None:
+    """The edit waiting for a go-ahead, shown as the state it would make. ``null`` if none waits.
+
+    "Nothing waiting" is the usual answer (the UI asks after every request), so it is a 200 with
+    ``null``, not a 404 that every browser logs as an error. 404 still means no such project.
 
     Worked out again from the current timeline each time, so it never shows a stale picture.
     An edit that can't run any more (the timeline changed, or the saved plan is no good) is
     still answered, with ``problem`` set, so it can be seen and discarded.
     """
     project = _open(storage, project_id)
-    pending = _pending_or_404(project, clean_up=False)  # a GET changes no files
+    pending = _waiting(project, clean_up=False)  # a GET changes no files
+    if pending is None:
+        return None
     duration = _probe(storage, project).duration
     log = project.log()
     before = fold(log.ops)
@@ -920,9 +1390,27 @@ def reject_preview(project_id: str, storage: StorageDep) -> ChatReply:
 # --- Helpers --------------------------------------------------------------------------------
 
 
+def _video(storage: Storage, project: Project, state: TimelineState | None = None) -> VideoRef:
+    """The video to play and render: a multi-clip project's clips joined in their current order
+    (F-62 phase 2). Joining an order for the first time takes a while."""
+    try:
+        return project_video(storage, project, state)
+    except (JoinError, VideoError, OSError, StorageError) as e:
+        logger.exception("joining the clips of project %s failed", project.id)
+        raise HTTPException(status_code=500, detail="couldn't join this project's clips") from e
+
+
+def _transcript(storage: Storage, project: Project) -> Transcript:
+    transcript = project_transcript(
+        storage, project, backend=config.transcribe_backend(), compute=True
+    )
+    assert transcript is not None  # compute makes one or raises
+    return transcript
+
+
 def _probe(storage: Storage, project: Project) -> VideoInfo:
     try:
-        return probe(storage.video_path(project.info.video))
+        return probe(storage.video_path(_video(storage, project)))
     except (VideoError, OSError) as e:
         logger.exception("probing the video of project %s failed", project.id)
         raise HTTPException(status_code=500, detail="couldn't read this project's video") from e
@@ -936,7 +1424,7 @@ def _tracks(storage: Storage, project: Project) -> tuple[bool, list[Track]]:
     that can't be trusted is 503, not "none", so nothing renders without tracks it should have.
     """
     try:
-        cached = load_tracks(storage, project.info.video.sha256)
+        cached = detector_tracks(storage, project)
         drawn = project.user_tracks()
     except (CacheError, ValidationError) as e:
         logger.warning("tracks for project %s can't be used: %s", project.id, e)
@@ -953,7 +1441,7 @@ def _cached_frame_index(path: str) -> FrameIndex:
 
 def _frame_index(storage: Storage, project: Project) -> FrameIndex:
     try:
-        return _cached_frame_index(str(storage.video_path(project.info.video)))
+        return _cached_frame_index(str(storage.video_path(_video(storage, project))))
     except (VideoError, OSError, ValueError) as e:
         logger.exception("reading the frames of project %s failed", project.id)
         raise HTTPException(status_code=500, detail="couldn't read this project's video") from e
@@ -977,10 +1465,16 @@ def _review(
     )
 
 
-def _run(storage: Storage, project: Project, plan: Plan, request_id: str) -> ChatReply:
+def _run(
+    storage: Storage,
+    project: Project,
+    plan: Plan,
+    request_id: str,
+    selection: list[str] | None = None,
+) -> ChatReply:
     """Run a plan and say what happened. Only a plan whose ops were written is ``applied``."""
     try:
-        done = execute_request(storage, project, plan, request_id)
+        done = execute_request(storage, project, plan, request_id, selection=selection)
     except (PlanError, VideoError, OSError, ValueError) as e:
         # A missing video, an unreadable timeline, a failed write: not the user's fault.
         logger.exception("running %s on project %s failed", request_id, project.id)
@@ -1057,7 +1551,15 @@ def _plan_of(pending: PendingPreview) -> Plan:
 def _dry_run(storage: Storage, project: Project, pending: PendingPreview):
     plan = _plan_of(pending)
     try:
-        return execute_request(storage, project, plan, pending.request_id, commit=False), plan
+        done = execute_request(
+            storage,
+            project,
+            plan,
+            pending.request_id,
+            commit=False,
+            selection=pending.selection,
+        )
+        return done, plan
     except PlanError as e:  # e.g. a tool the toolbox no longer has
         logger.warning("the saved plan of %s is not valid now: %s", pending.request_id, e)
         raise PreviewProblem("the saved plan is no longer valid.") from e
@@ -1088,12 +1590,21 @@ def _problem_reply(
 
 
 def _propose(
-    storage: Storage, project: Project, plan: Plan, request_id: str, text: str
+    storage: Storage,
+    project: Project,
+    plan: Plan,
+    request_id: str,
+    text: str,
+    selection: list[str] | None = None,
 ) -> ChatReply:
     """Dry-run a heavy plan and keep it for a go-ahead. A plan a tool refuses is reported as
     ``not_applied`` right away, like any other, and leaves nothing waiting."""
     pending = PendingPreview(
-        request_id=request_id, text=text, plan=plan.model_dump(mode="json"), at=datetime.now(UTC)
+        request_id=request_id,
+        text=text,
+        plan=plan.model_dump(mode="json"),
+        at=datetime.now(UTC),
+        selection=selection,
     )
     try:
         done, _ = _dry_run(storage, project, pending)

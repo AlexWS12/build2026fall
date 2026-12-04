@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ApiClient } from '../api'
 import { ApiError } from '../api/client'
-import type { PreviewReply, ReviewReply, TargetRequest } from '../api/types'
+import type {
+  HistoryReply,
+  PreviewReply,
+  ProjectInfo,
+  ReviewReply,
+  Selection,
+  TargetRequest,
+} from '../api/types'
 import {
   initialSession,
   transition,
@@ -12,6 +19,7 @@ import {
   type Snapshot,
   type Sync,
 } from './session'
+import { loadSaved, storeSaved, toSaved } from './saved'
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -21,12 +29,24 @@ const HASH_PREFIX = '#/p/'
 const NOTHING_WAITING: PendingData = { pending: null, pendingError: null }
 
 export interface SessionCommands {
-  upload(file: File): Promise<void>
+  /** One file: a project on it. Several, in order: a multi-clip project, joined (F-62). */
+  upload(files: File[]): Promise<void>
+  /** Put a multi-clip project's clips in this order (clip ids). Edits move with their clips. */
+  reorderClips(order: string[]): Promise<void>
+  /** Add a clip at `index` (default: last) to a multi-clip project. */
+  addClip(file: File, index?: number): Promise<void>
+  /** Take a clip out of a multi-clip project, with its edits. */
+  removeClip(clipId: string): Promise<void>
   open(projectId: string): Promise<void>
+  /** Send a chat message, with what the user pointed at for it if anything (F-66). */
   send(text: string): Promise<void>
+  /** Point at something for the next chat message (F-66), or take it back with `null`. */
+  select(selection: Selection | null): void
   undo(): Promise<void>
   redo(): Promise<void>
   analyse(): Promise<void>
+  /** Read again whether the analysis matches Settings' vision thresholds (after a save). */
+  checkAnalysis(): Promise<void>
   exportVideo(): Promise<void>
   transcribe(): Promise<void>
   /** Apply the cut or keep that is waiting for a go-ahead. */
@@ -108,9 +128,55 @@ export function useSession(api: ApiClient): { session: Session; commands: Sessio
         messages,
         tracks: tracks.tracks,
         analysed: tracks.analysed,
+        outdated: tracks.outdated === true,
         ...review,
         ...pending,
         videoUrl: videoUrl(),
+      }
+    }
+
+    /** A joined video's address, named by its content, so a reorder never plays the old one
+     * from the browser's cache. */
+    const joinedUrl = (info: ProjectInfo) => {
+      const url = api.videoUrl(info.project_id)
+      return url && `${url}?v=${info.video.sha256.slice(0, 12)}`
+    }
+
+    /**
+     * Change a multi-clip project's clips (F-62 phase 2), then load it again: the video, the
+     * timeline and the tracks all moved. The player's address follows the clip order (App), so
+     * the new order is never played from the browser's cache. Each clip is analysed on its own,
+     * so only a clip that's new needs analysing; the server answers from its cache for the rest.
+     */
+    const changeClips = async (label: string, failed: string, change: (id: string) => Promise<unknown>) => {
+      const id = projectId()
+      if (id === null) return
+      if (!dispatch({ type: 'open_started', label })) return
+      let loaded: Snapshot
+      try {
+        await change(id)
+        loaded = await snapshot(id, () => api.videoUrl(id))
+      } catch (error) {
+        dispatch({ type: 'open_failed', message: `${failed}: ${errorText(error)}` })
+        // The project is still there as it was: open it again rather than leave nothing open.
+        const again = await snapshot(id, () => api.videoUrl(id)).catch(() => null)
+        if (again && dispatch({ type: 'open_started', label: 'Opening the project…' })) {
+          dispatch({ type: 'open_succeeded', snapshot: again })
+        }
+        return
+      }
+      dispatch({ type: 'open_succeeded', snapshot: loaded })
+      if (!loaded.analysed) await analyse(true)
+    }
+
+    /** Undo or redo: the timeline and history, and the tracks when the clips may have moved. */
+    const afterHistory = async (id: string, history: HistoryReply): Promise<SessionEvent> => {
+      const [timeline, review] = await Promise.all([api.getState(id), reviewOf(id)])
+      const tracks = timeline.clips?.length ? (await api.getTracks(id)).tracks : undefined
+      return {
+        type: 'history_settled',
+        sync: { history, timeline, ...review, ...NOTHING_WAITING },
+        tracks,
       }
     }
 
@@ -139,18 +205,26 @@ export function useSession(api: ApiClient): { session: Session; commands: Sessio
           if (!(afterUpload && error instanceof ApiError && error.status === 503)) throw error
           quiet = true
         }
-        const [{ analysed, tracks }, review] = await Promise.all([api.getTracks(id), reviewOf(id)])
-        return { type: 'analysis_settled', analysed, tracks, quiet, ...review }
+        const [{ analysed, outdated, tracks }, review] = await Promise.all([
+          api.getTracks(id),
+          reviewOf(id),
+        ])
+        return { type: 'analysis_settled', analysed, outdated, tracks, quiet, ...review }
       })
 
     return {
-      async upload(file) {
-        if (!dispatch({ type: 'open_started', label: `Uploading ${file.name}…` })) return
+      async upload(files) {
+        if (files.length === 0) return
+        const label = files.length === 1 ? files[0].name : `${files.length} clips`
+        if (!dispatch({ type: 'open_started', label: `Uploading ${label}…` })) return
         let loaded: Snapshot
         try {
-          const created = await api.createProject(file)
-          // The player plays the local file: no need to download what was just uploaded.
-          loaded = await snapshot(created.project_id, () => URL.createObjectURL(file))
+          const created = await api.createProject(files)
+          // One file: the player plays it locally, no need to download what was just uploaded.
+          // Several were joined on the server, so the player plays the joined video from there.
+          loaded = await snapshot(created.project_id, () =>
+            files.length === 1 ? URL.createObjectURL(files[0]) : joinedUrl(created),
+          )
         } catch (error) {
           dispatch({ type: 'open_failed', message: `Upload failed: ${errorText(error)}` })
           return
@@ -159,32 +233,59 @@ export function useSession(api: ApiClient): { session: Session; commands: Sessio
         // A new video gets analysed right away, so "blur the person in red" has people to look at.
         if (!loaded.analysed) await analyse(true)
       },
+      reorderClips: (order) =>
+        changeClips('Joining the clips in the new order…', "Couldn't reorder the clips", (id) =>
+          api.reorderClips(id, order),
+        ),
+      addClip: (file, index) =>
+        changeClips(`Adding ${file.name}…`, "Couldn't add the clip", (id) =>
+          api.addClip(id, file, index),
+        ),
+      removeClip: (clipId) =>
+        changeClips('Taking the clip out…', "Couldn't remove the clip", (id) =>
+          api.removeClip(id, clipId),
+        ),
       async open(id) {
         if (!dispatch({ type: 'open_started', label: 'Opening the project…' })) return
+        const saved = loadSaved(id)
         try {
           const loaded = await snapshot(id, () => api.videoUrl(id))
-          dispatch({ type: 'open_succeeded', snapshot: loaded })
+          dispatch({ type: 'open_succeeded', snapshot: { ...loaded, saved } })
         } catch (error) {
           dispatch({ type: 'open_failed', message: `Couldn't open the project: ${errorText(error)}` })
+          return
+        }
+        // The transcript was made in an earlier visit, so the server has it cached: show it
+        // again. If that fails, say nothing; the Transcribe button is still there.
+        if (saved?.transcribed) {
+          if (!dispatch({ type: 'transcript_started' })) return
+          try {
+            dispatch({ type: 'transcript_settled', transcript: await api.transcribe(id) })
+          } catch (error) {
+            dispatch({ type: 'activity_failed', message: errorText(error), quiet: true })
+          }
         }
       },
-      send: (text) =>
-        run({ type: 'request_started', text }, async (id) => {
-          const reply = await api.sendRequest(id, text)
-          return { type: 'request_settled', reply, sync: await sync(id) }
-        }),
-      undo: () =>
-        run({ type: 'undo_started' }, async (id) => {
-          const history = await api.undo(id)
-          const [timeline, review] = await Promise.all([api.getState(id), reviewOf(id)])
-          return { type: 'history_settled', sync: { history, timeline, ...review, ...NOTHING_WAITING } }
-        }),
-      redo: () =>
-        run({ type: 'redo_started' }, async (id) => {
-          const history = await api.redo(id)
-          const [timeline, review] = await Promise.all([api.getState(id), reviewOf(id)])
-          return { type: 'history_settled', sync: { history, timeline, ...review, ...NOTHING_WAITING } }
-        }),
+      send: (text) => {
+        const now = current.current
+        const selection = now.status === 'open' ? now.project.selection : null
+        return run({ type: 'request_started', text }, async (id) => {
+          if (!selection) {
+            const reply = await api.sendRequest(id, text)
+            return { type: 'request_settled', reply, sync: await sync(id) }
+          }
+          const reply = await api.sendRequest(id, text, selection)
+          // A box followed for this request is a new hand-drawn track: the player needs it to
+          // draw the mask.
+          const [synced, read] = await Promise.all([sync(id), api.getTracks(id)])
+          return { type: 'request_settled', reply, sync: synced, tracks: read.tracks }
+        })
+      },
+      select(selection) {
+        dispatch({ type: 'selection_set', selection })
+      },
+      undo: () => run({ type: 'undo_started' }, async (id) => afterHistory(id, await api.undo(id))),
+      redo: () => run({ type: 'redo_started' }, async (id) => afterHistory(id, await api.redo(id))),
       removeMasks: (trackIds, label) =>
         run({ type: 'remove_started', label }, async (id) => {
           const history = await api.removeMasks(id, trackIds)
@@ -192,6 +293,17 @@ export function useSession(api: ApiClient): { session: Session; commands: Sessio
           return { type: 'remove_settled', sync: { history, timeline, ...review, ...NOTHING_WAITING } }
         }),
       analyse: () => analyse(false),
+      async checkAnalysis() {
+        const id = projectId()
+        if (!id) return
+        try {
+          const { outdated } = await api.getTracks(id)
+          // Another project may have opened meanwhile: this answer is about the old one.
+          if (projectId() === id) dispatch({ type: 'analysis_checked', outdated: outdated === true })
+        } catch {
+          // Only a hint for the header: the next load or analysis reads it again.
+        }
+      },
       exportVideo: () =>
         run({ type: 'export_started' }, async (id) => ({
           type: 'export_settled',
@@ -273,6 +385,14 @@ export function useSession(api: ApiClient): { session: Session; commands: Sessio
     if (!videoUrl?.startsWith('blob:')) return
     return () => URL.revokeObjectURL(videoUrl)
   }, [videoUrl])
+
+  // What the server doesn't keep (notes, the export link, the transcript being shown) is kept in
+  // this browser, so a reload brings it back. Only for projects a reload can reopen.
+  const saveable = project !== null && openId !== null && !!api.videoUrl(openId)
+  useEffect(() => {
+    if (!saveable || project === null || openId === null) return
+    storeSaved(openId, toSaved(project, loadSaved(openId)))
+  }, [saveable, project, openId])
 
   // A project the server can serve again is kept in the address, so a reload reopens it.
   useEffect(() => {

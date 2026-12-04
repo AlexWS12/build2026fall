@@ -1,6 +1,6 @@
 import type { PreviewReply } from '../api/types'
 import styles from './PreviewBar.module.css'
-import { formatTime } from './timeline'
+import { formatAt } from './timeline'
 
 /**
  * A cut or keep waiting for a go-ahead (F-44). The player and the timeline already show the
@@ -37,8 +37,8 @@ export function PreviewBar({
           <>
             <strong>Previewing: nothing is applied yet.</strong>{' '}
             <span className={styles.numbers}>
-              {formatTime(preview.duration_before)} → {formatTime(preview.duration_after)}
-              {removed > 0 && ` (${formatTime(removed)} removed)`}
+              {formatAt(preview.duration_before)} → {formatAt(preview.duration_after)}
+              {removed > 0 && ` (${formatAt(removed)} removed)`}
             </span>
           </>
         )}

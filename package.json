@@ -5,7 +5,7 @@
   "scripts": {
     "postinstall": "cd frontend && npm install",
     "dev": "concurrently --kill-others-on-fail --names backend,frontend --prefix-colors blue,magenta \"npm:dev:backend\" \"npm:dev:frontend\"",
-    "dev:backend": "uv run --directory backend uvicorn vibe.api.app:app --reload --port 8000",
+    "dev:backend": "node scripts/dev-backend.mjs",
     "dev:frontend": "npm --prefix frontend run dev",
     "test": "npm run test:backend && npm run test:frontend",
     "test:backend": "uv run --directory backend pytest",

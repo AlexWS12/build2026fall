@@ -35,7 +35,7 @@
           "projects"
         ],
         "summary": "Create Project",
-        "description": "Upload a video and create a project on it. Files that aren't a readable video get 400.",
+        "description": "Upload a video and create a project on it. Files that aren't a readable video get 400.\n\nSeveral ``file`` parts, in order, make a multi-clip project (F-62): the clips (videos or\nphotos) are joined into one video, which every edit then refers to, and ``clips`` says where\neach one is. A photo among them stays on screen for a few seconds.",
         "operationId": "create_project_api_projects_post",
         "requestBody": {
           "content": {
@@ -112,6 +112,91 @@
             }
           }
         }
+      },
+      "patch": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Rename Project",
+        "description": "Give the project a new name. Nothing else about it changes.",
+        "operationId": "rename_project_api_projects__project_id__patch",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProjectRename"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectInfo"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Delete Project",
+        "description": "Delete the project: its timeline, chat and exports. There is no undo for this.\n\nThe source video and its analysis stay, since they are shared by content hash. A project\nbusy with a request is 409.",
+        "operationId": "delete_project_api_projects__project_id__delete",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/projects/{project_id}/video": {
@@ -120,7 +205,7 @@
           "projects"
         ],
         "summary": "Get Video",
-        "description": "The source video as uploaded. Supports HTTP Range, so a ``<video>`` element can seek.",
+        "description": "The source video as uploaded. Supports HTTP Range, so a ``<video>`` element can seek.\n\nA multi-clip project's is its clips joined in their current order (F-62 phase 2).",
         "operationId": "get_video_api_projects__project_id__video_get",
         "parameters": [
           {
@@ -153,13 +238,169 @@
         }
       }
     },
+    "/api/projects/{project_id}/clips": {
+      "put": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Reorder Clips",
+        "description": "Put a multi-clip project's clips in a new order (F-62), before or after edits.\n\nWritten as ``move_clip`` ops in one request, so undo puts the old order back, and every edit\nmoves with its clip (D-032). The clips are joined in the new order now, which takes a while.",
+        "operationId": "reorder_clips_api_projects__project_id__clips_put",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClipOrder"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Add Clip",
+        "description": "Add a clip (a video or a photo) to a multi-clip project at ``index`` (default: last).\n\nIt's fitted to the project's frame size and rate like the others, and comes in unedited.\nAn ``add_clip`` op, so undo takes it out again. A project made of one video can't take more\nclips yet (that needs its video kept as a clip too): 400.",
+        "operationId": "add_clip_api_projects__project_id__clips_post",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_add_clip_api_projects__project_id__clips_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/clips/{clip_id}": {
+      "delete": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Remove Clip",
+        "description": "Take a clip out of a multi-clip project, with every edit on it. A ``remove_clip`` op:\nundo brings the clip and its edits back. A project keeps one clip at least (400).",
+        "operationId": "remove_clip_api_projects__project_id__clips__clip_id__delete",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "clip_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Clip Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/projects/{project_id}/requests": {
       "post": {
         "tags": [
           "projects"
         ],
         "summary": "Send Request",
-        "description": "Plan a chat request, run the plan, and reply. 409 if the project is already handling one.\n\n``applied`` means every op of the plan is in the timeline. A step the toolbox refuses gives\n``not_applied`` and writes nothing.",
+        "description": "Plan a chat request, run the plan, and reply. 409 if the project is already handling one.\n\n``applied`` means every op of the plan is in the timeline. A step the toolbox refuses gives\n``not_applied`` and writes nothing. The templates plan first; what they can't read goes to\nthe planner LLM chosen in Settings. If that model can't be used here (a cloud model without\nthe project's opt-in, no key), the reply says why instead of falling back quietly.",
         "operationId": "send_request_api_projects__project_id__requests_post",
         "parameters": [
           {
@@ -751,7 +992,7 @@
           "projects"
         ],
         "summary": "Analyse",
-        "description": "Make sure the video has a vision analysis (F-10). 503 when this server can't provide one.\n\nA cached analysis is answered as it is. Otherwise the detectors in ``VIBE_VISION_DETECTORS``\nrun through F-08's backend: ``stub`` only replays the cache, ``local`` runs them here and\n``remote`` on the model server. Running them can take a while; the project is busy (409)\nuntil it's done. A video that can't be analysed is 503, never an empty result.\n\nWhen a model comparison left several track sets and none is the default, this runs (or\nreplays) the app's own detectors and makes that set the default, instead of guessing.",
+        "description": "Make sure the video has a vision analysis (F-10). 503 when this server can't provide one.\n\nA video whose track set in use was made with the app's current settings (Settings'\nvision thresholds, ``VIBE_VISION_DETECTORS``) is answered as it is. Otherwise the app's\nanalysis runs through F-08's backend: ``stub`` only replays the cache, ``local`` runs it\nhere and ``remote`` on the model server. Running it can take a while; the project is busy\n(409) until it's done. A video that can't be analysed is 503, never an empty result.\n\nThe set it makes (or replays) becomes the video's default, so after the settings change,\nthis is how a video gets analysed again. It also settles a model comparison that left\nseveral sets and no default, instead of guessing.",
         "operationId": "analyse_api_projects__project_id__analysis_post",
         "parameters": [
           {
@@ -885,7 +1126,7 @@
           "projects"
         ],
         "summary": "Get Preview",
-        "description": "The edit waiting for a go-ahead, shown as the state it would make. 404 if none waits.\n\nWorked out again from the current timeline each time, so it never shows a stale picture.\nAn edit that can't run any more (the timeline changed, or the saved plan is no good) is\nstill answered, with ``problem`` set, so it can be seen and discarded.",
+        "description": "The edit waiting for a go-ahead, shown as the state it would make. ``null`` if none waits.\n\n\"Nothing waiting\" is the usual answer (the UI asks after every request), so it is a 200 with\n``null``, not a 404 that every browser logs as an error. 404 still means no such project.\n\nWorked out again from the current timeline each time, so it never shows a stale picture.\nAn edit that can't run any more (the timeline changed, or the saved plan is no good) is\nstill answered, with ``problem`` set, so it can be seen and discarded.",
         "operationId": "get_preview_api_projects__project_id__preview_get",
         "parameters": [
           {
@@ -904,7 +1145,15 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PreviewReply"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/PreviewReply"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Response Get Preview Api Projects  Project Id  Preview Get"
                 }
               }
             }
@@ -1114,6 +1363,160 @@
         }
       }
     },
+    "/api/settings": {
+      "get": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Get Settings",
+        "operationId": "get_settings_api_settings_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsReply"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Put Settings",
+        "description": "Save the Settings page. The change is checked first by building the planner and the judge\nwith it (no network call); a choice that can't work (unknown model, no key, no SDK, a bad\nURL, a value the environment sets) is a 422 with the reason, and nothing is saved.\n\nA cloud model is checked as if allowed: whether a project may use it is that project's\nopt-in (``PUT /api/projects/{id}/cloud``), checked on every request.",
+        "operationId": "put_settings_api_settings_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SettingsUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsReply"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/cloud": {
+      "get": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Get Cloud",
+        "operationId": "get_cloud_api_projects__project_id__cloud_get",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudReply"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Put Cloud",
+        "description": "Allow or stop cloud models in this project (D-017: off by default). Allowing means the\nproject's requests and transcript text may go to the chosen planner's provider, and crops of\nits people to a cloud description judge. Only for footage whose recorded consent covers it.",
+        "operationId": "put_cloud_api_projects__project_id__cloud_put",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CloudUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudReply"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/health": {
       "get": {
         "summary": "Health",
@@ -1212,11 +1615,40 @@
         ],
         "title": "AudioFilterSpan"
       },
-      "Body_create_project_api_projects_post": {
+      "Body_add_clip_api_projects__project_id__clips_post": {
         "properties": {
           "file": {
             "type": "string",
             "contentMediaType": "application/octet-stream",
+            "title": "File"
+          },
+          "index": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Index"
+          }
+        },
+        "type": "object",
+        "required": [
+          "file"
+        ],
+        "title": "Body_add_clip_api_projects__project_id__clips_post"
+      },
+      "Body_create_project_api_projects_post": {
+        "properties": {
+          "file": {
+            "items": {
+              "type": "string",
+              "contentMediaType": "application/octet-stream"
+            },
+            "type": "array",
             "title": "File"
           }
         },
@@ -1335,6 +1767,17 @@
             "pattern": "\\S",
             "title": "Text",
             "description": "The user's chat message."
+          },
+          "selection": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PointedAt"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the user pointed at with this message (F-66): 'blur this' masks it. A box no target fills is followed through the clip first, like the targets route."
           }
         },
         "additionalProperties": false,
@@ -1343,6 +1786,142 @@
           "text"
         ],
         "title": "ChatRequest"
+      },
+      "ClipOrder": {
+        "properties": {
+          "order": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Order",
+            "description": "Every clip id in play, once, in the new order."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "order"
+        ],
+        "title": "ClipOrder"
+      },
+      "ClipRef": {
+        "properties": {
+          "clip_id": {
+            "type": "string",
+            "title": "Clip Id"
+          },
+          "video": {
+            "$ref": "#/components/schemas/VideoRef",
+            "description": "The clip as uploaded (a photo: its one-frame video), stored by hash."
+          },
+          "start": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Start",
+            "description": "Seconds into the project's first joined video. 0 for an added clip."
+          },
+          "duration": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Duration",
+            "description": "Seconds it lasts in the project's video."
+          },
+          "photo": {
+            "type": "boolean",
+            "title": "Photo",
+            "description": "A photo, shown for a few seconds.",
+            "default": false
+          },
+          "segment": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VideoRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The clip alone at the project's frame size and rate, as it plays in any join: what is analysed (phase 2). Made when first needed."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "video",
+          "start",
+          "duration"
+        ],
+        "title": "ClipRef",
+        "description": "One clip of a multi-clip project (F-62), and where it sat when the project was made.\n\nWhere it plays now is the timeline's business: ``TimelineState.clips`` (phase 2, D-032)."
+      },
+      "ClipSpan": {
+        "properties": {
+          "clip_id": {
+            "type": "string",
+            "title": "Clip Id"
+          },
+          "start": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Start"
+          },
+          "end": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "End"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "clip_id",
+          "start",
+          "end"
+        ],
+        "title": "ClipSpan",
+        "description": "Where one clip of a multi-clip project plays in project time (F-62), end excluded."
+      },
+      "CloudReply": {
+        "properties": {
+          "allowed": {
+            "type": "boolean",
+            "title": "Allowed",
+            "description": "Cloud models may be used in this project: requests, transcript text and crops of people may go to the chosen model's provider (D-017)."
+          },
+          "allowed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Allowed At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "allowed"
+        ],
+        "title": "CloudReply"
+      },
+      "CloudUpdate": {
+        "properties": {
+          "allowed": {
+            "type": "boolean",
+            "title": "Allowed"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "allowed"
+        ],
+        "title": "CloudUpdate"
       },
       "Effect": {
         "properties": {
@@ -1551,6 +2130,47 @@
         ],
         "title": "HistoryReply"
       },
+      "KeyStatus": {
+        "properties": {
+          "set": {
+            "type": "boolean",
+            "title": "Set"
+          },
+          "hint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hint",
+            "description": "The key's last four characters, e.g. '…a1b2'."
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "settings",
+                  "environment"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "set"
+        ],
+        "title": "KeyStatus"
+      },
       "Keyframe": {
         "properties": {
           "t": {
@@ -1648,6 +2268,43 @@
         ],
         "title": "MaskSpan"
       },
+      "ModelOption": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id",
+            "description": "What to save: a planner model id, or a judge model name."
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "provider": {
+            "type": "string",
+            "enum": [
+              "anthropic",
+              "openai",
+              "gemini",
+              "local"
+            ],
+            "title": "Provider"
+          },
+          "cloud": {
+            "type": "boolean",
+            "title": "Cloud",
+            "description": "Sends data to the provider: needs the project's opt-in."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "label",
+          "provider",
+          "cloud"
+        ],
+        "title": "ModelOption"
+      },
       "MuteSpan": {
         "properties": {
           "start": {
@@ -1697,6 +2354,73 @@
           "speaker"
         ],
         "title": "MuteSpan"
+      },
+      "PointedAt": {
+        "properties": {
+          "t": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "T",
+            "description": "Source time of the frame the user clicked or drew on."
+          },
+          "point": {
+            "anyOf": [
+              {
+                "prefixItems": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ],
+                "type": "array",
+                "maxItems": 2,
+                "minItems": 2
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Point",
+            "description": "A click, normalized [x, y]: the target under it."
+          },
+          "box": {
+            "anyOf": [
+              {
+                "prefixItems": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ],
+                "type": "array",
+                "maxItems": 4,
+                "minItems": 4
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Box",
+            "description": "A drawn box, normalized [x1, y1, x2, y2]: what's in it."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "t"
+        ],
+        "title": "PointedAt",
+        "description": "A click or a drawn box on one frame: the F-14 target route and a chat request's\nselection (F-66) both take it."
       },
       "PreviewReply": {
         "properties": {
@@ -1829,7 +2553,24 @@
             "title": "Created At"
           },
           "video": {
-            "$ref": "#/components/schemas/VideoRef"
+            "$ref": "#/components/schemas/VideoRef",
+            "description": "The video every edit refers to. In a multi-clip project, the clips joined."
+          },
+          "clips": {
+            "items": {
+              "$ref": "#/components/schemas/ClipRef"
+            },
+            "type": "array",
+            "title": "Clips",
+            "description": "A multi-clip project's clips in the order it was made with (F-62), which is the order of `video`. Empty: one clip, `video`. The current order is the timeline's."
+          },
+          "added_clips": {
+            "items": {
+              "$ref": "#/components/schemas/ClipRef"
+            },
+            "type": "array",
+            "title": "Added Clips",
+            "description": "Clips added after the project was made (F-62 phase 2), oldest first."
           }
         },
         "additionalProperties": false,
@@ -1841,6 +2582,23 @@
           "video"
         ],
         "title": "ProjectInfo"
+      },
+      "ProjectRename": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name",
+            "description": "The new display name."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "ProjectRename"
       },
       "RemoveMasksBody": {
         "properties": {
@@ -2095,6 +2853,203 @@
         "title": "Segment",
         "description": "Same field names as F-09's ``SpeechSegment``; ``speaker`` comes with F-32."
       },
+      "Setting": {
+        "properties": {
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "settings",
+                  "environment"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source",
+            "description": "Saved on this page, or set in the environment the server started with (then it can't be changed here). Null when unset."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "value",
+          "source"
+        ],
+        "title": "Setting"
+      },
+      "SettingsReply": {
+        "properties": {
+          "planner": {
+            "$ref": "#/components/schemas/Setting",
+            "description": "Planner model id; null means templates only."
+          },
+          "planner_options": {
+            "items": {
+              "$ref": "#/components/schemas/ModelOption"
+            },
+            "type": "array",
+            "title": "Planner Options"
+          },
+          "judge": {
+            "$ref": "#/components/schemas/Setting",
+            "description": "Description judge model; null means none chosen."
+          },
+          "judge_options": {
+            "items": {
+              "$ref": "#/components/schemas/ModelOption"
+            },
+            "type": "array",
+            "title": "Judge Options"
+          },
+          "ollama_url": {
+            "$ref": "#/components/schemas/Setting",
+            "description": "The Ollama server for local models."
+          },
+          "local_models_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Local Models Error",
+            "description": "Why the Ollama server's models couldn't be listed, when they couldn't."
+          },
+          "keys": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/KeyStatus"
+            },
+            "propertyNames": {
+              "enum": [
+                "anthropic",
+                "openai",
+                "gemini"
+              ]
+            },
+            "type": "object",
+            "title": "Keys"
+          },
+          "model_backend": {
+            "type": "string",
+            "enum": [
+              "stub",
+              "local",
+              "remote"
+            ],
+            "title": "Model Backend",
+            "description": "VIBE_BACKEND: with 'stub' the judge is the colour stub, whatever is chosen."
+          },
+          "vision": {
+            "$ref": "#/components/schemas/VisionReply",
+            "description": "The thresholds the next analysis runs with. Changing one means analysing each video again (POST .../analysis); until then it keeps the boxes it has."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "planner",
+          "planner_options",
+          "judge",
+          "judge_options",
+          "ollama_url",
+          "keys",
+          "model_backend",
+          "vision"
+        ],
+        "title": "SettingsReply"
+      },
+      "SettingsUpdate": {
+        "properties": {
+          "planner": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Planner",
+            "description": "Planner model id; null for templates only."
+          },
+          "judge": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Judge",
+            "description": "Description judge model; null for none."
+          },
+          "ollama_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ollama Url",
+            "description": "Null for the default server."
+          },
+          "keys": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "propertyNames": {
+              "enum": [
+                "anthropic",
+                "openai",
+                "gemini"
+              ]
+            },
+            "type": "object",
+            "title": "Keys",
+            "description": "Keys to change: a key saves it, an empty string removes it, null or missing keeps it."
+          },
+          "vision": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VisionSettings"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The vision thresholds: null or missing keeps them; a null field inside goes back to its default."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "SettingsUpdate"
+      },
       "Span": {
         "properties": {
           "start": {
@@ -2281,7 +3236,7 @@
               }
             ],
             "title": "Point",
-            "description": "A click, normalized [x, y]: mask the target under it."
+            "description": "A click, normalized [x, y]: the target under it."
           },
           "box": {
             "anyOf": [
@@ -2309,7 +3264,7 @@
               }
             ],
             "title": "Box",
-            "description": "A drawn box, normalized [x1, y1, x2, y2]: mask what's in it."
+            "description": "A drawn box, normalized [x1, y1, x2, y2]: what's in it."
           },
           "effect": {
             "type": "string",
@@ -2336,7 +3291,8 @@
         "required": [
           "t"
         ],
-        "title": "TargetRequest"
+        "title": "TargetRequest",
+        "description": "A click (``point``) or drawn box (``box``) to mask now, with its effect."
       },
       "TimeRange": {
         "properties": {
@@ -2433,6 +3389,14 @@
             "type": "object",
             "title": "Rule Provenance",
             "description": "Per active rule id: the op and request that added it."
+          },
+          "clips": {
+            "items": {
+              "$ref": "#/components/schemas/ClipSpan"
+            },
+            "type": "array",
+            "title": "Clips",
+            "description": "A multi-clip project's clips in their current order, in project time (F-62). Empty: the project is one video. Every time in this state is project time."
           }
         },
         "additionalProperties": false,
@@ -2494,6 +3458,12 @@
           "analysed": {
             "type": "boolean",
             "title": "Analysed"
+          },
+          "outdated": {
+            "type": "boolean",
+            "title": "Outdated",
+            "description": "Analysed, but with other vision settings than the ones in Settings now (or a model comparison's): POST .../analysis runs it again with the current ones.",
+            "default": false
           },
           "tracks": {
             "items": {
@@ -2671,6 +3641,128 @@
           "has_audio"
         ],
         "title": "VideoSummary"
+      },
+      "VisionNumbers": {
+        "properties": {
+          "face_threshold": {
+            "type": "number",
+            "title": "Face Threshold",
+            "description": "YuNet's score threshold."
+          },
+          "face_grow": {
+            "type": "number",
+            "title": "Face Grow",
+            "description": "How much each YuNet box is grown around its centre."
+          },
+          "min_conf": {
+            "type": "number",
+            "title": "Min Conf",
+            "description": "The tracker drops people and objects below this."
+          },
+          "uncertain_below": {
+            "type": "number",
+            "title": "Uncertain Below",
+            "description": "Boxes under this are kept as uncertain."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "face_threshold",
+          "face_grow",
+          "min_conf",
+          "uncertain_below"
+        ],
+        "title": "VisionNumbers"
+      },
+      "VisionReply": {
+        "properties": {
+          "values": {
+            "$ref": "#/components/schemas/VisionNumbers",
+            "description": "In use: saved here, else the defaults."
+          },
+          "defaults": {
+            "$ref": "#/components/schemas/VisionNumbers",
+            "description": "D-022's tested values."
+          },
+          "detectors_from_env": {
+            "type": "boolean",
+            "title": "Detectors From Env",
+            "description": "VIBE_VISION_DETECTORS is set, so it names the detectors and the face settings don't apply; the tracker settings still do."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "values",
+          "defaults",
+          "detectors_from_env"
+        ],
+        "title": "VisionReply"
+      },
+      "VisionSettings": {
+        "properties": {
+          "face_threshold": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 0.95,
+                "minimum": 0.05
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Face Threshold",
+            "description": "YuNet's score threshold: weaker faces are dropped."
+          },
+          "face_grow": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 4.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Face Grow",
+            "description": "How much each YuNet box is grown, to cover the head."
+          },
+          "min_conf": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min Conf",
+            "description": "The tracker drops people and objects below this."
+          },
+          "uncertain_below": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uncertain Below",
+            "description": "Boxes under this are kept as uncertain (padded, reviewed)."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "VisionSettings",
+        "description": "The thresholds the app's vision analysis runs with (D-022's defaults when unset).\n\nEach one is part of the analysis's cache key, so changing one means analysing again: the\ntracks made with the old values are never reused for the new ones."
       },
       "Word": {
         "properties": {

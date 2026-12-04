@@ -2,9 +2,12 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  padding: 5px 11px;
+  height: 30px;
+  box-sizing: border-box;
+  padding: 0 12px;
   border: 1px solid var(--border);
   border-radius: 999px;
+  background: var(--surface);
   font-size: 0.83rem;
   color: var(--muted);
   white-space: nowrap;
@@ -18,15 +21,42 @@
   background: var(--faint);
 }
 
+.ok {
+  border-color: rgb(61 220 151 / 0.22);
+  background: rgb(61 220 151 / 0.07);
+  color: #bff5da;
+}
+
 .ok::before {
   background: var(--ok);
+  box-shadow: 0 0 8px var(--ok);
 }
 
 .down {
-  border-color: var(--danger);
+  border-color: rgb(255 138 127 / 0.5);
+  background: rgb(255 111 97 / 0.08);
   color: var(--danger);
 }
 
 .down::before {
   background: var(--danger);
+  box-shadow: 0 0 8px var(--danger);
+}
+
+/* Below 1280 px wide the header can't fit every label on one row (bug C): while the backend
+   answers, the badge is just its dot. "unreachable" always shows in full. */
+@media (max-width: 1279px) {
+  .badge:not(.down) {
+    padding: 0 10px;
+    gap: 0;
+  }
+
+  .badge:not(.down) .text {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
 }

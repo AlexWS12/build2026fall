@@ -1,5 +1,6 @@
 """Time phrases resolved against the video's length (F-12): "first half", "the last third",
-"first 2 minutes", "after 0:30", "before 1:00", "between 0:10 and 0:40".
+"first 2 minutes", "after 0:30", "before 1:00", "between 0:10 and 0:40"; and, in a
+multi-clip project (F-62), against its clips: "the second clip", "clip 3", "the last clip".
 
 ``resolve_range`` is a pure function, so the planner, the API and the UI can all use it. The
 ``resolve_time`` tool runs on it. It returns the contract's ``TimeRange`` (source seconds, end
@@ -8,6 +9,7 @@ excluded, ``end=None`` = until the end of the video) and checks it fits inside t
 
 import math
 import re
+from collections.abc import Sequence
 
 from vibe.contract import TimeRange
 from vibe.toolbox.spec import ToolError
@@ -15,11 +17,13 @@ from vibe.toolbox.timecodes import (
     AFTER,
     BEFORE,
     BETWEEN,
+    CLIP,
     FRACTION,
     LEADING_WORDS,
     SPAN,
     TS,
     TimeParseError,
+    clip_number,
     is_bare_number,
     parse_timestamp,
 )
@@ -50,8 +54,14 @@ _PARTS = {
 """(from, to, parts) for each ``FRACTION``: "the middle third" is 1/3 to 2/3."""
 
 
-def resolve_range(phrase: str, duration: float) -> TimeRange:
+def resolve_range(
+    phrase: str, duration: float, clips: Sequence[tuple[float, float]] | None = None
+) -> TimeRange:
     """The range ``phrase`` means in a video ``duration`` seconds long.
+
+    ``clips``: a multi-clip project's clips as ``(start, end)`` in the same time as
+    ``duration``, in order, for "the second clip". A clip that was cut away entirely has
+    ``start == end``. ``None`` or empty: the video is one clip, and a clip phrase is refused.
 
     Ranges that reach the end of the video have ``end=None``. Raises ``TimeRangeError`` if the
     duration isn't a positive number, the phrase isn't one of the forms above, a number has
@@ -65,6 +75,8 @@ def resolve_range(phrase: str, duration: float) -> TimeRange:
     text = LEADING_WORDS.sub("", re.sub(r"\s+", " ", phrase.strip().lower()))
     text = re.sub(r"^the ", "", text)
 
+    if match := CLIP.fullmatch(text):
+        return _clip(phrase, clip_number(match), duration, clips)
     if match := FRACTION.fullmatch(text):
         lo, hi, n = _PARTS[match.group(1)]
         return _range(duration * lo / n, None if hi == n else duration * hi / n, duration)
@@ -85,6 +97,28 @@ def resolve_range(phrase: str, duration: float) -> TimeRange:
     if match := BETWEEN.fullmatch(text) or SPAN.fullmatch(text):
         return _range(_seconds(match.group(1)), _seconds(match.group(2)), duration)
     raise TimeRangeError(f"can't resolve {phrase!r}")
+
+
+def _clip(
+    phrase: str,
+    number: int | None,
+    duration: float,
+    clips: Sequence[tuple[float, float]] | None,
+) -> TimeRange:
+    """Clip ``number`` (from 1; ``None`` = the last one) as a range."""
+    if not clips:
+        raise TimeRangeError(
+            f"{phrase!r}: this video is one clip. Give a time instead, like 'the first half' "
+            "or '0:10 to 0:20'."
+        )
+    if number is None:
+        number = len(clips)
+    if not 1 <= number <= len(clips):
+        raise TimeRangeError(f"{phrase!r}: this project has {len(clips)} clips")
+    start, end = clips[number - 1]
+    if end - start <= 1e-6:
+        raise TimeRangeError(f"{phrase!r}: that clip was cut out, so nothing of it is left")
+    return _range(start, None if end >= duration - 1e-6 else end, duration)
 
 
 def check_range(r: TimeRange, duration: float) -> TimeRange:

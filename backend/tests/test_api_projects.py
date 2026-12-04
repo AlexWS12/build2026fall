@@ -18,7 +18,7 @@ from fastapi.testclient import TestClient
 
 from vibe.api import projects
 from vibe.api.app import app
-from vibe.contract import AddMask, AddRule, Effect, Rule, Track, Undo
+from vibe.contract import AddMask, AddRule, Cut, Effect, Rule, TimeRange, Track, Undo
 from vibe.modules.transcribe import Segment, Transcript, TranscriptAnalysis, Word
 from vibe.modules.vision import save_tracks
 from vibe.modules.vision.cache import default_tracks_key
@@ -524,7 +524,7 @@ def test_planner_failures_get_a_clear_error_and_write_nothing(
 ) -> None:
     project_id = upload(client, clip)["project_id"]
 
-    def fail(text: str) -> None:
+    def fail(text: str, llm: object = None, **kwargs: object) -> None:
         raise error
 
     monkeypatch.setattr(projects, "plan_request", fail)
@@ -554,7 +554,7 @@ def test_a_failure_while_running_the_plan_is_a_500_with_a_fixed_message(
 ) -> None:
     project_id = upload(client, long_clip)["project_id"]
 
-    def fail(*args: object) -> None:
+    def fail(*args: object, **kwargs: object) -> None:
         raise error
 
     monkeypatch.setattr(projects, "execute_request", fail)
@@ -751,6 +751,25 @@ def test_undo_all_the_way_back_then_a_new_edit_clears_redo(
     assert client.post(f"{base}/redo").status_code == 400
 
 
+def test_undo_and_redo_a_count_from_chat(client: TestClient, long_clip: Path) -> None:
+    project_id = upload(client, long_clip)["project_id"]
+    ask(client, project_id, "mute 0:01 to 0:02")
+    ask(client, project_id, "cut 0:03 to 0:04")
+    ask(client, project_id, "mute 0:05 to 0:06")
+    edited = get(client, project_id, "state")
+
+    reply = ask(client, project_id, "undo the last 2 edits")
+
+    assert reply["status"] == "applied" and "Undid the last 2 edits." in reply["reply"]
+    history = get(client, project_id, "history")
+    assert [r["status"] for r in history["requests"]] == ["applied", "undone", "undone"]
+
+    reply = ask(client, project_id, "redo everything")
+
+    assert "Brought back all 2 undone edits." in reply["reply"]
+    assert get(client, project_id, "state") == edited
+
+
 @pytest.mark.parametrize("action", ["undo", "redo"])
 def test_nothing_to_undo_or_redo_is_400_and_writes_nothing(
     client: TestClient, storage: Storage, long_clip: Path, action: str
@@ -813,7 +832,7 @@ def test_tracks_of_a_video_nobody_analysed(
     client: TestClient, storage: Storage, long_clip: Path
 ) -> None:
     project_id = upload(client, long_clip)["project_id"]
-    assert get(client, project_id, "tracks") == {"analysed": False, "tracks": []}
+    assert get(client, project_id, "tracks") == {"analysed": False, "outdated": False, "tracks": []}
 
     drawn = face("usr_1", source="user")
     storage.open_project(project_id).save_user_tracks([drawn])
@@ -1054,6 +1073,29 @@ def test_export_masks_with_the_cached_tracks_and_reports_what_it_had_to_guess(
     ]
 
 
+def test_export_spots_to_check_read_in_the_exported_file_s_time(
+    client: TestClient, storage: Storage, long_clip: Path
+) -> None:
+    """Bug 3: after a cut, a spot's times are where it is in the export, not in the source."""
+    project_id = upload(client, long_clip)["project_id"]
+    track_id = analysed(storage, project_id)  # one keyframe at 0 s: lost for the rest
+    storage.open_project(project_id).append(
+        AddMask(
+            request_id="r_whole",
+            source="agent",
+            targets=[track_id],
+            effect=Effect(type="blur"),
+        )
+    )
+    ask(client, project_id, "keep 0:01 to 0:03")  # source 0:01 is 0:00 in the export
+
+    made = export(client, project_id)
+
+    assert made["issues"] == [
+        f"{track_id}: lost, so its nearest known box stays masked (0:00–0:01.9)"
+    ]
+
+
 def test_export_with_denoise_is_a_playable_mp4_and_caches_the_noise_profile(
     client: TestClient, storage: Storage, long_clip: Path
 ) -> None:
@@ -1067,6 +1109,60 @@ def test_export_with_denoise_is_a_playable_mp4_and_caches_the_noise_profile(
     assert probe(path).audio is not None
     assert made["duration"] == pytest.approx(LONG_SECONDS, abs=0.2)
     assert list((storage.cache_dir / sha256 / "noise_profile").glob("*.json"))
+
+
+def test_a_sound_request_writes_one_isolate_voice_filter_and_exports(
+    client: TestClient, storage: Storage, long_clip: Path
+) -> None:
+    project_id = upload(client, long_clip)["project_id"]
+
+    reply = ask(client, project_id, "remove the finger tapping and the computer fans")
+
+    assert reply["status"] == "applied"
+    (span,) = get(client, project_id, "state")["audio_filters"]
+    assert span["filter"] == "isolate_voice"
+    assert (span["start"], span["end"]) == (0, None)
+    made = export(client, project_id)
+    path = storage.open_project(project_id).exports_dir / made["name"]
+    assert probe(path).audio is not None
+    assert made["duration"] == pytest.approx(LONG_SECONDS, abs=0.2)
+
+
+def test_noise_then_voices_over_one_phrase_writes_only_isolate_voice(
+    client: TestClient, long_clip: Path
+) -> None:
+    project_id = upload(client, long_clip)["project_id"]
+
+    reply = ask(
+        client,
+        project_id,
+        "reduce the noise for the first half and isolate the voices for the first half",
+    )
+
+    assert reply["status"] == "applied"
+    (span,) = get(client, project_id, "state")["audio_filters"]
+    assert span["filter"] == "isolate_voice"
+    assert span["start"] == 0
+    assert span["end"] == pytest.approx(LONG_SECONDS / 2, abs=0.1)
+
+
+@pytest.mark.parametrize("backend", ["local", "remote"])
+def test_isolate_voice_export_on_a_backend_without_it_is_422_naming_it(
+    client: TestClient,
+    storage: Storage,
+    long_clip: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    backend: str,
+) -> None:
+    project_id = upload(client, long_clip)["project_id"]
+    assert ask(client, project_id, "keep only the voices")["status"] == "applied"
+    monkeypatch.setenv("VIBE_BACKEND", backend)
+
+    response = client.post(f"/api/projects/{project_id}/exports")
+
+    assert response.status_code == 422
+    assert "can't apply the audio filters" in response.json()["detail"]
+    assert list(storage.open_project(project_id).exports_dir.iterdir()) == []
 
 
 def standing_rule(category: str = "face") -> AddRule:
@@ -1104,8 +1200,9 @@ def test_export_of_a_standing_rule_on_an_analysed_video_renders(
 @pytest.mark.parametrize(
     ("requests", "reason"),
     [
-        # On screen, after the first cut, 0:00-0:05 is everything left.
-        (["cut the first half", "cut 0:00 to 0:05"], "nothing to render"),
+        # The first cut leaves the second half; the rest is written below, not asked for,
+        # because the toolbox refuses a cut that would remove the whole video.
+        (["cut the first half"], "nothing to render"),
     ],
 )
 def test_export_the_renderer_refuses_is_422_with_the_reason_and_no_file(
@@ -1114,6 +1211,9 @@ def test_export_the_renderer_refuses_is_422_with_the_reason_and_no_file(
     project_id = upload(client, long_clip)["project_id"]
     for text in requests:
         assert ask(client, project_id, text)["status"] == "applied"
+    storage.open_project(project_id).append(
+        Cut(request_id="r_rest", source="agent", time_range=TimeRange(start=5))
+    )
 
     response = client.post(f"/api/projects/{project_id}/exports")
 
@@ -1319,7 +1419,7 @@ def test_unreadable_audio_is_a_logged_500(
     def no_frames(*_: object, **__: object) -> None:
         raise ValueError("need at least one array to concatenate")
 
-    monkeypatch.setattr(projects, "transcribe_video", no_frames)
+    monkeypatch.setattr(projects, "project_transcript", no_frames)
     project_id = upload(client, clip)["project_id"]
 
     response = client.post(f"/api/projects/{project_id}/transcript")
@@ -1348,6 +1448,36 @@ def test_a_request_by_what_is_said_uses_the_cached_transcript(
     assert [s["tool"] for s in reply["steps"]] == ["find_speech", "mute"]
     [mute] = get(client, project_id, "state")["mutes"]
     assert mute["start"] <= 0.2 and mute["end"] >= 0.6  # the word, padded
+
+
+def test_a_request_by_topic_cuts_every_stretch_the_stub_finds(
+    client: TestClient, storage: Storage, long_clip: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("VIBE_BACKEND", "stub")  # the keyword judge: no model, no network
+    project_id = upload(client, long_clip)["project_id"]
+    segments = [
+        (0.0, 2.0, "Hi."),
+        (2.0, 4.0, "Nice weather."),
+        (4.0, 6.0, "Bye."),
+        (6.0, 8.0, "Weather!"),
+    ]
+    cache_transcript(
+        storage,
+        project_id,
+        Transcript(
+            model="test",
+            language="en",
+            segments=[Segment(start=s, end=e, text=t, words=[]) for s, e, t in segments],
+        ),
+    )
+
+    reply = ask(client, project_id, "cut where she talks about the weather")
+
+    assert reply["status"] == "applied", reply
+    assert [s["tool"] for s in reply["steps"]] == ["find_topic", "cut_ranges"]
+    assert "Cut 2 parts about the weather (0:02–0:04, 0:06–0:08)." in reply["reply"]
+    cuts = get(client, project_id, "state")["cuts"]
+    assert [(c["start"], c["end"]) for c in cuts] == [(2.0, 4.0), (6.0, 8.0)]
 
 
 def test_a_request_by_what_is_said_needs_a_transcript(
@@ -1382,6 +1512,54 @@ def test_analysis_after_a_model_comparison_runs_the_apps_detectors_and_makes_the
     assert response.json() == {"analysed": True, "tracks": 1}
     assert default_tracks_key(storage, sha) not in (None, "k-aaaa1111", "k-bbbb2222")
     assert get(client, project_id, "tracks")["analysed"] is True
+
+
+def test_changed_vision_settings_mark_the_analysis_outdated_until_it_runs_again(
+    client: TestClient,
+    storage: Storage,
+    red_square_clip: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("VIBE_BACKEND", "local")
+    monkeypatch.setenv("VIBE_VISION_DETECTORS", "stub:color=red,label=face")
+    project_id = upload(client, red_square_clip)["project_id"]
+    sha = storage.open_project(project_id).info.video.sha256
+    assert client.post(f"/api/projects/{project_id}/analysis").status_code == 200
+    first = default_tracks_key(storage, sha)
+    assert get(client, project_id, "tracks")["outdated"] is False
+
+    saved = client.put("/api/settings", json={"vision": {"uncertain_below": 0.9}})
+    assert saved.status_code == 200, saved.text
+
+    # The old boxes stay in use until the video is analysed again.
+    tracks = get(client, project_id, "tracks")
+    assert (tracks["analysed"], tracks["outdated"]) == (True, True)
+    assert default_tracks_key(storage, sha) == first
+    assert client.post(f"/api/projects/{project_id}/analysis").status_code == 200
+    second = default_tracks_key(storage, sha)
+    assert second not in (None, first)
+    assert get(client, project_id, "tracks")["outdated"] is False
+
+    # Back to the defaults: the stub backend can replay the first set, so it's offered again.
+    monkeypatch.setenv("VIBE_BACKEND", "stub")
+    client.put("/api/settings", json={"vision": {}})
+    assert get(client, project_id, "tracks")["outdated"] is True
+    assert client.post(f"/api/projects/{project_id}/analysis").status_code == 200
+    assert default_tracks_key(storage, sha) == first
+    assert projects._busy == set()
+
+
+def test_on_the_stub_backend_a_set_it_cant_make_is_not_outdated(
+    client: TestClient, storage: Storage, long_clip: Path
+) -> None:
+    project_id = upload(client, long_clip)["project_id"]
+    analysed(storage, project_id)
+    client.put("/api/settings", json={"vision": {"min_conf": 0.2}})
+
+    tracks = get(client, project_id, "tracks")
+
+    # Stub only replays the cache: offering to analyse again would only end in a 503.
+    assert (tracks["analysed"], tracks["outdated"]) == (True, False)
 
 
 # --- POST /api/projects/{id}/masks/remove (F-42) -------------------------------------------
@@ -1658,3 +1836,43 @@ def test_without_the_override_transcripts_follow_vibe_backend(
 
     # Remote with no model server configured: transcripts aren't available, as before.
     assert client.post(f"/api/projects/{project_id}/transcript").status_code == 503
+
+
+# --- PATCH / DELETE /api/projects/{id} --------------------------------------------------------
+
+
+def test_rename_a_project(client: TestClient, clip: Path) -> None:
+    info = upload(client, clip)
+    response = client.patch(f"/api/projects/{info['project_id']}", json={"name": " Night walk "})
+    assert response.status_code == 200, response.text
+    assert response.json()["name"] == "Night walk"
+    listed = client.get("/api/projects").json()
+    assert [p["name"] for p in listed] == ["Night walk"]
+
+
+def test_rename_to_blank_is_400_or_422(client: TestClient, clip: Path) -> None:
+    url = f"/api/projects/{upload(client, clip)['project_id']}"
+    assert client.patch(url, json={"name": "  "}).status_code == 400
+    assert client.patch(url, json={"name": ""}).status_code == 422
+
+
+def test_rename_or_delete_a_missing_project_is_404(client: TestClient) -> None:
+    assert client.patch("/api/projects/prj_nope", json={"name": "x"}).status_code == 404
+    assert client.delete("/api/projects/prj_nope").status_code == 404
+
+
+def test_delete_a_project(client: TestClient, clip: Path) -> None:
+    gone = upload(client, clip)
+    kept = upload(client, clip)
+    assert client.delete(f"/api/projects/{gone['project_id']}").status_code == 204
+    assert [p["project_id"] for p in client.get("/api/projects").json()] == [kept["project_id"]]
+    assert client.get(f"/api/projects/{gone['project_id']}").status_code == 404
+    # The other project's video is shared by hash and still plays.
+    assert client.get(f"/api/projects/{kept['project_id']}/video").status_code == 200
+
+
+def test_a_busy_project_cant_be_deleted(client: TestClient, clip: Path) -> None:
+    info = upload(client, clip)
+    with projects._one_request_at_a_time(info["project_id"]):
+        assert client.delete(f"/api/projects/{info['project_id']}").status_code == 409
+    assert client.get(f"/api/projects/{info['project_id']}").status_code == 200
