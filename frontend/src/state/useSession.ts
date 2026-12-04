@@ -9,6 +9,7 @@ import type {
   ProjectInfo,
   ReviewReply,
   Selection,
+  ShapesReply,
   TargetRequest,
   TimelineState,
   Track,
@@ -526,6 +527,38 @@ export function useSession(api: ApiClient): { session: Session; commands: Sessio
     window.addEventListener('hashchange', onHashChange)
     return () => window.removeEventListener('hashchange', onHashChange)
   }, [api, commands])
+
+  // F-15: the masked targets' shapes for the preview, read again whenever the masks, the tracks
+  // or the video change, whatever changed them (chat, undo, a hand edit, a clip reorder). Never
+  // holding the project: the cached shapes first, then the server makes any missing ones. A
+  // server that can't make shapes (503: no VIBE_SEGMENTER) isn't asked again; the preview keeps
+  // the boxes, and the export says what it used.
+  const masks = project?.timeline.masks
+  const hasMasks = Object.values(masks ?? {}).some((spans) => spans.length > 0)
+  const shapesKey =
+    openId === null || !hasMasks
+      ? null
+      : `${openId}|${videoUrl}|${project?.tracks.length ?? 0}|${JSON.stringify(masks)}`
+  const noSegmenter = useRef(false)
+  useEffect(() => {
+    if (openId === null || shapesKey === null) return
+    let live = true
+    const loaded = (reply: ShapesReply) => {
+      if (live) dispatch({ type: 'shapes_loaded', projectId: openId, shapes: reply.shapes })
+    }
+    void api
+      .getShapes(openId)
+      .then(loaded, () => undefined)
+      .then(() => {
+        if (!live || noSegmenter.current) return
+        return api.makeShapes(openId).then(loaded, (error: unknown) => {
+          if (error instanceof ApiError && error.status === 503) noSegmenter.current = true
+        })
+      })
+    return () => {
+      live = false
+    }
+  }, [api, dispatch, openId, shapesKey])
 
   return { session, commands }
 }

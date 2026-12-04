@@ -11,6 +11,7 @@ import type {
   ProjectDetail,
   ReviewReply,
   Selection,
+  ShapeFrame,
   StepReport,
   TargetReply,
   TimelineState,
@@ -131,6 +132,8 @@ export interface OpenProject extends ReviewData, PendingData {
   transcript: Transcript | null
   /** Who spoke when (F-32), cached on the server; null when the video was never diarized. */
   speakers?: Diarization | null
+  /** Masked targets' shapes by track id (F-15): the preview clips their effect to them. */
+  shapes: Record<string, ShapeFrame[]>
   chat: ChatEntry[]
   activity: Activity
   export: ExportState
@@ -197,6 +200,8 @@ export type SessionEvent =
     } & ReviewData)
   /** Whether the analysis still matches Settings' vision thresholds, read after they changed. */
   | { type: 'analysis_checked'; outdated: boolean }
+  /** Shapes arrived for a project (F-15). Not an activity: they come in while it is idle. */
+  | { type: 'shapes_loaded'; projectId: string; shapes: Record<string, ShapeFrame[]> }
   | { type: 'transcript_started' }
   | { type: 'transcript_settled'; transcript: Transcript }
   | { type: 'export_started' }
@@ -405,6 +410,9 @@ function projectTransition(project: OpenProject, event: ProjectEvent): OpenProje
     }
     case 'analysis_checked':
       return { ...project, outdated: project.analysed && event.outdated }
+    case 'shapes_loaded':
+      if (event.projectId !== project.detail.info.project_id) return project
+      return { ...project, shapes: event.shapes }
     case 'transcript_started':
       if (!idle || waiting(project)) return project
       return { ...project, activity: { kind: 'transcribing' } }
@@ -563,6 +571,7 @@ function fromSnapshot(snapshot: Snapshot): OpenProject {
     pendingError: snapshot.pendingError,
     transcript: null,
     speakers: snapshot.speakers ?? null,
+    shapes: {},
     chat: withNotes(chat, snapshot.saved?.notes ?? []),
     activity: IDLE,
     export: restoredExport(snapshot.saved?.export ?? null, snapshot.timeline),
