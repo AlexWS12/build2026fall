@@ -50,7 +50,7 @@ Status: `idea` → `planned` → `in progress` → `done` (or `dropped`, with a 
 |---|---|---|---|---|---|
 | F-30 | Mute a time range | Must | F-04 | done | eduardo, `eduardo/f30-mute` |
 | F-31 | Transcription with word timestamps | Should | F-03 | done | Whisper family. paul, `paul/f31-transcribe`: module (an F-08 `Analysis`, so stub / local / remote), CLI, `POST /api/projects/{id}/transcript` and the Transcript panel |
-| F-32 | Who spoke when (diarization) + mute a specific speaker | Should | F-31 | in progress | jonathan, `jonathan/f32-diarization`. Needs separation if speakers overlap |
+| F-32 | Who spoke when (diarization) + mute a specific speaker | Should | F-31 | in review | jonathan, `jonathan/f32-diarization`, finished on `alex/f32-diarization` (main merged in): "mute speaker 2" from chat to export, the player previews it, transcript lines name speakers, "mute the man" asks for a number. Stub fixture works; the local model (sherpa-onnx, D-028 proposed) under-splits on real clips. Overlapped speech is muted with the speaker (no separation) |
 | F-33 | Background noise reduction | Must | F-03 | in progress | nickolas, `nickolas/f33-denoise` |
 | F-34 | Remove a specific sound ("the fan noise", "the music") | Stretch | F-33 | in progress | nickolas, `nickolas/f34-isolate-voice` (on F-33b): phase A `isolate_voice` keeps the voices and turns down taps, clicks and fans (stub). Phase B, keeping only the main speaker, needs F-32. Review nits from #41 (sound words getting the noise question, filter merge over time phrases): `nickolas/f34-review-nits` |
 
@@ -286,7 +286,7 @@ Recorded on 2026-11-30 from merged PRs and handoffs.
 | F-10 Analyse on upload, ByteTrack one-frame copies fix | luis | luis/f10-analysis-on-upload | Analysis starts after upload | done (#47 via #55) |
 | Demo dry run, Windows fixes, demo-path bug fixes | alex | alex/demo-dry-run, alex/windows-fixes, alex/demo-fixes | Runbook + ranked bugs; bugs 1, 2, 5 fixed | done (#52, #53, #54) |
 | F-15 Segmentation masks (spike) | luis | luis/f15-shapes | | draft PR #49, after the demo |
-| F-32 Diarization + mute a speaker | jonathan | | | in progress (Trello) |
+| F-32 Diarization + mute a speaker | jonathan, alex | jonathan/f32-diarization, alex/f32-diarization | "mute speaker 2" end to end | in review |
 | F-21 Cut by transcript (topics) | _open_ | | | in progress (Trello) |
 | F-53 Live pipeline | paulallain | paulallain/f53-live-pipeline | `python -m vibe.live` masks a clip played as a camera, no GPU | in review |
 | F-60 Photos as one-frame videos | jean | | | planned (Trello) |
