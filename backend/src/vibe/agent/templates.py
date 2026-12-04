@@ -450,7 +450,9 @@ def _is_description(description: str) -> bool:
     return not (set(words) & _NOT_A_DESCRIPTION or _TIME_WORDS.search(description))
 
 
-def _described(rest: str, verb: str, steps: _Steps) -> tuple[str, object, bool] | None:
+def _described(
+    rest: str, verb: str, steps: _Steps, *, sure_by_default: bool = False
+) -> tuple[str, object, bool] | None:
     """Split "in red from 0:10 to 0:20" into a ``find_by_description`` step, its time, and
     whether the mask should follow the target (``add_mask``'s ``while_tracked``).
 
@@ -487,7 +489,7 @@ def _described(rest: str, verb: str, steps: _Steps) -> tuple[str, object, bool] 
     args: dict[str, Any] = {"label": "person", "description": description}
     if exclude:
         args["exclude"] = True
-    if sure_only:
+    if sure_only or (sure_by_default and not exclude):
         args["unsure"] = "leave"
     return steps.add("find_by_description", args), when, not exclude
 
@@ -1103,7 +1105,7 @@ def _remove_people(match: re.Match[str], steps: _Steps) -> Matched:
     if when is not None:
         # Each one while they're tracked, as for "blur people".
         return _remove(steps.add("find_objects", {"label": "person"}), when, True, steps)
-    described = _described(rest, "remove", steps)
+    described = _described(rest, "remove", steps, sure_by_default=True)
     if described is None:
         return None
     targets, when, follow = described
@@ -1111,7 +1113,9 @@ def _remove_people(match: re.Match[str], steps: _Steps) -> Matched:
 
 
 def _remove_one(match: re.Match[str], steps: _Steps) -> Matched:
-    described = _described(match.group(1), "remove", steps)
+    # Sure matches only: removing is an edit, not a privacy mask, and a judge that is unsure
+    # about most people (llava:7b on a real street clip, 2026-12-04) erased 30 of them.
+    described = _described(match.group(1), "remove", steps, sure_by_default=True)
     if described is None:
         return None
     targets, when, follow = described

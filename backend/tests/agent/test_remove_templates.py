@@ -29,7 +29,8 @@ def calls(text: str, selected: bool = False) -> list[tuple[str, dict]]:
 def described(description: str, **more: object) -> list[tuple[str, dict]]:
     mask = {"targets": {"$ref": "s1"}, "effect": REMOVE, "while_tracked": True}
     return [
-        ("find_by_description", {"label": "person", "description": description}),
+        # Sure matches only: removing isn't a privacy mask, so unsure people are left alone.
+        ("find_by_description", {"label": "person", "description": description, "unsure": "leave"}),
         ("add_mask", mask | more),
     ]
 
@@ -63,7 +64,7 @@ def test_a_time_after_the_description_is_the_range() -> None:
 
 def test_a_relative_time_goes_through_resolve_time() -> None:
     assert calls("remove the man in red for the first half") == [
-        ("find_by_description", {"label": "person", "description": "in red"}),
+        ("find_by_description", {"label": "person", "description": "in red", "unsure": "leave"}),
         ("resolve_time", {"phrase": "first half"}),
         ("add_mask", {"targets": {"$ref": "s1"}, "effect": REMOVE, "time_range": {"$ref": "s2"},
                       "while_tracked": True}),

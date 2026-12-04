@@ -167,7 +167,7 @@ def find_by_description(args: FindByDescriptionArgs, ctx: ToolContext) -> FindBy
     if not ids and unsure:
         raise ToolError(
             f"{name}: no {args.label} surely matches {args.description!r}, and {len(unsure)} "
-            "might; ask again without 'only if sure' to hide those too"
+            "might: point at the one you mean (Target, then Point out) and say what to do with it"
         )
     return FindByDescriptionResult(
         track_ids=ids, count=len(ids), unsure=unsure, left_out=len(candidates) - len(ids)
