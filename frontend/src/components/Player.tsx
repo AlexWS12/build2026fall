@@ -4,6 +4,7 @@ import type {
   CorrectBoxRequest,
   Diarization,
   Selection,
+  ShapeFrame,
   TargetRequest,
   TimelineState,
   Track,
@@ -11,7 +12,15 @@ import type {
 import { BoxEditor } from './BoxEditor'
 import { Panel } from './Panel'
 import styles from './Player.module.css'
-import { boxAt, cutAt, masksAt, mutedAt, outputDuration, type PreviewMask } from './preview'
+import {
+  boxAt,
+  cutAt,
+  masksAt,
+  mutedAt,
+  outputDuration,
+  shapeAt,
+  type PreviewMask,
+} from './preview'
 import { TargetBar, TargetLayer, type TargetAction } from './TargetLayer'
 import { EFFECTS, lostGapAround, type EffectType } from './targets'
 import { formatAt, formatTime, toScreen, trackNames } from './timeline'
@@ -34,6 +43,7 @@ export function Player({
   duration,
   state,
   tracks,
+  shapes,
   highlight,
   className,
   handle,
@@ -59,6 +69,8 @@ export function Player({
   duration?: number | null
   state?: TimelineState | null
   tracks?: Track[]
+  /** Masked targets' shapes by track id (F-15); without one a mask is its box. */
+  shapes?: Record<string, ShapeFrame[]>
   /** A track to outline and name on the picture (hovered in the timeline or review list). */
   highlight?: string | null
   className?: string
@@ -185,6 +197,10 @@ export function Player({
   }, [mode, state])
 
   const masks = previewing ? masksAt(state, tracks ?? [], time, analysed) : []
+  /** The shape to clip an explicit mask to (F-15). Standing rules' masks stay boxes, as in
+   * the export, which only makes shapes for the tracks the timeline masks by id. */
+  const shapeOf = (mask: PreviewMask): ShapeFrame | null =>
+    mask.box && !mask.ruleId ? shapeAt(shapes?.[mask.trackId], time) : null
   const names = trackNames(tracks ?? [])
   const nameOf = (trackId: string) => names.get(trackId) ?? trackId
   const [picked, setPicked] = useState<string | null>(null)
@@ -424,7 +440,8 @@ export function Player({
                       className={`${styles.mask} ${styles[mask.effect.type]} ${styles.pickable}${
                         mask.trackId === selected ? ` ${styles.selected}` : ''
                       }`}
-                      style={maskStyle(mask)}
+                      // A selected mask shows its whole box, so its highlight isn't clipped.
+                      style={maskStyle(mask, mask.trackId === selected ? null : shapeOf(mask))}
                       aria-label={`Select the mask on ${nameOf(mask.trackId)}`}
                       aria-pressed={mask.trackId === selected}
                       onClick={pick}
@@ -432,8 +449,10 @@ export function Player({
                   ) : (
                     <span
                       key={maskKey(mask)}
-                      className={`${styles.mask} ${styles[mask.effect.type]}`}
-                      style={maskStyle(mask)}
+                      className={`${styles.mask} ${styles[mask.effect.type]}${
+                        shapeOf(mask) ? ` ${styles.shaped}` : ''
+                      }`}
+                      style={maskStyle(mask, shapeOf(mask))}
                     />
                   ),
                 )}
@@ -604,8 +623,22 @@ export function Player({
   )
 }
 
-function maskStyle({ box }: PreviewMask): CSSProperties {
-  return box ? boxStyle(box) : { inset: 0 }
+function maskStyle({ box }: PreviewMask, shape: ShapeFrame | null = null): CSSProperties {
+  return box ? { ...boxStyle(box), ...shapeStyle(shape) } : { inset: 0 }
+}
+
+/** Clip the mask to the target's shape (an image whose alpha is the shape over the padded box). */
+function shapeStyle(shape: ShapeFrame | null): CSSProperties {
+  if (!shape) return {}
+  const image = `url("${shape.image}")`
+  return {
+    maskImage: image,
+    WebkitMaskImage: image,
+    maskSize: '100% 100%',
+    WebkitMaskSize: '100% 100%',
+    maskRepeat: 'no-repeat',
+    WebkitMaskRepeat: 'no-repeat',
+  }
 }
 
 /** How far from its frame the pointed-at box is still drawn: it only marks that one frame. */

@@ -3,6 +3,7 @@ import type {
   Diarization,
   Effect,
   Rule,
+  ShapeFrame,
   TimelineState,
   TimeRange,
   Track,
@@ -111,6 +112,22 @@ function ruleMasks(rule: Rule, tracks: Track[], t: number, analysed: boolean): P
     masks.push({ trackId: track.track_id, ruleId, effect, box })
   }
   return masks.sort((a, b) => (a.trackId < b.trackId ? -1 : 1))
+}
+
+/** A shape this close in time to a keyframe's is still drawn; further, the box is. */
+const SHAPE_SECONDS = 0.5
+
+/**
+ * The shape to clip a mask to at source time `t` (F-15): the one made at the nearest keyframe,
+ * if it is close enough. None means the box, as before.
+ */
+export function shapeAt(frames: ShapeFrame[] | undefined, t: number): ShapeFrame | null {
+  let best: ShapeFrame | null = null
+  for (const frame of frames ?? []) {
+    const gap = Math.abs(frame.t - t)
+    if (gap <= SHAPE_SECONDS && (!best || gap < Math.abs(best.t - t))) best = frame
+  }
+  return best
 }
 
 /** The cut that removes source time `t`, if any. */

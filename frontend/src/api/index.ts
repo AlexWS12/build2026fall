@@ -47,6 +47,8 @@ export function createAutoClient(
     trim: (id, start, end) => pick().then((c) => c.trim(id, start, end)),
     redo: (id) => pick().then((c) => c.redo(id)),
     analyse: (id) => pick().then((c) => c.analyse(id)),
+    getShapes: (id) => pick().then((c) => c.getShapes(id)),
+    makeShapes: (id) => pick().then((c) => c.makeShapes(id)),
     exportVideo: (id, burnCaptions) => pick().then((c) => c.exportVideo(id, burnCaptions)),
     transcribe: (id) => pick().then((c) => c.transcribe(id)),
     getSettings: () => pick().then((c) => c.getSettings()),

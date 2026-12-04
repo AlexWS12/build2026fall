@@ -22,6 +22,8 @@
     POST /api/projects/{id}/review/{item}   confirm one of them, or cut it out
     POST /api/projects/{id}/analysis        make sure the video has a vision analysis
     POST /api/projects/{id}/exports         render the timeline into a new MP4 (?captions=burn)
+    GET  /api/projects/{id}/shapes          masked targets' shapes for the preview (F-15)
+    POST /api/projects/{id}/shapes          segment them first (VIBE_SEGMENTER)
     GET  /api/projects/{id}/exports/{name}  that MP4
 
 The server handles requests to a project one at a time, because the contract needs a request's
@@ -104,6 +106,9 @@ from vibe.modules.vision import (
 )
 from vibe.modules.vision.analysis import VisionNotInstalled
 from vibe.modules.vision.cache import default_tracks_key, track_keys
+from vibe.modules.vision.masks import MaskSet, ensure_masks
+from vibe.modules.vision.preview_shapes import ShapeFrame, cached_files, preview_shapes
+from vibe.modules.vision.segmenters import Segmenter, make_segmenter
 from vibe.render import (
     Cue,
     LookFailed,
@@ -1526,6 +1531,7 @@ def create_export(
             raise HTTPException(status_code=422, detail=f"can't export this timeline: {e}") from e
         name = f"{new_id('export')}.mp4"
         video = _video(storage, project, state)
+        masks, mask_issue = _shape_masks(storage, project, video, state, tracks)
         try:
             result = export(
                 storage.video_path(video),
@@ -1539,6 +1545,7 @@ def create_export(
                 analysed=analysed,
                 captions=cues,
                 look=look,
+                masks=masks,
             )
         except (UnsupportedEdit, NothingToRender, LookFailed) as e:
             # These only name edits (rule labels, speakers, filters, a look's frames), never
@@ -1552,7 +1559,8 @@ def create_export(
             url=f"/api/projects/{project.id}/exports/{name}",
             duration=result.duration,
             # Times in the exported file (on-screen time), where the user will look (bug 3).
-            issues=[
+            issues=([mask_issue] if mask_issue else [])
+            + [
                 f"{i.track_id}: {i.message} "
                 f"({clock(state.source_to_output(i.first_seen))}–"
                 f"{clock(state.source_to_output(i.last_seen))})"
@@ -1566,6 +1574,81 @@ def create_export(
             ]
             + (_NOTHING_TO_BURN if cues == [] else []),
         )
+
+
+def _shape_masks(
+    storage: Storage, project: Project, video: VideoRef, state: TimelineState, tracks: list[Track]
+) -> tuple[MaskSet | None, str | None]:
+    """The F-15 masks for ``video``, when ``VIBE_SEGMENTER`` is set: computed only for the
+    tracks the timeline masks, cached under ``video``'s sha256.
+
+    ``video`` must be the one that's rendered and played (``_video``: a multi-clip project's
+    clips joined in their current order), because the tracks' times are project time.
+    ``(None, why)`` when the masks can't be made: the export then hides everything by its padded
+    box, as before, and says so. ``(None, None)`` when shapes are off (the default) or nothing
+    is masked."""
+    spec = config.segmenter()
+    if spec is None or not state.masks:
+        return None, None
+    try:
+        segmenter = _segmenter(spec)
+        with _segmenting:
+            masks, report = ensure_masks(
+                storage, video.sha256, storage.video_path(video), state, tracks, segmenter
+            )
+    except Exception:  # bad spec, missing package or weights, GPU out of memory...
+        logger.exception("segmenting for project %s failed; exporting with boxes", project.id)
+        return None, "shapes unavailable: masked targets were hidden by their boxes"
+    logger.info("masks for project %s: %s", project.id, report)
+    return masks, None
+
+
+_segmenting = threading.Lock()
+"""One segmentation at a time: they share the GPU and the cached model."""
+
+
+@functools.cache
+def _segmenter(spec: str) -> Segmenter:
+    """The segmenter for ``spec``, built once per server: building SAM 2.1 loads its weights."""
+    return make_segmenter(spec)
+
+
+class ShapesReply(Model):
+    shapes: dict[str, list[ShapeFrame]] = Field(
+        description="By track id, in time order: the shape of each masked target at its "
+        "keyframes, for the preview to clip its effect to (F-15). Tracks with no cached shape "
+        "aren't listed: the preview keeps their box."
+    )
+
+
+@router.get("/{project_id}/shapes")
+def get_shapes(project_id: str, storage: StorageDep) -> ShapesReply:
+    """The shapes already cached for the masked targets (none if nothing was segmented yet), for
+    the video the player shows."""
+    project = _open(storage, project_id)
+    state = project.state()
+    _, tracks = _tracks(storage, project)
+    video = _video(storage, project, state)
+    files = cached_files(storage, video.sha256)
+    return ShapesReply(shapes=preview_shapes(state, tracks, files))
+
+
+@router.post("/{project_id}/shapes")
+def make_shapes(project_id: str, storage: StorageDep) -> ShapesReply:
+    """Segment the masked targets that have no shape yet (``VIBE_SEGMENTER``), then reply like
+    ``GET``. 503 when this server has no segmenter or it can't run: the preview and the export
+    keep the boxes. Doesn't hold the project, so chatting goes on while it runs."""
+    if config.segmenter() is None:
+        raise HTTPException(status_code=503, detail="this server can't make shapes")
+    project = _open(storage, project_id)
+    state = project.state()
+    _, tracks = _tracks(storage, project)
+    video = _video(storage, project, state)
+    _, issue = _shape_masks(storage, project, video, state, tracks)
+    if issue is not None:
+        raise HTTPException(status_code=503, detail="this server can't make shapes")
+    files = cached_files(storage, video.sha256)
+    return ShapesReply(shapes=preview_shapes(state, tracks, files))
 
 
 @router.get(

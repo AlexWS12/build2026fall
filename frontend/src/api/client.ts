@@ -23,6 +23,7 @@ import type {
   SettingsUpdate,
   Transcript,
   Selection,
+  ShapesReply,
 } from './types'
 
 /**
@@ -94,6 +95,10 @@ export interface ApiClient {
   redo(projectId: string): Promise<HistoryReply>
   /** Find and track people, faces and plates in the video (slow the first time). */
   analyse(projectId: string): Promise<AnalysisReply>
+  /** The masked targets' shapes already made (F-15), for the preview. */
+  getShapes(projectId: string): Promise<ShapesReply>
+  /** Make the missing shapes first (slow the first time; 503 if the server can't). */
+  makeShapes(projectId: string): Promise<ShapesReply>
   /**
    * Render the timeline to a new file. `burnCaptions` draws the captions (F-61) into the picture;
    * the server refuses it (422) when the video has no transcript.
@@ -263,6 +268,8 @@ export const httpClient: ApiClient = {
     }),
   redo: (projectId) => post(project(projectId, '/redo')),
   analyse: (projectId) => post(project(projectId, '/analysis')),
+  getShapes: (projectId) => call(project(projectId, '/shapes')),
+  makeShapes: (projectId) => post(project(projectId, '/shapes')),
   exportVideo: (projectId, burnCaptions = false) =>
     post(project(projectId, burnCaptions ? '/exports?captions=burn' : '/exports')),
   transcribe: (projectId) => post(project(projectId, '/transcript')),

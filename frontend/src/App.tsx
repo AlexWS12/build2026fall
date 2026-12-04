@@ -225,6 +225,7 @@ function App({ api = defaultClient }: { api?: ApiClient }) {
           duration={duration}
           state={shown}
           tracks={project.tracks}
+          shapes={project.shapes}
           analysed={project.analysed}
           speakers={speakers}
           highlight={hoveredTrack}

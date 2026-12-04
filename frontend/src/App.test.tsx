@@ -317,6 +317,85 @@ describe('App wired to a backend', () => {
     expect(await screen.findByText('Trimmed to 0:02–0:08.')).toBeInTheDocument()
   })
 
+  describe('shapes (F-15)', () => {
+    const blurred: TimelineState = {
+      ...empty,
+      masks: {
+        trk_1: [
+          {
+            start: 0,
+            end: null,
+            op_id: 'op_1',
+            request_id: 'r_1',
+            effect: { type: 'blur', padding: 0.15, strength: null },
+          },
+        ],
+      },
+    }
+
+    test('once something is masked the shapes are asked for, without holding the project', async () => {
+      const shapes = { trk_1: [{ t: 0, image: 'data:image/png;base64,A' }] }
+      const makeShapes = vi.fn(() => Promise.resolve({ shapes }))
+      let masked = false
+      const api = backend({
+        makeShapes,
+        sendRequest: () => {
+          masked = true
+          return Promise.resolve({
+            request_id: 'r_1',
+            status: 'applied',
+            reply: 'Blurred the face.',
+            steps: [],
+          })
+        },
+        getState: () => Promise.resolve(masked ? blurred : empty),
+      })
+      render(<App api={api} />)
+      upload()
+      await opened()
+      expect(makeShapes).not.toHaveBeenCalled() // nothing masked yet
+
+      fireEvent.change(screen.getByLabelText('Request'), { target: { value: 'blur the face' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+      await screen.findByText('Blurred the face.')
+
+      await waitFor(() => expect(makeShapes).toHaveBeenCalledWith('prj_mock'))
+      expect(screen.getByLabelText('Request')).toBeEnabled()
+    })
+
+    test('a server that cannot make shapes (503) is not asked again', async () => {
+      const getShapes = vi.fn(() => Promise.resolve({ shapes: {} }))
+      const makeShapes = vi.fn(() => Promise.reject(new ApiError(503, 'no segmenter')))
+      const [span] = blurred.masks.trk_1
+      const pixelated: TimelineState = {
+        ...blurred,
+        masks: { trk_1: [{ ...span, effect: { ...span.effect, type: 'pixelate' } }] },
+      }
+      let state = empty
+      const api = backend({
+        getShapes,
+        makeShapes,
+        sendRequest: (_id, text) => {
+          state = text.startsWith('pixelate') ? pixelated : blurred
+          const reply = `Done: ${text}.`
+          return Promise.resolve({ request_id: 'r_1', status: 'applied', reply, steps: [] })
+        },
+        getState: () => Promise.resolve(state),
+      })
+      render(<App api={api} />)
+      upload()
+      await opened()
+      for (const [i, text] of ['blur the face', 'pixelate the face'].entries()) {
+        fireEvent.change(screen.getByLabelText('Request'), { target: { value: text } })
+        fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+        await screen.findByText(`Done: ${text}.`)
+        // The cached shapes are read again after every change to the masks.
+        await waitFor(() => expect(getShapes).toHaveBeenCalledTimes(i + 1))
+      }
+      expect(makeShapes).toHaveBeenCalledTimes(1)
+    })
+  })
+
   test('undo takes the request back and redo restores it', async () => {
     render(<App api={backend()} />)
     await sendMute()

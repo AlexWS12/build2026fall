@@ -7,8 +7,22 @@ import {
   masksAt,
   mutedAt,
   outputDuration,
+  shapeAt,
   speakerOf,
 } from './preview'
+
+test('shapeAt picks the nearest shape within half a second, else none (F-15)', () => {
+  const frames = [
+    { t: 1, image: 'data:image/png;base64,A' },
+    { t: 2, image: 'data:image/png;base64,B' },
+  ]
+  expect(shapeAt(frames, 1.2)?.image).toMatch(/A$/)
+  expect(shapeAt(frames, 1.8)?.image).toMatch(/B$/)
+  expect(shapeAt(frames, 2.5)?.image).toMatch(/B$/)
+  expect(shapeAt(frames, 2.6)).toBeNull()
+  expect(shapeAt(undefined, 1)).toBeNull()
+  expect(shapeAt([], 1)).toBeNull()
+})
 
 const empty: TimelineState = {
   schema_version: 1,

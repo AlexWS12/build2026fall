@@ -15,12 +15,21 @@ import numpy as np
 from vibe.contract import Effect, Rule, TimelineState, TimeRange, Track
 from vibe.render.effects import apply_effect
 from vibe.render.errors import UnsupportedEdit
-from vibe.render.geometry import HOLD_SECONDS, PlacedBox, TrackPath, to_pixels
+from vibe.render.geometry import HOLD_SECONDS, PlacedBox, Rect, TrackPath, to_pixels
+from vibe.render.shape import MaskLookup, place_shape
 
 log = logging.getLogger(__name__)
 
 _Entry = tuple[str, Effect, list["PlacedBox"] | None]
 """A track to mask on one frame: its id, the effect and its boxes (None: no geometry)."""
+
+
+@dataclass
+class ShapeUse:
+    """How often a track was hidden by its shape (F-15) or by its padded box, in frames."""
+
+    shape: int = 0
+    box: int = 0
 
 
 @dataclass(frozen=True)
@@ -102,13 +111,25 @@ class FrameRenderer:
 
     Tracks that share an id (say, a detector's track and its correction by hand) are all
     masked: masking too much beats leaving a target visible.
+
+    ``masks`` (F-15) gives segmentation masks per keyframe. Where one fits a track the timeline
+    masks explicitly, only the target's shape, grown by a margin, is hidden; everywhere else
+    (standing rules, held or lost boxes, any doubt) the padded box is, as without masks
+    (``render.shape``). ``masks`` must already be in memory: this path reads no files.
     """
 
     def __init__(
-        self, state: TimelineState, tracks: Iterable[Track], *, analysed: bool | None = None
+        self,
+        state: TimelineState,
+        tracks: Iterable[Track],
+        masks: MaskLookup | None = None,
+        *,
+        analysed: bool | None = None,
     ) -> None:
         check_video(state, analysed)
         self.state = state
+        self._shapes = masks
+        self._shape_use: dict[str, ShapeUse] = {}
         tracks = list(tracks)
         self._paths: dict[str, list[TrackPath]] = {}
         for track in tracks:
@@ -116,6 +137,12 @@ class FrameRenderer:
         self._by_label = _index(tracks) if state.rules else {}
         self._issues: list[RenderIssue] = []
         self._ongoing: dict[str, int] = {}  # track id -> its issue, if the last frame had one
+
+    @property
+    def shape_use(self) -> dict[str, ShapeUse]:
+        """Per explicitly masked track, frames hidden by shape vs by box. Empty without
+        ``masks``."""
+        return {track_id: replace(use) for track_id, use in self._shape_use.items()}
 
     @property
     def issues(self) -> list[RenderIssue]:
@@ -151,7 +178,8 @@ class FrameRenderer:
         height, width = out.shape[:2]
         previous, self._ongoing = self._ongoing, {}
         by_label = self._by_label if tracks is None else _index(tracks)
-        for track_id, effect, placed in self._masks(t, until) + self._rules(t, until, by_label):
+        explicit = self._masks(t, until)
+        for n, (track_id, effect, placed) in enumerate(explicit + self._rules(t, until, by_label)):
             if placed is None:
                 # A target with no geometry can be anywhere: hide the whole frame.
                 message = "no track with this id, so the whole frame is masked"
@@ -160,10 +188,44 @@ class FrameRenderer:
                 continue
             if all(box.lost for box in placed):
                 self._report(track_id, "lost, so its nearest known box stays masked", t, previous)
+            # Shapes only for explicit masks: those are the tracks masks are made for.
+            shaped = self._shapes is not None and n < len(explicit)
             for box in placed:
                 padding = effect.padding + box.extra_padding
-                apply_effect(out, to_pixels(box.box, padding, width, height), effect)
+                rect = to_pixels(box.box, padding, width, height)
+                if not shaped or not self._hide_shape(out, track_id, box, rect, effect):
+                    apply_effect(out, rect, effect)
         return out
+
+    def _hide_shape(
+        self, out: np.ndarray, track_id: str, box: PlacedBox, rect: Rect, effect: Effect
+    ) -> bool:
+        """Hide the target's shape instead of its box. False, with ``out`` unchanged, when there
+        is no usable mask or anything goes wrong, so the caller hides the box: privacy fails
+        closed, and a broken mask never leaves the target visible."""
+        assert self._shapes is not None
+        height, width = out.shape[:2]
+        use = self._shape_use.setdefault(track_id, ShapeUse())
+        try:
+            shape = place_shape(self._shapes, track_id, box, effect.padding, width, height)
+            if shape is not None:
+                (sx1, sy1, sx2, sy2), mask = shape
+                # The effect is worked out over the box and the shape together, so a blur looks
+                # the same size as without masks, then applied only inside the shape.
+                x1, y1 = min(rect[0], sx1), min(rect[1], sy1)
+                x2, y2 = max(rect[2], sx2), max(rect[3], sy2)
+                where = np.zeros((y2 - y1, x2 - x1), dtype=bool)
+                where[sy1 - y1 : sy2 - y1, sx1 - x1 : sx2 - x1] = mask
+                # apply_effect checks everything before it writes, so a failure leaves out as is.
+                apply_effect(out, (x1, y1, x2, y2), effect, where)
+        except Exception:
+            log.exception("render: %s: its shape failed, so its box is masked", track_id)
+            shape = None
+        if shape is None:
+            use.box += 1
+            return False
+        use.shape += 1
+        return True
 
     def _masks(self, t: float, until: float | None) -> list[_Entry]:
         """Each explicitly masked track, with its effect and boxes. Two spans touching one frame
@@ -228,11 +290,12 @@ def render_frame(
     state: TimelineState,
     tracks: Iterable[Track],
     until: float | None = None,
+    masks: MaskLookup | None = None,
     *,
     analysed: bool | None = None,
 ) -> np.ndarray:
     """One frame, without keeping a renderer around: see ``FrameRenderer.render``."""
-    return FrameRenderer(state, tracks, analysed=analysed).render(image, t, until)
+    return FrameRenderer(state, tracks, masks, analysed=analysed).render(image, t, until)
 
 
 def _in_range(r: TimeRange, t: float) -> bool:

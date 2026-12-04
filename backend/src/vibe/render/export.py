@@ -19,7 +19,7 @@ is refused (``UnsupportedEdit``) rather than exported without them.
 import os
 import tempfile
 from collections.abc import Callable, Iterable, Iterator, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from pathlib import Path
 
@@ -45,8 +45,9 @@ from vibe.render.audio import (
 from vibe.render.burn import CaptionBurner
 from vibe.render.captions import Cue
 from vibe.render.errors import LookFailed, NothingToRender, RenderError, UnsupportedEdit
-from vibe.render.frame import FrameRenderer, RenderIssue, check_rule_coverage
+from vibe.render.frame import FrameRenderer, RenderIssue, ShapeUse, check_rule_coverage
 from vibe.render.mask_report import MaskAudit, audit_masks
+from vibe.render.shape import MaskLookup
 from vibe.video import (
     AudioInfo,
     Frame,
@@ -99,6 +100,9 @@ class RenderResult:
     reaches export has always been audited, so ``rules_not_audited`` is empty."""
     also_silenced: tuple[Interval, ...] = ()
     """Where muting a speaker also silenced someone they talk over (F-32), in source time."""
+    shape_use: dict[str, ShapeUse] = field(default_factory=dict)
+    """With ``masks``: per explicitly masked track, frames hidden by its shape vs by its padded
+    box (F-15). Empty without ``masks``."""
 
     @property
     def also_silenced_seconds(self) -> float:
@@ -116,6 +120,7 @@ def export(
     analysed: bool | None = None,
     captions: Sequence[Cue] | None = None,
     look: Look | None = None,
+    masks: MaskLookup | None = None,
 ) -> RenderResult:
     """Render ``source`` with ``state`` and ``tracks`` into an MP4 at ``out_path``.
 
@@ -137,6 +142,9 @@ def export(
     (with a second ``FrameRenderer``, since one keeps per-frame state) and again after it. If it
     fails or returns the wrong thing, ``LookFailed`` is raised and no file is left behind.
 
+    ``masks`` (F-15, e.g. from ``vision.masks.ensure_masks``) hides targets by their shape where
+    a mask fits, and by the padded box everywhere else (``FrameRenderer``).
+
     Raises ``UnsupportedEdit`` before anything is written if the timeline has an edit this
     renderer can't apply yet, ``RenderError`` if the output can't be made (``NothingToRender``
     when the cuts remove everything; also when ``out_path`` is the source), and the video
@@ -156,9 +164,9 @@ def export(
     check_audio(state, diarization)
     speaker_mutes = resolve_speaker_mutes(state, diarization)
     state = speaker_mutes.state  # from here on, every mute silences all the audio
-    renderer = FrameRenderer(state, tracks, analysed=analysed)
+    renderer = FrameRenderer(state, tracks, masks, analysed=analysed)
     # Its own renderer: FrameRenderer tracks issues frame to frame, so one instance per pass.
-    premask = FrameRenderer(state, tracks, analysed=analysed) if look is not None else None
+    premask = FrameRenderer(state, tracks, masks, analysed=analysed) if look is not None else None
     check_rule_coverage(state, tracks)
     info = probe(source)
     index = FrameIndex.build(source)
@@ -180,7 +188,13 @@ def export(
         tmp.unlink(missing_ok=True)
         raise
     return RenderResult(
-        out_path, frames, duration, tuple(renderer.issues), audit, speaker_mutes.also_silenced
+        out_path,
+        frames,
+        duration,
+        tuple(renderer.issues),
+        audit,
+        speaker_mutes.also_silenced,
+        renderer.shape_use,
     )
 
 

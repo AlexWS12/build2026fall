@@ -1,6 +1,7 @@
 """Renderer: export path and per-frame path (F-04). The only code that writes video.
 
-``FrameRenderer`` / ``render_frame`` apply a timeline's masks to one frame (preview, live).
+``FrameRenderer`` / ``render_frame`` apply a timeline's masks to one frame (preview, live),
+by box, or by the target's shape where a segmentation mask fits (F-15, ``shape``).
 ``render_audio`` silences the mutes and removes the cuts from a clip's samples.
 ``resolve_speaker_mutes`` turns speaker mutes into time spans from the video's diarization (F-32).
 ``export`` renders a whole clip into an MP4.
@@ -24,12 +25,14 @@ from vibe.render.export import Look, RenderResult, export, with_look
 from vibe.render.frame import (
     FrameRenderer,
     RenderIssue,
+    ShapeUse,
     check_rule_coverage,
     check_video,
     render_frame,
 )
 from vibe.render.mask_report import MaskAudit, audit_masks
 from vibe.render.review import ReviewItem, ReviewQueue, review_queue
+from vibe.render.shape import MaskLookup
 
 __all__ = [
     "CaptionBurner",
@@ -40,12 +43,14 @@ __all__ = [
     "LookFailed",
     "NothingToRender",
     "MaskAudit",
+    "MaskLookup",
     "RenderError",
     "RenderIssue",
     "RenderResult",
     "SpeakerMutes",
     "ReviewItem",
     "ReviewQueue",
+    "ShapeUse",
     "UnsupportedEdit",
     "apply_audio_edits",
     "audit_masks",

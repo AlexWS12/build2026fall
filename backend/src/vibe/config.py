@@ -155,3 +155,11 @@ def topic_model() -> str:
     """The model the topic judge asks for (``VIBE_TOPIC_MODEL``). Defaults to ``gemma4:e4b``,
     D-023's planner LLM (Gemma 4 E4B, 4-bit; ``ollama pull gemma4:e4b``)."""
     return os.environ.get("VIBE_TOPIC_MODEL") or "gemma4:e4b"
+
+
+def segmenter() -> str | None:
+    """How exports hide masked people by their shape instead of their box (F-15), from
+    ``VIBE_SEGMENTER``: a segmenter spec such as ``sam2``,
+    ``sam2:model=facebook/sam2.1-hiera-small`` or ``stub``. Unset (the default) means boxes, as
+    before. A segmenter that can't run means boxes too, and the export says so."""
+    return os.environ.get("VIBE_SEGMENTER", "").strip() or None

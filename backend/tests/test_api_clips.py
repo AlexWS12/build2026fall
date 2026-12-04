@@ -12,12 +12,12 @@ from PIL import Image
 
 from vibe.api import projects
 from vibe.api.app import app
-from vibe.contract import Track
+from vibe.contract import AddMask, Effect, Track
 from vibe.modules.cache import write_json
 from vibe.modules.vision import clip_track_id, detector_tracks
 from vibe.storage import Storage
 from vibe.video import VideoReader
-from vibe.video.clips import segment
+from vibe.video.clips import project_video, segment
 from vibe.video.join import MAX_CLIPS, PHOTO_SECONDS
 
 
@@ -432,3 +432,42 @@ def test_a_single_clip_project_has_no_second_clip(client: TestClient, dark: Path
     reply = ask(client, pid, "mute the second clip")
     assert reply["status"] != "applied"
     assert "one clip" in reply["reply"]
+
+
+# --- Shapes (F-15) of a multi-clip project come from the video that plays and exports ---------
+
+
+def test_shapes_are_made_from_the_clips_in_their_current_order(
+    client: TestClient,
+    storage: Storage,
+    dark: Path,
+    bright: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Track times are project time, so the masks must be cut from the joined video in the
+    current order and cached under its sha256, not from the video the project was made with."""
+    monkeypatch.setenv("VIBE_SEGMENTER", "stub")
+    info = upload(client, dark, bright)  # dark 0-1, bright 1-3
+    pid = info["project_id"]
+    project = storage.open_project(pid)
+    for clip_id in ids(info):
+        project, seg = segment(storage, project, clip_id)
+        cached_tracks(storage, seg.sha256, t=0.5)
+    client.put(f"/api/projects/{pid}/clips", json={"order": ids(info)[::-1]})  # bright, dark
+    dark_track = clip_track_id(ids(info)[0], "trk_k_1")  # now at 2.5 s
+    effect = Effect(type="box", padding=0.15)
+    storage.open_project(pid).append(
+        AddMask(request_id="r_shape", source="agent", targets=[dark_track], effect=effect)
+    )
+    project = storage.open_project(pid)
+    playing = project_video(storage, project)
+    assert playing.sha256 != project.info.video.sha256  # a new order is a new video
+
+    made = client.post(f"/api/projects/{pid}/exports")
+
+    assert made.status_code == 200, made.text
+    assert not any(i.startswith("shapes unavailable") for i in made.json()["issues"])
+    assert list((storage.cache_dir / playing.sha256 / "masks").glob("*.json"))
+    assert not (storage.cache_dir / project.info.video.sha256 / "masks").exists()
+    shapes = client.get(f"/api/projects/{pid}/shapes").json()["shapes"]
+    assert [f["t"] for f in shapes[dark_track]] == [pytest.approx(2.5)]
