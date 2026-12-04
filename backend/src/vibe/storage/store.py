@@ -34,7 +34,6 @@ from pydantic import Field, TypeAdapter, ValidationError
 from vibe import config
 from vibe.contract import (
     OP_ADAPTER,
-    SCHEMA_VERSION,
     ClipLength,
     History,
     Op,
@@ -44,7 +43,7 @@ from vibe.contract import (
     new_id,
 )
 from vibe.contract.common import Model
-from vibe.contract.ops import V2_KINDS
+from vibe.contract.ops import version_needed
 
 log = logging.getLogger(__name__)
 
@@ -324,13 +323,13 @@ class Project:
         partial last line. ``log`` drops it when reading, but the next append writes right
         after it, which glues the two into one unreadable line.
 
-        A version-1 timeline (D-035) stays version 1, so older code still opens it, until an op
-        only version 2 has (``apply_look``) is written: then the whole file is rewritten, at
-        once, with a version-2 header, instead of appended to.
+        A timeline keeps its version (D-035, D-037), so older code still opens it, until an op
+        only a newer version has is written (``apply_look``: 2, ``set_background``: 3): then the
+        whole file is rewritten, at once, with the newer header, instead of appended to.
         """
         timeline = self.log()
         batch = timeline.append_many(ops)  # validates; raises before anything is written
-        if timeline.version < SCHEMA_VERSION and any(op.kind in V2_KINDS for op in batch):
+        if version_needed(op.kind for op in batch) > timeline.version:
             _atomic_write(self.timeline_path, timeline.to_jsonl())
             return batch
         text = "".join(OP_ADAPTER.dump_json(op, exclude_none=True).decode() + "\n" for op in batch)

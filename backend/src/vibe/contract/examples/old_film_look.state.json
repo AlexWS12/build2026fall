@@ -1,5 +1,5 @@
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "masks": {
     "trk_1": [
       {
@@ -39,5 +39,6 @@
       "description": "sepia for the intro"
     }
   ],
+  "background": [],
   "clips": []
 }

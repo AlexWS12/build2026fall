@@ -795,6 +795,52 @@ export interface components {
             /** Strength */
             strength?: number | null;
         };
+        /**
+         * BackgroundEffect
+         * @description What happens to the background (everything but the people) in a background edit (F-63).
+         *
+         *     ``blur`` softens it, like a camera's portrait mode; ``color`` replaces it with one flat
+         *     colour (black to black it out, green for a green screen). The renderer owns what each looks
+         *     like. It is a look, not a privacy mask: the people it keeps stay as they are.
+         */
+        BackgroundEffect: {
+            /**
+             * Type
+             * @enum {string}
+             */
+            type: "blur" | "color";
+            /**
+             * Strength
+             * @description Blur only: 0 = lightest, 1 = strongest. Null = default.
+             */
+            strength?: number | null;
+            /**
+             * Color
+             * @description Color only: "#rrggbb", e.g. "#000000".
+             */
+            color?: string | null;
+        };
+        /**
+         * BackgroundSpan
+         * @description Where the background is changed (F-63, ``set_background``): everything except the
+         *     detections labelled ``keep`` gets ``effect``.
+         */
+        BackgroundSpan: {
+            /** Start */
+            start: number;
+            /**
+             * End
+             * @description Null means until the end of the video.
+             */
+            end?: number | null;
+            /** Op Id */
+            op_id: string;
+            /** Request Id */
+            request_id: string;
+            /** Keep */
+            keep: string;
+            effect: components["schemas"]["BackgroundEffect"];
+        };
         /** Body_add_clip_api_projects__project_id__clips_post */
         Body_add_clip_api_projects__project_id__clips_post: {
             /** File */
@@ -1741,7 +1787,7 @@ export interface components {
         TimelineState: {
             /**
              * Schema Version
-             * @default 2
+             * @default 3
              */
             schema_version: number;
             /**
@@ -1784,6 +1830,11 @@ export interface components {
              * @description Generated whole-frame looks (F-65, schema_version 2), in the order they run: log order, then by start. Each runs on the result of the ones before it.
              */
             looks?: components["schemas"]["LookSpan"][];
+            /**
+             * Background
+             * @description Where the background (everything but the people) is changed (F-63, schema_version 3), sorted by start. Spans never overlap: later ops win.
+             */
+            background?: components["schemas"]["BackgroundSpan"][];
             /**
              * Clips
              * @description A multi-clip project's clips in their current order, in project time (F-62). Empty: the project is one video. Every time in this state is project time.

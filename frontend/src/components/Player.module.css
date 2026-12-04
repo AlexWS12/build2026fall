@@ -48,6 +48,12 @@
   pointer-events: none;
 }
 
+/* A background edit (F-63): the whole frame, with holes where the people are kept. */
+.background {
+  position: absolute;
+  inset: 0;
+}
+
 .mask {
   position: absolute;
   border: 1px solid rgb(180 169 255 / 0.65);

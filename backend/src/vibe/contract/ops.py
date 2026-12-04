@@ -4,6 +4,7 @@ One model per ``kind``. ``Op`` is the union of all of them, told apart by ``kind
 malformed op (an unknown kind, a typo in a field, a bad effect) fails validation loudly.
 """
 
+from collections.abc import Iterable
 from datetime import datetime
 from typing import Annotated, Literal
 
@@ -11,6 +12,7 @@ from pydantic import Field, TypeAdapter
 
 from vibe.contract.common import (
     AudioFilterType,
+    BackgroundEffect,
     Effect,
     Model,
     Source,
@@ -214,6 +216,43 @@ V2_KINDS = frozenset({"apply_look"})
 """Op kinds a version-1 log can't hold."""
 
 
+# --- Background (F-63, schema_version 3): everything but the people --------------------------
+
+
+class SetBackground(OpBase):
+    """Change the background over a time range (the whole video if null): everything in the
+    frame except the detections labelled ``keep`` (the people), which stay exactly as they are.
+
+    ``effect`` null restores the original background over the range. Like masks, later ops win
+    over their own range, and a range moves with its clip. Needs ``schema_version`` 3.
+    """
+
+    kind: Literal["set_background"] = "set_background"
+    keep: str = Field(
+        default="person",
+        min_length=1,
+        description='Detector label whose detections stay as they are, e.g. "person".',
+    )
+    effect: BackgroundEffect | None = Field(
+        default=None, description="What the background becomes. Null: the original background."
+    )
+    time_range: TimeRange | None = None
+
+
+V3_KINDS = frozenset({"set_background"})
+"""Op kinds a version-1 or version-2 log can't hold."""
+
+
+def version_needed(kinds: Iterable[str]) -> int:
+    """The lowest ``schema_version`` a log holding ops of these kinds can be."""
+    kinds = set(kinds)
+    if kinds & V3_KINDS:
+        return 3
+    if kinds & V2_KINDS:
+        return 2
+    return 1
+
+
 # --- History ------------------------------------------------------------------------------
 
 
@@ -248,6 +287,7 @@ EditOp = (
     | MoveClip
     | RemoveClip
     | ApplyLook
+    | SetBackground
 )
 """Ops that change the timeline. Undo and redo act on these, a whole request at a time."""
 

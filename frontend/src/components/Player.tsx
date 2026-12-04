@@ -13,12 +13,14 @@ import { BoxEditor } from './BoxEditor'
 import { Panel } from './Panel'
 import styles from './Player.module.css'
 import {
+  backgroundAt,
   boxAt,
   cutAt,
   masksAt,
   mutedAt,
   outputDuration,
   shapeAt,
+  type PreviewBackground,
   type PreviewMask,
 } from './preview'
 import { TargetBar, TargetLayer, type TargetAction } from './TargetLayer'
@@ -197,6 +199,9 @@ export function Player({
   }, [mode, state])
 
   const masks = previewing ? masksAt(state, tracks ?? [], time, analysed) : []
+  /** A background edit (F-63), drawn under the masks, as the export draws it after them from the
+   * masked frame: neither shows what the other hides. */
+  const background = previewing ? backgroundAt(state, tracks ?? [], time, analysed) : null
   /** The shape to clip an explicit mask to (F-15). Standing rules' masks stay boxes, as in
    * the export, which only makes shapes for the tracks the timeline masks by id. */
   const shapeOf = (mask: PreviewMask): ShapeFrame | null =>
@@ -432,6 +437,13 @@ export function Player({
                 )}
               </video>
               <div className={styles.overlay} aria-hidden={clickable ? undefined : true}>
+                {background && (
+                  <span
+                    className={styles.background}
+                    style={backgroundStyle(background)}
+                    data-testid="background"
+                  />
+                )}
                 {masks.map((mask) =>
                   clickable && !mask.ruleId ? (
                     <button
@@ -621,6 +633,44 @@ export function Player({
       )}
     </Panel>
   )
+}
+
+/**
+ * The background edit's layer (F-63): the whole frame blurred or filled, with a hole for each
+ * kept person's padded box. The holes are an SVG mask (alpha), so overlapping boxes stay one hole.
+ * The blur's size is approximate, like the rest of the preview; the export keeps a person by their
+ * shape when a segmenter is set, the preview always by the box.
+ */
+function backgroundStyle({ effect, keep }: PreviewBackground): CSSProperties {
+  const look: CSSProperties =
+    effect.type === 'blur'
+      ? {
+          backdropFilter: `blur(${Math.round(4 + 8 * (effect.strength ?? 0.5))}px)`,
+          WebkitBackdropFilter: `blur(${Math.round(4 + 8 * (effect.strength ?? 0.5))}px)`,
+        }
+      : { background: effect.color ?? '#000' }
+  if (keep.length === 0) return look
+  const holes = keep
+    .map(
+      ([x1, y1, x2, y2]) =>
+        `<rect x="${x1 * 1000}" y="${y1 * 1000}" width="${(x2 - x1) * 1000}" ` +
+        `height="${(y2 - y1) * 1000}" fill="black"/>`,
+    )
+    .join('')
+  const svg =
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000" preserveAspectRatio="none">' +
+    `<mask id="keep"><rect width="1000" height="1000" fill="white"/>${holes}</mask>` +
+    '<rect width="1000" height="1000" mask="url(#keep)"/></svg>'
+  const image = `url("data:image/svg+xml,${encodeURIComponent(svg)}")`
+  return {
+    ...look,
+    maskImage: image,
+    WebkitMaskImage: image,
+    maskSize: '100% 100%',
+    WebkitMaskSize: '100% 100%',
+    maskRepeat: 'no-repeat',
+    WebkitMaskRepeat: 'no-repeat',
+  }
 }
 
 function maskStyle({ box }: PreviewMask, shape: ShapeFrame | null = null): CSSProperties {

@@ -241,6 +241,34 @@ _TOOLS = (
         run=tools.remove_rule,
     ),
     ToolSpec(
+        name="change_background",
+        kind="edit",
+        description=(
+            "Change the background, everything except the people, over a time range (F-63): "
+            "blur it ('blur the background'), or replace it with one colour ('black out the "
+            "background' is #000000, 'make the background green' #00b140). The people stay as "
+            "they are. Refused if the video wasn't analysed or no person was detected."
+        ),
+        args=tools.ChangeBackgroundArgs,
+        result=tools.EditResult,
+        returns="none",
+        run=tools.change_background,
+        ref_args={"time_range": "time_range"},
+    ),
+    ToolSpec(
+        name="restore_background",
+        kind="edit",
+        description=(
+            "Bring the original background back over a time range ('unblur the background', "
+            "'remove the background colour'). Refused where the background isn't changed."
+        ),
+        args=tools.RestoreBackgroundArgs,
+        result=tools.EditResult,
+        returns="none",
+        run=tools.restore_background,
+        ref_args={"time_range": "time_range"},
+    ),
+    ToolSpec(
         name="move_clip",
         kind="edit",
         description=(

@@ -15,6 +15,7 @@ from vibe.agent.speakers import KeepSpeakerPlan, keep_speaker_reply
 from vibe.contract import AddMask, Op
 from vibe.toolbox import UI_TOOLS
 from vibe.toolbox.generated import GENERATED_TOOLS
+from vibe.toolbox.tools import BACKGROUND_COLORS
 
 _NOUNS = {
     "face": ("face", "faces"),
@@ -249,6 +250,10 @@ def _sentence(
             removed = (step.result or {}).get("removed") or [None]
             ranges = "; ".join(_when(r) for r in removed)
             return f"Stopped the standing rule for {many} ({ranges})."
+        case "change_background":
+            return f"{_background(args)}; the people stay as they are ({when})."
+        case "restore_background":
+            return f"Brought back the original background ({when})."
         case "apply_look":
             return f"Applied the generated look '{args['description']}' ({when})."
         case "undo" | "redo":
@@ -258,6 +263,17 @@ def _sentence(
         case "remove_clip":
             return f"Removed clip {(step.result or {}).get('clip')}, with every edit on it."
     return f"Ran {step.tool}."
+
+
+def _background(args: dict[str, Any]) -> str:
+    """ "Blurred the background" / "Blacked out the background" / "Made the background green"."""
+    if args.get("effect") == "blur":
+        return "Blurred the background"
+    color = args.get("color") or ""
+    if color == BACKGROUND_COLORS["black"]:
+        return "Blacked out the background"
+    name = next((n for n, c in BACKGROUND_COLORS.items() if c == color), color)
+    return f"Made the background {name}"
 
 
 def _moved(result: dict[str, Any]) -> str:

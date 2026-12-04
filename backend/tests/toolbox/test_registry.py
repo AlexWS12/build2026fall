@@ -33,6 +33,8 @@ def test_the_registry_has_the_planners_tools() -> None:
         "remove_rule",
         "move_clip",
         "remove_clip",
+        "change_background",
+        "restore_background",
     }
 
 

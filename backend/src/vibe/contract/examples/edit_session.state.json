@@ -1,5 +1,5 @@
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "masks": {
     "trk_1": [
       {
@@ -92,5 +92,6 @@
   "rules": [],
   "rule_provenance": {},
   "looks": [],
+  "background": [],
   "clips": []
 }

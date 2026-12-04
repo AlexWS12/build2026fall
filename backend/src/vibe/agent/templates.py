@@ -15,11 +15,12 @@ from vibe.contract import WHOLE_CLIP, TimeRange
 from vibe.toolbox.timecodes import CLIP as _CLIP
 from vibe.toolbox.timecodes import ORDINALS as _CLIP_ORDINALS
 from vibe.toolbox.timecodes import clip_number
-from vibe.toolbox.tools import ON_SCREEN_LABELS
+from vibe.toolbox.tools import BACKGROUND_COLORS, ON_SCREEN_LABELS
 
 _EDIT_VERBS = (
     r"blur|pixelate|black ?box|box|hide|mute|silence|unmute|restore|cut|remove|delete"
     r"|denoise|reduce|get rid of|take out|filter out|isolate|clean up"
+    r"|unblur|black\s*out|blacken|replace|swap|make|turn|paint"
 )
 _KEEP_VERBS = r"keep|(?:only|just) keep"
 _VERBS = f"{_EDIT_VERBS}|{_KEEP_VERBS}"
@@ -981,12 +982,88 @@ def is_vague_clip_change(text: str) -> bool:
     return bool(_VAGUE_CLIP.fullmatch(normalize(text)))
 
 
+# --- Background (F-63): everything but the people ------------------------------------------
+
+_BG = r"(?:the\s+|my\s+|this\s+)?(?:back\s?ground|bg)"
+_COLOR = r"(" + "|".join(sorted(BACKGROUND_COLORS, key=len, reverse=True)) + r")"
+_SOLID = r"(?:(?:a|an|plain|solid|flat|pure|just)\s+)*"
+_COLOR_TAIL = r"(?:\s+(?:screen|colou?r|background|one))?"
+_BG_BLUR = (
+    re.compile(rf"(?:blur|soften|defocus)(?:\s+out)?\s+{_BG}\b(.*)"),
+    re.compile(rf"(?:make|turn)\s+{_BG}\s+(?:blurry|blurred|out of focus|soft)\b(.*)"),
+)
+_BG_BLACK = (
+    re.compile(rf"(?:black\s*out|blacken)\s+{_BG}\b(.*)"),
+    re.compile(rf"(?:make|turn|paint)\s+{_BG}\s+(?:all\s+)?black\b(.*)"),
+)
+_BG_COLOR = (
+    re.compile(
+        rf"(?:replace|swap|change|fill)\s+{_BG}\s+(?:with|for|to)\s+{_SOLID}{_COLOR}"
+        rf"{_COLOR_TAIL}\b(.*)"
+    ),
+    re.compile(
+        rf"(?:make|turn|paint|colou?r)\s+{_BG}\s+(?:all\s+)?{_SOLID}{_COLOR}{_COLOR_TAIL}\b(.*)"
+    ),
+    re.compile(
+        rf"(?:put|use)\s+{_SOLID}{_COLOR}\s+(?:screen|background)\s+behind\s+"
+        r"(?:me|us|them|him|her|everyone|everybody|(?:the\s+)?(?:people|person|speaker))\b(.*)"
+    ),
+)
+_BG_RESTORE = (
+    re.compile(rf"(?:unblur|restore|reset|bring\s+back)\s+{_BG}\b(.*)"),
+    re.compile(
+        rf"(?:remove|undo|take\s+off|turn\s+off|get\s+rid\s+of)\s+{_BG}\s+"
+        r"(?:blur|colou?r|change|effect|edit)\b(.*)"
+    ),
+    re.compile(rf"stop\s+(?:blurring|changing|colou?ring)\s+{_BG}\b(.*)"),
+)
+"""Background edits (F-63): blur it, black it out, or replace it with a colour; the people stay
+as they are. A time after it works like a mask's ("for the first 10 seconds"). "Remove the
+background noise" stays audio (``_DENOISE``): restoring needs blur / colour / change after
+"background". "Remove the people in the background" (inpainting, F-16) isn't one of these."""
+
+
+def _change_background(args: dict[str, Any], rest: str, steps: _Steps) -> Matched:
+    when = _time(rest)
+    if when is None:
+        return None
+    steps.add("change_background", {**args, **_time_args(when, steps)})
+    return _scope(when)
+
+
+def _bg_blur(match: re.Match[str], steps: _Steps) -> Matched:
+    return _change_background({"effect": "blur"}, match.group(1), steps)
+
+
+def _bg_black(match: re.Match[str], steps: _Steps) -> Matched:
+    args = {"effect": "color", "color": BACKGROUND_COLORS["black"]}
+    return _change_background(args, match.group(1), steps)
+
+
+def _bg_color(match: re.Match[str], steps: _Steps) -> Matched:
+    color, rest = match.groups()
+    args = {"effect": "color", "color": BACKGROUND_COLORS[color]}
+    return _change_background(args, rest, steps)
+
+
+def _bg_restore(match: re.Match[str], steps: _Steps) -> Matched:
+    when = _time(match.group(1))
+    if when is None:
+        return None
+    steps.add("restore_background", _time_args(when, steps))
+    return _scope(when)
+
+
 _TEMPLATES: tuple[tuple[re.Pattern[str], Callable[[re.Match[str], _Steps], Matched]], ...] = (
     (_MOVE_CLIP, _move_clip),
     (_MAKE_CLIP, _make_clip),
     (_SWAP_CLIPS, _swap_clips),
     (_REMOVE_CLIP, _remove_clip),
     (_REMOVE_CLIPS, _remove_clips),
+    *((p, _bg_blur) for p in _BG_BLUR),
+    *((p, _bg_black) for p in _BG_BLACK),
+    *((p, _bg_color) for p in _BG_COLOR),
+    *((p, _bg_restore) for p in _BG_RESTORE),
     (_RULE_ALWAYS, _rule),
     (_RULE_FROM_NOW, _rule),
     (_RULE_WHENEVER, _rule),

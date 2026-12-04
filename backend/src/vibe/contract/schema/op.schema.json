@@ -361,6 +361,54 @@
       "title": "ApplyLook",
       "type": "object"
     },
+    "BackgroundEffect": {
+      "additionalProperties": false,
+      "description": "What happens to the background (everything but the people) in a background edit (F-63).\n\n``blur`` softens it, like a camera's portrait mode; ``color`` replaces it with one flat\ncolour (black to black it out, green for a green screen). The renderer owns what each looks\nlike. It is a look, not a privacy mask: the people it keeps stay as they are.",
+      "properties": {
+        "type": {
+          "enum": [
+            "blur",
+            "color"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "strength": {
+          "anyOf": [
+            {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Blur only: 0 = lightest, 1 = strongest. Null = default.",
+          "title": "Strength"
+        },
+        "color": {
+          "anyOf": [
+            {
+              "pattern": "^#[0-9a-f]{6}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Color only: \"#rrggbb\", e.g. \"#000000\".",
+          "title": "Color"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "BackgroundEffect",
+      "type": "object"
+    },
     "ConfirmMask": {
       "additionalProperties": false,
       "description": "A person checked that these targets are hidden correctly over this range (F-41).\n\nTakes a stretch off the review queue. It changes nothing in the render. A later ``add_mask``,\n``remove_mask`` or ``set_effect`` on the same targets and range takes the confirmation\nback: a changed mask needs a new review. A combined fix in one request must write ``set_effect``\nbefore ``confirm_mask``.",
@@ -995,6 +1043,85 @@
       "title": "Rule",
       "type": "object"
     },
+    "SetBackground": {
+      "additionalProperties": false,
+      "description": "Change the background over a time range (the whole video if null): everything in the\nframe except the detections labelled ``keep`` (the people), which stay exactly as they are.\n\n``effect`` null restores the original background over the range. Like masks, later ops win\nover their own range, and a range moves with its clip. Needs ``schema_version`` 3.",
+      "properties": {
+        "op_id": {
+          "description": "Unique in the log.",
+          "title": "Op Id",
+          "type": "string"
+        },
+        "request_id": {
+          "description": "The chat message or UI action that caused this op. Undo works per request.",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "source": {
+          "enum": [
+            "agent",
+            "user"
+          ],
+          "title": "Source",
+          "type": "string"
+        },
+        "created_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Created At"
+        },
+        "kind": {
+          "const": "set_background",
+          "default": "set_background",
+          "title": "Kind",
+          "type": "string"
+        },
+        "keep": {
+          "default": "person",
+          "description": "Detector label whose detections stay as they are, e.g. \"person\".",
+          "minLength": 1,
+          "title": "Keep",
+          "type": "string"
+        },
+        "effect": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BackgroundEffect"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "What the background becomes. Null: the original background."
+        },
+        "time_range": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TimeRange"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "request_id",
+        "source"
+      ],
+      "title": "SetBackground",
+      "type": "object"
+    },
     "SetEffect": {
       "additionalProperties": false,
       "description": "Change the effect where targets are already masked. Doesn't mask anything new.",
@@ -1294,6 +1421,7 @@
       "remove_clip": "#/$defs/RemoveClip",
       "remove_mask": "#/$defs/RemoveMask",
       "remove_rule": "#/$defs/RemoveRule",
+      "set_background": "#/$defs/SetBackground",
       "set_effect": "#/$defs/SetEffect",
       "uncut": "#/$defs/Uncut",
       "undo": "#/$defs/Undo",
@@ -1349,6 +1477,9 @@
     },
     {
       "$ref": "#/$defs/ApplyLook"
+    },
+    {
+      "$ref": "#/$defs/SetBackground"
     },
     {
       "$ref": "#/$defs/Undo"

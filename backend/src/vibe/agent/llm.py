@@ -138,7 +138,10 @@ in a project made of several clips also "the second clip", "clip 3" and "the las
 blur unless the user names another effect.
 6. "Keep only X" means keep_range over X: it cuts everything else. A plan has at most one \
 keep_range. unmute brings back sound that a mute silenced. denoise reduces background noise \
-(hiss, hum, fans); it doesn't cut anything.
+(hiss, hum, fans); it doesn't cut anything. change_background changes everything except the \
+people: "blur" it, or "color" it with a "#rrggbb" ("black out the background" is "#000000", a \
+green screen "#00b140"); restore_background brings the original back. Removing people from the \
+background is not a background change.
 7. Ask instead of guessing, with the question in "clarify" and no calls, when:
    - it isn't clear who or what to edit ("blur him"), or the request is vague ("make it nicer");
    - a number has no unit and could be seconds or minutes ("cut 10 to 20");

@@ -1,4 +1,5 @@
 import type {
+  BackgroundEffect,
   Box,
   Diarization,
   Effect,
@@ -112,6 +113,44 @@ function ruleMasks(rule: Rule, tracks: Track[], t: number, analysed: boolean): P
     masks.push({ trackId: track.track_id, ruleId, effect, box })
   }
   return masks.sort((a, b) => (a.trackId < b.trackId ? -1 : 1))
+}
+
+/** How much a kept person's box grows in a background edit (render/background.py,
+ * KEEP_PADDING). */
+export const KEEP_PADDING = 0.15
+
+export interface PreviewBackground {
+  effect: BackgroundEffect
+  /** The people kept as they are: padded boxes. Empty: the whole frame changes. */
+  keep: Box[]
+}
+
+/**
+ * The background edit at source time `t` (F-63), as render/frame.py draws it: everything except
+ * the tracks labelled like its `keep`, each kept by its padded box over a standing rule's window.
+ * The export keeps a person by their shape when a segmenter is set; the preview always keeps the
+ * box. With no analysis, or no detector track with that label, nobody is kept (the export
+ * refuses those, as the toolbox does before writing one). Null: no background edit now.
+ */
+export function backgroundAt(
+  state: TimelineState,
+  tracks: Track[],
+  t: number,
+  analysed: boolean,
+): PreviewBackground | null {
+  const span = (state.background ?? []).find((s) => inRange(s, t))
+  if (!span) return null
+  const detected = tracks.some((track) => track.source === 'detector' && track.label === span.keep)
+  if (!analysed || !detected) return { effect: span.effect, keep: [] }
+  const keep: Box[] = []
+  for (const track of tracks) {
+    if (track.label !== span.keep) continue
+    const lo = track.keyframes[0].t - HOLD_SECONDS
+    const hi = track.keyframes[track.keyframes.length - 1].t + HOLD_SECONDS
+    if (t < lo || t > hi) continue
+    keep.push(padded(boxAt(track, Math.max(t, lo)), KEEP_PADDING))
+  }
+  return { effect: span.effect, keep }
 }
 
 /** A shape this close in time to a keyframe's is still drawn; further, the box is. */

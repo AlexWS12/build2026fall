@@ -1,5 +1,5 @@
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "masks": {},
   "reviewed": {},
   "cuts": [
@@ -25,6 +25,7 @@
   "rules": [],
   "rule_provenance": {},
   "looks": [],
+  "background": [],
   "clips": [
     {
       "clip_id": "clip_b",

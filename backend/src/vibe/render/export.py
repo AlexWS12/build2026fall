@@ -14,6 +14,10 @@ fails the export fails: nothing is written with the look on only part of the cli
 timeline's ``looks`` (``apply_look`` ops, D-035) are turned into that look by the caller
 (``codegen.project_look``), which loads the checked code; a timeline with looks and no ``look``
 is refused (``UnsupportedEdit``) rather than exported without them.
+
+A background edit (F-63) is drawn once, with the masks before the look, so the look runs on the
+changed background like on the rest of the frame (a sepia look over a blurred background); the
+pass after the look draws only the masks.
 """
 
 import os
@@ -103,6 +107,9 @@ class RenderResult:
     shape_use: dict[str, ShapeUse] = field(default_factory=dict)
     """With ``masks``: per explicitly masked track, frames hidden by its shape vs by its padded
     box (F-15). Empty without ``masks``."""
+    keep_shape_use: ShapeUse = field(default_factory=ShapeUse)
+    """For background edits (F-63): how often a kept person was kept by their shape vs their
+    padded box, per person per frame. Shapes need ``masks``."""
 
     @property
     def also_silenced_seconds(self) -> float:
@@ -164,7 +171,8 @@ def export(
     check_audio(state, diarization)
     speaker_mutes = resolve_speaker_mutes(state, diarization)
     state = speaker_mutes.state  # from here on, every mute silences all the audio
-    renderer = FrameRenderer(state, tracks, masks, analysed=analysed)
+    # With a look, the background is drawn before it (by premask) and not again after it.
+    renderer = FrameRenderer(state, tracks, masks, analysed=analysed, background=look is None)
     # Its own renderer: FrameRenderer tracks issues frame to frame, so one instance per pass.
     premask = FrameRenderer(state, tracks, masks, analysed=analysed) if look is not None else None
     check_rule_coverage(state, tracks)
@@ -195,6 +203,7 @@ def export(
         audit,
         speaker_mutes.also_silenced,
         renderer.shape_use,
+        (premask or renderer).keep_shape_use,
     )
 
 
