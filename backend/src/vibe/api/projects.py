@@ -934,7 +934,13 @@ def get_captions(
     if transcript is None:
         raise HTTPException(status_code=404, detail="no transcript yet: transcribe the video first")
     duration = _probe(storage, project).duration
-    cues = make_cues(transcript, project.state(), timing=timing, duration=duration)
+    cues = make_cues(
+        transcript,
+        project.state(),
+        timing=timing,
+        duration=duration,
+        diarization=_diarization(storage, project),
+    )
     media_type, write = _CAPTION_FORMATS[format]
     filename = _caption_filename(project.info.name, format)
     return Response(
@@ -1296,7 +1302,13 @@ def _burn_cues(storage: Storage, project: Project, state: TimelineState) -> list
             "or export without captions.",
         )
     duration = _probe(storage, project).duration
-    return make_cues(transcript, state, timing="output", duration=duration)
+    return make_cues(
+        transcript,
+        state,
+        timing="output",
+        duration=duration,
+        diarization=_diarization(storage, project),
+    )
 
 
 @router.post("/{project_id}/exports")

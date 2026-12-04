@@ -121,8 +121,12 @@ def _cut_hops(n: int, hop: float, cuts: Sequence[TimeRange]) -> list[bool]:
     return gone
 
 
-def _said_hops(ctx: ToolContext, n: int, hop: float) -> list[bool]:
-    """Which hops a transcript word (padded by ``SILENCE_PAD_S``) covers: those are kept."""
+def _said_hops(
+    ctx: ToolContext, n: int, hop: float, gone: Sequence[bool] | None = None
+) -> list[bool]:
+    """Which hops a transcript word (padded by ``SILENCE_PAD_S``) covers: those are kept. A word
+    an earlier cut removed (by its middle hop, as in ``gone``) isn't heard any more, so it keeps
+    nothing; its padding would otherwise split the pause beside the cut (dry run 4)."""
     said = [False] * n
     if ctx.transcript is None:
         return said
@@ -131,6 +135,9 @@ def _said_hops(ctx: ToolContext, n: int, hop: float) -> list[bool]:
         if not spans and segment.text.strip():
             spans = [(segment.start, segment.end)]
         for start, end in spans:
+            middle = min(n - 1, max(0, int((start + end) / 2 / hop)))
+            if gone is not None and gone[middle]:
+                continue
             first = max(0, math.floor((start - SILENCE_PAD_S) / hop))
             last = min(n, math.ceil((end + SILENCE_PAD_S) / hop))
             for i in range(first, last):
@@ -218,7 +225,7 @@ def find_silences(args: FindSilencesArgs, ctx: ToolContext) -> FindSilencesResul
     for start, end in _runs([not q for q in quiet]):
         if 0 < start and end < len(quiet) and end - start <= blip:
             quiet[start:end] = [True] * (end - start)  # a click inside a pause
-    said = _said_hops(ctx, n, hop)
+    said = _said_hops(ctx, n, hop, gone)
     quiet = [q and not said[i] for q, i in zip(quiet, looked, strict=True)]
 
     min_hops = math.ceil(args.min_seconds / hop - 1e-9)

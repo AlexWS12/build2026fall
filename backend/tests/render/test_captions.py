@@ -256,6 +256,21 @@ def test_a_per_speaker_mute_drops_words_too():
     assert [c.lines for c in cues] == [("a b c",)]
 
 
+def test_a_speaker_mute_with_speaker_turns_drops_only_that_speakers_words():
+    # Dry run 4: "mute speaker 2" emptied every caption. With turns, only S2's words go.
+    from vibe.modules.diarize import Diarization
+
+    turns = [
+        {"start": 0.0, "end": 2.0, "speaker": "S1"},
+        {"start": 2.0, "end": 5.0, "speaker": "S2"},
+    ]
+    who = Diarization.model_validate({"model": "test", "speakers": ["S1", "S2"], "turns": turns})
+    cues = make_cues(FIVE, state_of(mute(0.0, None, speaker="S2")), diarization=who)
+    assert " ".join(line for c in cues for line in c.lines) == "a b"
+    # Without the turns it can't tell who said what, so it hides everything (fail closed).
+    assert make_cues(FIVE, state_of(mute(0.0, None, speaker="S2"))) == []
+
+
 def test_muted_words_become_one_placeholder_per_run():
     state = state_of(mute(1.0, 3.0))
     cues = make_cues(FIVE, state, muted_placeholder="[muted]")
