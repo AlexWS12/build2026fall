@@ -89,3 +89,17 @@ test("speaker turns that can't be read are still an error (F-32)", async () => {
   vi.stubGlobal('fetch', vi.fn(async () => new Response(body, { status: 503 })))
   await expect(httpClient.getSpeakers('p1')).rejects.toThrow("can't be read")
 })
+
+test('export asks for burned-in captions only when told to (F-61)', async () => {
+  const reply = JSON.stringify({ name: 'export_1.mp4', url: '/x', duration: 1, issues: [] })
+  const fetch = vi.fn(async (_url: string, _init?: RequestInit) => new Response(reply, { status: 200 }))
+  vi.stubGlobal('fetch', fetch)
+
+  await httpClient.exportVideo('p1')
+  await httpClient.exportVideo('p1', true)
+
+  expect(fetch.mock.calls.map(([url, init]) => [url, init?.method])).toEqual([
+    ['/api/projects/p1/exports', 'POST'],
+    ['/api/projects/p1/exports?captions=burn', 'POST'],
+  ])
+})

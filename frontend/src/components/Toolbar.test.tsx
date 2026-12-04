@@ -137,3 +137,33 @@ describe('the spots to check never stay over the player (bug C)', () => {
     )
   })
 })
+
+describe('Toolbar burn-in captions (F-61)', () => {
+  const box = () => screen.getByRole('checkbox', { name: 'Burn in captions' })
+  const exportButton = () => screen.getByRole('button', { name: 'Export' })
+
+  test('is off by default, and Export renders without captions', () => {
+    const calls: boolean[] = []
+    renderToolbar({ canBurnCaptions: true, onExport: (burn) => calls.push(burn) })
+    expect(box()).not.toBeChecked()
+    fireEvent.click(exportButton())
+    expect(calls).toEqual([false])
+  })
+
+  test('ticked, Export asks for the captions to be burned in', () => {
+    const calls: boolean[] = []
+    renderToolbar({ canBurnCaptions: true, onExport: (burn) => calls.push(burn) })
+    fireEvent.click(box())
+    fireEvent.click(exportButton())
+    expect(calls).toEqual([true])
+  })
+
+  test('is disabled without a transcript, and never sends a burn', () => {
+    const calls: boolean[] = []
+    renderToolbar({ canBurnCaptions: false, onExport: (burn) => calls.push(burn) })
+    expect(box()).toBeDisabled()
+    expect(box()).not.toBeChecked()
+    fireEvent.click(exportButton())
+    expect(calls).toEqual([false])
+  })
+})
