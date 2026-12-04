@@ -96,7 +96,7 @@ export interface TracksReply {
   tracks: Track[]
 }
 
-// --- Contract: derived timeline state (schema_version 2) --------------------------------
+// --- Contract: derived timeline state (schema_version 3) --------------------------------
 
 /** Source time in seconds. `end: null` means until the end of the video. */
 export interface TimeRange {
@@ -135,6 +135,22 @@ export interface LookSpan extends Span {
   description: string
 }
 
+/** What a background edit (F-63) does to everything but the people. */
+export interface BackgroundEffect {
+  type: 'blur' | 'color'
+  /** Blur only: 0 = lightest, 1 = strongest. Null = the default. */
+  strength: number | null
+  /** Color only: "#rrggbb". */
+  color: string | null
+}
+
+/** Where the background is changed (F-63, `set_background`): everything except the tracks
+ * labelled `keep` (the people) gets `effect`. */
+export interface BackgroundSpan extends Span {
+  keep: string
+  effect: BackgroundEffect
+}
+
 export interface Rule {
   rule_id: string
   category: string
@@ -156,6 +172,9 @@ export interface TimelineState {
   /** Generated looks (F-65, schema_version 2), in the order they run. The player can't draw
    * them (the export does). Missing from servers older than schema_version 2. */
   looks?: LookSpan[]
+  /** Background edits (F-63, schema_version 3), sorted by start, never overlapping. Missing from
+   * servers older than schema_version 3. */
+  background?: BackgroundSpan[]
   /** A multi-clip project's clips in their current order, in project time (F-62 phase 2).
    * Missing or empty: the project is one video. */
   clips?: ClipSpan[]

@@ -228,6 +228,7 @@
 .tag.cut,
 .tag.mute,
 .tag.filter,
+.tag.background,
 .tag.look {
   outline: 0;
   box-shadow: inset 0 0 0 1px var(--tag-line);
@@ -256,6 +257,12 @@
   --tag-fill: rgb(47 211 186 / 0.12);
   --tag-line: rgb(47 211 186 / 0.35);
   color: #8ff0e0;
+}
+
+.tag.background {
+  --tag-fill: rgb(122 196 92 / 0.12);
+  --tag-line: rgb(122 196 92 / 0.35);
+  color: #c4eeb0;
 }
 
 .tag.look {
@@ -413,6 +420,12 @@
 .filter {
   --glow: rgb(47 211 186 / 0.9);
   background: linear-gradient(180deg, #4fe3cc, #22bfa8);
+}
+
+/* A background edit (F-63): everything but the people. */
+.background {
+  --glow: rgb(122 196 92 / 0.9);
+  background: linear-gradient(180deg, #96d97a, #6cb84e);
 }
 
 /* A generated look (F-65): drawn in the export, not in the player. */
