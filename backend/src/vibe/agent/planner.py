@@ -11,15 +11,16 @@ couldn't turn that into an edit" reply and asks for a whole-frame look becomes
 
 import logging
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from pydantic import ValidationError
 
 from vibe.agent.grounding import confirm_question, invented_cuts
 from vibe.agent.looks import generated_fallback
 from vibe.agent.plan import Clarify, Plan, PlannerResult
+from vibe.agent.speakers import KeepSpeaker, keep_speaker_request, plan_keep_speaker
 from vibe.agent.templates import (
     NOISE_WORDS,
     VOICE_WORDS,
@@ -32,6 +33,9 @@ from vibe.agent.templates import (
 from vibe.agent.timeparse import TimeParseError
 from vibe.agent.validate import validate_plan
 from vibe.toolbox import TOOLS, ToolSpec, with_selection
+
+if TYPE_CHECKING:
+    from vibe.modules.diarize import Diarization
 
 logger = logging.getLogger(__name__)
 
@@ -144,6 +148,7 @@ def plan_request(
     selection: bool = False,
     history: Sequence[Turn] = (),
     codegen: bool = False,
+    speakers: "Callable[[], Diarization | None] | None" = None,
 ) -> PlannerResult:
     """``selection``: the user pointed at something with this request (F-66). Then
     ``selected_targets`` is offered, and a plan that doesn't use it is asked about instead of
@@ -154,12 +159,31 @@ def plan_request(
 
     ``codegen``: generated tools are on (F-65, ``VIBE_CODEGEN``). Then a request answered only
     with the general reply, that asks for a whole-frame look, is planned as ``apply_generated``.
-    Off (the default), nothing changes."""
+    Off (the default), nothing changes.
+
+    ``speakers``: loads the video's speaker turns (F-32). Called only for a request that keeps
+    one speaker ("keep only the main speaker", F-34 phase B), which is planned from them as one
+    ``mute`` per other speaker. Without it, or when it gives None, that request is asked about.
+    """
     history = tuple(history)[-HISTORY_TURNS:]
     if not selection:
-        return _plan(text, registry, llm, selection=False, history=history, codegen=codegen)
+        return _plan(
+            text,
+            registry,
+            llm,
+            selection=False,
+            history=history,
+            codegen=codegen,
+            speakers=speakers,
+        )
     result = _plan(
-        text, with_selection(registry), llm, selection=True, history=history, codegen=codegen
+        text,
+        with_selection(registry),
+        llm,
+        selection=True,
+        history=history,
+        codegen=codegen,
+        speakers=speakers,
     )
     if isinstance(result, Plan) and not any(c.tool == "selected_targets" for c in result.calls):
         return Clarify(question=SELECTION_UNUSED_QUESTION, reason=SELECTION_UNUSED)
@@ -174,7 +198,14 @@ def _plan(
     selection: bool,
     history: Sequence[Turn],
     codegen: bool = False,
+    speakers: "Callable[[], Diarization | None] | None" = None,
 ) -> PlannerResult:
+    keep = keep_speaker_request(text)
+    if isinstance(keep, KeepSpeaker):
+        # Before the templates and the LLM: neither can hear who talks the most.
+        return plan_keep_speaker(keep, speakers() if speakers is not None else None)
+    if keep is not None:
+        return keep
     try:
         plan = parse(text, selected=selection)
     except MixedTimeError as exc:
