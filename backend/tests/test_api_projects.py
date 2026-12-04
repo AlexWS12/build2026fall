@@ -1858,6 +1858,49 @@ def test_export_with_a_speaker_mute_and_no_diarization_is_422(
     assert list(storage.open_project(project_id).exports_dir.iterdir()) == []
 
 
+def test_mute_speaker_2_from_chat_to_export(
+    client: TestClient, storage: Storage, long_clip: Path
+) -> None:
+    """F-32 end to end on the stub backend: the cached diarization, the chat, the op, the
+    export, and every way it asks or refuses instead of muting the wrong voice."""
+    project_id = upload(client, long_clip)["project_id"]
+    base = f"/api/projects/{project_id}"
+
+    def say(text: str) -> dict:
+        response = client.post(f"{base}/requests", json={"text": text})
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    # Never diarized: refused, and nothing is muted (not everyone, not a guess).
+    reply = say("mute speaker 2")
+    assert reply["status"] != "applied" and "no speaker turns" in reply["reply"]
+    assert client.get(f"{base}/state").json()["mutes"] == []
+
+    _cache_fixture_diarization(storage, project_id)
+
+    # A description is asked about: who is who isn't known.
+    reply = say("mute the man")
+    assert reply["status"] == "clarify" and "speaker 2" in reply["reply"]
+    reply = say("mute speaker 3")  # not in the video
+    assert reply["status"] != "applied" and "S1, S2" in reply["reply"]
+    assert client.get(f"{base}/state").json()["mutes"] == []
+
+    reply = say("mute speaker 2")
+    assert reply["status"] == "applied" and "speaker 2" in reply["reply"]
+    mutes = client.get(f"{base}/state").json()["mutes"]
+    assert [(m["start"], m["end"], m["speaker"]) for m in mutes] == [(0, None, "S2")]
+
+    made = export(client, project_id)
+    samples, rate = extract_audio(storage.open_project(project_id).exports_dir / made["name"])
+
+    def level(start: float, end: float) -> float:
+        return float(np.abs(samples[round(start * rate) : round(end * rate)]).max())
+
+    assert level(4.1, 5.9) < 0.01 and level(8.1, 9.4) < 0.01  # speaker 2 is silent
+    assert level(1.0, 3.4) > 0.1 and level(6.6, 7.9) > 0.1  # speaker 1 still sounds
+    assert any("also silenced" in i for i in made["issues"])
+
+
 # --- VIBE_TRANSCRIBE_BACKEND: transcripts on another backend than the rest ------------------
 
 
