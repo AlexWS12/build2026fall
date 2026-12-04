@@ -227,6 +227,30 @@ def test_describe_tracks_reads_the_crops_from_the_video(square_clip: Path) -> No
     assert verdicts == {"trk_red": "yes", "trk_blue": "no"}
 
 
+def test_tracks_judged_at_once_keep_their_own_verdicts(square_clip: Path) -> None:
+    # Judged a few at a time (JUDGE_WORKERS); a slow judge still gives each track its answer.
+    import threading
+    import time
+
+    threads: set[int] = set()
+
+    class SlowColorJudge(ColorJudge):
+        def judge(self, crops, label, description):  # type: ignore[no-untyped-def]
+            threads.add(threading.get_ident())
+            time.sleep(0.05)
+            return super().judge(crops, label, description)
+
+    pair = [red_track(), blue_track()]
+    many = [t.model_copy(update={"track_id": f"{t.track_id}_{i}"}) for i in range(4) for t in pair]
+
+    verdicts = describe_tracks(square_clip, many, "red", SlowColorJudge())
+
+    assert verdicts == {
+        t.track_id: ("yes" if t.track_id.startswith("trk_red") else "no") for t in many
+    }
+    assert len(threads) > 1
+
+
 def test_a_track_too_small_to_crop_is_unsure(square_clip: Path) -> None:
     key = Keyframe(t=0, box=(0.5, 0.5, 0.51, 0.51), conf=0.9, state="detected")
     speck = Track(track_id="trk_speck", label="thing", source="detector", keyframes=[key])

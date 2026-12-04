@@ -30,6 +30,7 @@ import re
 from abc import ABC, abstractmethod
 from bisect import bisect_right
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import ClassVar, Literal
 
@@ -58,6 +59,10 @@ _MIN_SIDE = 4  # pixels; a smaller crop holds nothing a judge can use
 _CROPS_VERSION = 2
 """In every cache key. Bump it when the pixels a judge is shown change (2: a keyframe past the
 end of the video gives no crop, where it used to be cut from the last frame)."""
+
+JUDGE_WORKERS = 4
+"""Tracks judged at once. The judges only wait on their server (Ollama, or a cloud API), so a
+few in flight cut the wait without changing any verdict."""
 
 
 class DescribeError(ModuleError, DescriberError):
@@ -348,7 +353,13 @@ def describe_tracks(
                         crops[track_id].append(crop)
     except (VideoError, OSError) as e:
         raise DescribeError(f"can't read {video} to check {description!r}: {e}") from e
-    return {t.track_id: judge.judge(crops[t.track_id], t.label, description) for t in tracks}
+    if len(tracks) < 2:
+        return {t.track_id: judge.judge(crops[t.track_id], t.label, description) for t in tracks}
+    # Each verdict is one request to the judge's server, independent of the others: asked a few
+    # at a time, 46 people took 157 s one by one with llava:7b on an RTX 5070 (2026-12-04).
+    with ThreadPoolExecutor(max_workers=JUDGE_WORKERS) as pool:
+        verdicts = pool.map(lambda t: judge.judge(crops[t.track_id], t.label, description), tracks)
+        return {t.track_id: v for t, v in zip(tracks, verdicts, strict=True)}
 
 
 # --- several criteria ---------------------------------------------------------------------

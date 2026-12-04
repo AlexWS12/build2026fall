@@ -117,16 +117,24 @@ def test_a_clip_shorter_than_one_frame_is_returned_unchanged() -> None:
 
 
 def test_the_backend_comes_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    samples = noise(RATE)
     monkeypatch.setenv("VIBE_BACKEND", "local")
 
-    with pytest.raises(DenoiseError, match="'local'"):
-        denoise(noise(RATE), RATE)
+    assert np.array_equal(denoise(samples, RATE), denoise(samples, RATE, backend="stub"))
 
 
 @pytest.mark.parametrize("backend", ["local", "remote"])
-def test_backends_that_arent_built_fail_instead_of_returning_noisy_audio(backend: str) -> None:
-    with pytest.raises(DenoiseError, match="isn't built yet"):
-        denoise(noise(RATE), RATE, backend=backend)  # type: ignore[arg-type]
+def test_local_and_remote_run_the_same_gate_as_stub(backend: str) -> None:
+    # D-039: no model of their own yet, so a real-model server still denoises (it used to
+    # refuse, which stopped every export with noise reduction on VIBE_BACKEND=local).
+    samples = noise(RATE)
+    out = denoise(samples, RATE, backend=backend)  # type: ignore[arg-type]
+    assert np.array_equal(out, denoise(samples, RATE, backend="stub"))
+
+
+def test_an_unknown_backend_is_refused() -> None:
+    with pytest.raises(DenoiseError, match="unknown"):
+        denoise(noise(RATE), RATE, backend="gpu-farm")  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(

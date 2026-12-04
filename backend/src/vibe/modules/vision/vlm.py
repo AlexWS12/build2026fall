@@ -194,6 +194,13 @@ class VlmJudge(Judge):
                 f"{self.model!r}: {_detail(e)}"
             ) from e
         except (OSError, ValueError, http.client.HTTPException) as e:
+            reason = e.reason if isinstance(e, urllib.error.URLError) else e
+            if isinstance(reason, ConnectionRefusedError):
+                # Shown in the chat: plain words, not "<urlopen error [WinError 10061] ...>".
+                raise DescribeError(
+                    f"the description model's server ({self.url}) isn't running; start Ollama "
+                    "(or open the tunnel) and ask again"
+                ) from e
             raise DescribeError(
                 f"can't get an answer from the VLM server at {self.url}: {e}. Is it running, "
                 "and is the tunnel (if any) open?"
