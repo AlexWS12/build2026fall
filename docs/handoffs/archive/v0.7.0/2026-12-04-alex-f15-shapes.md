@@ -11,7 +11,7 @@ status: ready for review
 # F-15 finished on top of Luis's spike: main merged in, off by default, fixed for multi-clip projects, and every shape failure falls back to the box
 
 Builds on [Luis's entry](2026-11-25-luis-f15-shape-masks.md) and his
-[research note](../research/f15-segmentation-masks.md). The feature is his: SAM 2.1 and stub
+[research note](../../../research/f15-segmentation-masks.md). The feature is his: SAM 2.1 and stub
 segmenters, the masks cache (COCO RLE), `render/shape.py`, the `/shapes` routes, the preview's
 CSS `mask-image` and the CLI's `--segmenter`. This branch is `origin/luis/f15-shapes` (closed
 draft #49) with `origin/main` **merged** in (not rebased, so his 3 commits and authorship stay),

@@ -29,7 +29,7 @@ status: in progress
 
 ### Part 2 (later the same day): the model
 - **Merged `origin/main`** into the branch (99d45f8, no rebase), keeping both sides in all 8 conflicted files; fixed one stale "F-32" assertion that the missing ffmpeg had been hiding (e919637).
-- **Model shortlist:** [docs/research/f32-diarization-model.md](../research/f32-diarization-model.md), with the licenses and training-data terms checked against the model cards (33 sources). Recommends sherpa-onnx + pyannote segmentation-3.0 + WeSpeaker ResNet34-LM, and drafts **D-028 (Proposed)**. D-028 is **not** in `docs/ARCHITECTURE.md` yet: the team decides first.
+- **Model shortlist:** [docs/research/f32-diarization-model.md](../../../research/f32-diarization-model.md), with the licenses and training-data terms checked against the model cards (33 sources). Recommends sherpa-onnx + pyannote segmentation-3.0 + WeSpeaker ResNet34-LM, and drafts **D-028 (Proposed)**. D-028 is **not** in `docs/ARCHITECTURE.md` yet: the team decides first.
 - **`local` backend** in `modules/diarize.py`: `DiarizationAnalysis` through `run_analysis`, so `remote` works the same way on the model server.
   - sherpa-onnx runs both models as ONNX on the CPU (tier 0, no PyTorch). Settings: `threshold` (default 0.5), `num_speakers` (default -1 = find them).
   - `turns_from_segments` rounds to the millisecond, relabels clusters to `S1..Sn` by first turn, and joins one speaker's touching or overlapping pieces.

@@ -10,7 +10,7 @@ status: ready for review
 
 # F-34: Eduardo's review nits from #41 are fixed. A sound word after "mute" or "blur" no longer gets the noise question, and two filters over one time phrase merge into one
 
-The F-34 card went back to In Progress on Trello with no note. The open items in writing were Eduardo's nits on #41, listed in my [F-34 handoff](archive/v0.6.0/2026-11-21-nickolas-f34-isolate-voice.md) under next steps, so this branch fixes those. It also adds tests around F-34's request side. No shared files: no tool names, arguments, routes or contract changes. These are bug fixes, so they fit the freeze.
+The F-34 card went back to In Progress on Trello with no note. The open items in writing were Eduardo's nits on #41, listed in my [F-34 handoff](../v0.6.0/2026-11-21-nickolas-f34-isolate-voice.md) under next steps, so this branch fixes those. It also adds tests around F-34's request side. No shared files: no tool names, arguments, routes or contract changes. These are bug fixes, so they fit the freeze.
 
 ## What changed
 - **`agent/planner.py`, `_question_for`:** a sound word ("typing", "fan", "clicks", …) only gets "When should I reduce the noise?" when the verb isn't a visual or mute verb.

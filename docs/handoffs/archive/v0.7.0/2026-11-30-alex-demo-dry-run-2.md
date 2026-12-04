@@ -10,7 +10,7 @@ status: ready for review
 
 # Second demo dry run on v0.6.0: 10 of 12 bugs fixed on screen, 3 still open, 1 new bad bug in the drawn-box follower
 
-No feature code changed. This entry repeats the [first dry run](archive/v0.6.0/2026-11-30-alex-demo-dry-run.md) on `main` at v0.6.0 (`50d7877`), in stub mode, on Windows, using its runbook. Every result below was seen on screen, in the API's replies, in the project files or in the exported file. Anything not checked is under "Not tested".
+No feature code changed. This entry repeats the [first dry run](../v0.6.0/2026-11-30-alex-demo-dry-run.md) on `main` at v0.6.0 (`50d7877`), in stub mode, on Windows, using its runbook. Every result below was seen on screen, in the API's replies, in the project files or in the exported file. Anything not checked is under "Not tested".
 
 **Setup used:** Windows 11 Pro, AMD Ryzen 7 9700X, 31 GB RAM, RTX 5070 (unused: `VIBE_BACKEND=stub`). Node 22.16.0, uv 0.9.26, ffmpeg 8.0.1. The app's built-in browser pane (Chromium), emulated at 1024×768, 1366×768 and 1920×1080. A fresh worktree (no `node_modules`, no `.venv`) and a throwaway `VIBE_DATA_DIR=C:\vd`.
 
@@ -97,7 +97,7 @@ Audience requests: every phrase in the runbook's "Understood" and "Refused polit
 - **Likely files:** `frontend/src/api/client.ts:146` (`getPreview`), `backend/src/vibe/api/projects.py` (the preview route; a 200 with "none" would be quiet).
 
 ## Runbook corrections
-Apply these to the [first run's runbook](archive/v0.6.0/2026-11-30-alex-demo-dry-run.md):
+Apply these to the [first run's runbook](../v0.6.0/2026-11-30-alex-demo-dry-run.md):
 - **Install:** root `npm install` works on Windows now (bug 12). The block becomes `npm install` then `cd backend; uv sync; cd ..`.
 - **There is no `VIBE_API_MODE`.** Only the frontend's `VITE_API_MODE=http` exists. The backend has no mode switch besides `VIBE_BACKEND`.
 - **Window size:** 1366×768 now works for every step (bug 1), but the video is about 295×166 px there (bug B). Present at 1920×1080 if at all possible.

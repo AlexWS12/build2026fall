@@ -60,7 +60,7 @@ Status: `idea` → `planned` → `in progress` → `done` (or `dropped`, with a 
 |---|---|---|---|---|---|
 | F-40 | Agent reports what it did in plain words + raw tool calls | Must | F-05 | done | alex, `alex/demo-wiring-redesign` |
 | F-41 | Review queue for low-confidence results | Must | F-02, F-07 | done | paulallain, `paulallain/f41-review-queue`; Knight Hacks "Check" |
-| F-42 | Hand fixes: select, change effect, remove, drag/correct box | Must | F-07, F-11 | done | Through the same toolbox. Remove a mask: eduardo, `eduardo/f10b-vision` (#44). Change effect and correct a box: alex, merged #109 (polish #118) (hand-only `set_mask_effect` and `correct_track`, `POST .../masks/effect` and `.../masks/correct`; [handoff](handoffs/2026-12-04-alex-f42-hand-fixes.md)) |
+| F-42 | Hand fixes: select, change effect, remove, drag/correct box | Must | F-07, F-11 | done | Through the same toolbox. Remove a mask: eduardo, `eduardo/f10b-vision` (#44). Change effect and correct a box: alex, merged #109 (polish #118) (hand-only `set_mask_effect` and `correct_track`, `POST .../masks/effect` and `.../masks/correct`; [handoff](handoffs/archive/v0.7.0/2026-12-04-alex-f42-hand-fixes.md)) |
 | F-43 | Undo per request + version history | Must | F-02 | done | alex, `alex/demo-wiring-redesign`: undo/redo done. jonathan, `jonathan/f43-history-list`: history list in the UI, ready for review |
 | F-44 | Preview-before-apply for heavy edits (inpainting, cuts) | Should | F-04 | done | pablo, `pablo/f44-preview-before-apply`: cut/keep preview, merged in #43. |
 
@@ -304,7 +304,7 @@ Recorded on 2026-11-30 from merged PRs and handoffs.
 
 | Card | Owner | Branch | Exit check | Status |
 |---|---|---|---|---|
-| Demo bugs 3, 4, 6–11 from [the dry run](handoffs/2026-11-30-alex-demo-dry-run.md) | _open_ | | Each bug's repro no longer reproduces | done: fixed or documented as known over dry runs 2–5 (handoffs/2026-12-04-alex-demo-dry-run-5.md) |
+| Demo bugs 3, 4, 6–11 from [the dry run](handoffs/archive/v0.7.0/2026-11-30-alex-demo-dry-run.md) | _open_ | | Each bug's repro no longer reproduces | done: fixed or documented as known over dry runs 2–5 (handoffs/archive/v0.7.0/2026-12-04-alex-demo-dry-run-5.md) |
 | F-14 follow-up: hand-drawn user tracks mask the whole clip (privacy fails closed) | christopher | | Undo + redraw keeps the whole clip masked | done (2ddb085) |
 | Demo clip, cache filled the evening before, machine and window size (1920×1080) | _open_ | | Runbook steps all pass on the demo machine | done: dry run 5's runbook passed in stub mode at 1366×768; `demo-stable` is the fallback |
 | F-34 review nits from #41: sound words no longer get the noise question; filters over one time phrase merge | nickolas | nickolas/f34-review-nits | "mute the typing", "blur the ceiling fan" get the right question; tests in `tests/agent` | done (#77) |
@@ -315,7 +315,7 @@ Recorded on 2026-11-30 from merged PRs and handoffs.
 | Topic judge follows the planner chosen in Settings (D-031): "mute where she talks about X" asks Claude (or any Settings model) in a project that allowed cloud models, instead of needing `gemma4:e4b` on Ollama. A feature during the freeze, decided by eduardo (2026-12-02) | eduardo | eduardo/topic-judge-settings | With Claude chosen and the opt-in on, a topic request works with no Ollama model; without the opt-in nothing leaves the machine; tests in `tests/test_settings.py`, `tests/modules/test_topics.py` | done (#106) |
 | F-42 rest of the hand fixes: change a selected mask's effect, move its box on one frame. A feature during the freeze, done in the demo-day pass alex asked for as sprint lead (2026-12-04) | alex | claude/f42-change-effect-correct-box-2b0e74 | Select a mask: Blur / Pixelate / Black box and Move box work, undo takes each back, both wait while a preview waits, the bar fits at 1366×768 and 1024×768 | done (#109) |
 
-**Closed:** (filled in at sprint close)
+**Closed (v0.7.0, 2026-12-04, demo day):** five dry runs, the last with no blockers (`demo-stable` = 993726a). Shipped everything that had stalled in review: F-51 (#67), F-60 (#68), F-53 / F-54 / F-55 (#78, #80, #110), F-52 (#94), F-22 (#88–#93), F-21 topics (#95), F-43 undo many (#96), planner LLM + Settings (#98), F-62 multi-clip phases 1–2 (#102, #104) and clip changes from chat (#132), F-66 (#103), F-10 vision settings (#107), F-32 (#108), F-42 hand fixes (#109), F-23 cut the silences (#111), burned-in captions (#114), F-65 phases 2–3 (#116, #131; schema_version 2), F-34 phase B (#129), F-15 shapes (#130). Not done: anything measured on real clips or the RTX 5070 (the benchmark clips are on the team drive), F-16 inpainting, F-63 background replacement, offline identity (F-52 outside live mode). This was the last sprint: the project ends with the demo.
 
 ### Sprint template
 Copy this for each new sprint, above this template, so the newest sprint is last.

@@ -6,6 +6,49 @@ This file is written at **sprint close** (`/b-release`), from that sprint's hand
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-04
+Sprint 7: demo. Five dry runs (the last with no blockers), the stalled features finished and merged, and the final pass on demo day. `demo-stable` (993726a) is the commit dry run 5 walked through.
+
+### Added
+- Standing rules in the renderer, preview and review, set and removed from chat (F-51, #67).
+- Photos as one-frame videos: JPEG / PNG / WebP on upload and in the CLI (F-60, #68).
+- Live pipeline: `python -m vibe.live` from a file or webcam, lookahead delay buffer, fail closed (F-53, #69 via #78, #79); the live feed as a virtual camera for OBS (`--sink vcam`, D-029) (F-54, #80); change live rules mid-stream from chat (F-55, #110).
+- Identity enrollment and live "only I am visible", everyone unsure masked (F-52, #84 via #94).
+- Cloud description judges (Claude, OpenAI) behind `VIBE_VLM_ALLOW_CLOUD` (F-13, #82).
+- Cut by on-screen content ("cut the parts with the dog") and by a described person, sure matches only, always previewed; D-030 (F-22, #88, #90, #92, #93).
+- Cut or mute by topic ("cut where she talks about X") (F-21, #91 via #95); the topic judge follows the planner chosen in Settings (#106).
+- Undo / redo several edits or all of them from chat (F-43, #96).
+- Planner LLM chosen in a Settings page, with a per-project opt-in before anything goes to a cloud model; D-031 (F-05, #98, #100); the planner reads the chat so far for follow-ups (#105).
+- Vision thresholds in Settings, and "Analyse again" when they change (F-10, #107).
+- Project cards on the start screen: open, rename, delete (#101).
+- Multi-clip projects: several files joined on upload, a Clips lane, "the second clip" in chat (F-62, #102); clips moved, added and removed after edits, with undo; D-032 (#104).
+- Point at something in the player, then say what to do with it (F-66, #103).
+- Diarization and "mute speaker 2", speakers named in the transcript (F-32, #108, #112).
+- Change a selected mask's effect and correct its box on one frame (F-42, #109).
+- Cut the silences / remove the dead air (F-23, #111).
+- Export with burned-in captions, optional (F-61, #114).
+- Generated looks, phase 2: a previewed suggestion for whole-frame looks no tool covers, off by default (F-65, #116).
+- `VIBE_API_PORT` picks the backend port for `npm run dev` and the UI proxy (#126).
+- "Keep only the main speaker" / "mute everyone except speaker 1": one mute per other speaker from the diarization, one undo; asks on ties, a single voice, or a described person (F-34 phase B, #129).
+- Segmentation shapes instead of padded boxes in the export and the preview, from Luis's spike; off by default (`VIBE_SEGMENTER`), any shape failure falls back to the box (F-15, #49 via #130).
+- Generated looks can be applied, undone and exported: the `apply_look` op, `schema_version` 2 (reads 1 and 2), masks drawn before and after the look; still off by default (`VIBE_CODEGEN`); D-035 (F-65 phase 3, #131).
+- Move, swap and remove clips from chat ("swap clips 1 and 2", "remove the second clip"): `move_clip` / `remove_clip` toolbox tools shared with the Clips lane, refused while boxes drawn by hand exist, joined before anything is written; D-036 (F-62, #132).
+
+### Changed
+- "Darkroom" UI reskin, and a timeline that grows lanes as edits land (#97); the chat gets the room, Review and Transcript fold (#85, #87).
+- Decisions D-006 to D-027, D-029 and D-030 accepted (#72, #81, #89).
+- The contract is `schema_version` 2 (#131): new projects can't be opened by code from before it, including `demo-stable`.
+- Roadmap rows brought up to date for every merged feature (#123, #128).
+
+### Fixed
+- Privacy: in Target mode, a box drawn on flat background blurred the whole frame; it's now refused and nothing is saved (dry run 3, #118). A redrawn or picked hand-drawn box stays masked over the whole clip (F-14, #63).
+- On-screen times after cuts everywhere: replies, transcript, history, timeline summary, Target and trim (#65, #71, #74, #118, #121, #122).
+- Captions drawn above masks instead of under them; a photo plays right after upload; editing the address switches project (#121).
+- Cuts shorter than one frame, or of a photo, are refused with a reason (#120); an unreachable Ollama gets a plain reply in about a second (#120, #125).
+- Notes, export link and transcript survive a reload (#70); the header stays on one row (#75); `GET /preview` answers null when nothing waits (#76); misread phrasings from the dry runs (#64); video size on short windows (#62).
+- The two bad bugs from dry run 4 (#117) and the cosmetic bugs from dry run 5 (#125).
+- A cut or keep preview on a multi-clip project no longer crashes after the clips were moved (#132); after a chat clip move the tracks are read again, so masks stay on the right clip (#132).
+
 ## [0.6.0] - 2026-11-30
 Sprint 6: everything into the app before the freeze. Closed a day early (2026-11-30); the Sprint 7 demo sprint and its feature freeze start 2026-12-01.
 
