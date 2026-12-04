@@ -81,6 +81,15 @@ def backend_name() -> str:
     return value
 
 
+def enabled() -> bool:
+    """True when ``VIBE_CODEGEN`` turns generated tools on. A value that isn't a backend counts
+    as off (fail closed); ``generate`` then says what's wrong with it."""
+    try:
+        return backend_name() != "off"
+    except ModuleError:
+        return False
+
+
 def generate(request: str, backend: str | None = None) -> Generated:
     """Code for ``request``. Not checked yet: pass ``.source`` to ``sandbox.check``."""
     name = backend or backend_name()

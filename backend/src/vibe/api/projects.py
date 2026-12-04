@@ -69,6 +69,7 @@ from vibe.agent import (
 )
 from vibe.agent.describe import clock, describe, explain_failure
 from vibe.agent.heavy import needs_preview
+from vibe.agent.looks import is_generated_plan
 from vibe.api.previews import (
     PreviewReply,
     PreviewSummary,
@@ -90,7 +91,7 @@ from vibe.contract import (
     new_id,
 )
 from vibe.contract.common import EffectType, Model, Source
-from vibe.modules import ModuleError, NoAnalysis, run_analysis
+from vibe.modules import ModuleError, NoAnalysis, codegen, run_analysis
 from vibe.modules.denoise import cached_noise_profile
 from vibe.modules.diarize import Diarization, project_diarization
 from vibe.modules.transcribe import Transcript, project_transcript
@@ -104,6 +105,7 @@ from vibe.modules.vision.analysis import VisionNotInstalled
 from vibe.modules.vision.cache import default_tracks_key, track_keys
 from vibe.render import (
     Cue,
+    LookFailed,
     NothingToRender,
     RenderError,
     ReviewItem,
@@ -814,7 +816,13 @@ def _plan_and_run(
     at (F-66), offered to the planner as ``selected_targets``."""
     try:
         history = _chat_turns(project) if llm is not None else ()
-        result = plan_request(text, llm=llm, selection=selection is not None, history=history)
+        result = plan_request(
+            text,
+            llm=llm,
+            selection=selection is not None,
+            history=history,
+            codegen=codegen.enabled(),
+        )
         if unavailable and isinstance(result, Clarify) and result.reason == NO_TEMPLATE:
             result = Clarify(
                 question=f"I can't plan that without the planner model: {unavailable}.",
@@ -836,9 +844,85 @@ def _plan_and_run(
         ) from e
     if isinstance(result, Clarify):
         return ChatReply(request_id=request_id, status="clarify", reply=result.question)
+    if is_generated_plan(result):  # before needs_preview: it can't be applied, only shown
+        return _generated_look(storage, project, result, request_id)
     if needs_preview(result):
         return _propose(storage, project, result, request_id, text, selection)
     return _run(storage, project, result, request_id, selection)
+
+
+LOOK_PREVIEW_SECONDS = 5.0
+"""How much of the video a generated look's preview shows, from the start."""
+
+
+def _generated_look(storage: Storage, project: Project, plan: Plan, request_id: str) -> ChatReply:
+    """F-65 phase 2 (``VIBE_CODEGEN`` on): write code for a whole-frame look, check it, keep it
+    with the project by hash, and render a short silent preview with the project's masks drawn
+    before and after the look. It is never applied: no op can carry a generated look yet, so
+    the reply is ``not_applied`` and the timeline is untouched. Every refusal says why."""
+
+    def refused(text: str) -> ChatReply:
+        return ChatReply(
+            request_id=request_id, status="not_applied", reply=f"{text} Nothing was changed."
+        )
+
+    request = str(plan.calls[0].args.get("request", ""))
+    try:
+        generated = codegen.generate(request)
+    except codegen.CodegenOff:
+        return refused("Generated looks are turned off on this server.")
+    except codegen.CodegenUnavailable as e:
+        logger.warning("codegen unavailable for %s: %s", request_id, e)
+        return refused(f"I couldn't reach the model that writes looks: {e}.")
+    except ModuleError as e:
+        logger.warning("codegen failed for %s: %s", request_id, e)
+        return refused(f"I couldn't write a look for that: {e}.")
+    if generated.cannot:
+        return refused(f"I can't make that look: {generated.cannot.rstrip('.')}.")
+    try:
+        code = codegen.check(generated.source)
+    except codegen.UnsafeCode as e:
+        return refused(
+            f"The code written for that didn't pass the safety check, so it wasn't run ({e})."
+        )
+    try:
+        stored = codegen.store.save(project.dir / codegen.store.FOLDER, generated, code)
+    except OSError as e:
+        logger.exception("keeping generated code for project %s failed", project.id)
+        raise HTTPException(
+            status_code=500, detail="couldn't keep the generated code. Nothing was changed."
+        ) from e
+    state = project.state()
+    analysed, tracks = _tracks(storage, project)
+    video = _video(storage, project, state)
+    name = f"{new_id('export')}.mp4"
+    try:
+        frames = codegen.render_masked(
+            stored.code,
+            storage.video_path(video),
+            project.exports_dir / name,
+            state,
+            tracks,
+            analysed=analysed,
+            seconds=LOOK_PREVIEW_SECONDS,
+        )
+    except UnsupportedEdit as e:  # names edits, never files
+        return refused(f"I can't preview a look over this timeline: {e}.")
+    except LookFailed as e:
+        return refused(f"The generated code failed when it ran, so there's no preview ({e}).")
+    except (RenderError, VideoError, OSError, ValueError) as e:
+        logger.exception("previewing a generated look on project %s failed", project.id)
+        raise HTTPException(
+            status_code=500, detail="couldn't preview the generated look. Nothing was changed."
+        ) from e
+    if frames == 0:
+        return refused("The start of the video is all cut, so there's nothing to preview.")
+    url = f"/api/projects/{project.id}/exports/{name}"
+    return refused(
+        f"Here's a preview of a generated look for that (the first {LOOK_PREVIEW_SECONDS:g} "
+        f"seconds, silent, with your masks): {url}. Generated looks can't be added to "
+        f"the timeline yet, so it isn't applied (code {stored.sha256[:12]}, {generated.backend})."
+    )
 
 
 def _chat_turns(project: Project) -> list[Turn]:

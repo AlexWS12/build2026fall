@@ -3,6 +3,10 @@
 Plain requests go through the template parser (instant, offline). Anything else goes to the
 LLM slot, which R-1's chosen model fills; until then the planner asks the user. An invalid LLM
 plan is retried once with the error, then the user is asked. It never guesses silently.
+
+With ``codegen=True`` (F-65 phase 2, off by default), a request that would get the general "I
+couldn't turn that into an edit" reply and asks for a whole-frame look becomes
+``apply_generated(request)`` instead (``vibe.agent.looks``). Everything else plans as before.
 """
 
 import logging
@@ -14,6 +18,7 @@ from typing import Any, Protocol
 from pydantic import ValidationError
 
 from vibe.agent.grounding import confirm_question, invented_cuts
+from vibe.agent.looks import generated_fallback
 from vibe.agent.plan import Clarify, Plan, PlannerResult
 from vibe.agent.templates import (
     NOISE_WORDS,
@@ -34,6 +39,11 @@ LLM_ATTEMPTS = 2
 """The first plan plus one retry with the validation error."""
 
 EXAMPLES = "'blur faces', 'mute 0:10 to 0:20' or 'cut the first 5 seconds'"
+
+GENERIC_QUESTION = f"I couldn't turn that into an edit yet. Try something like {EXAMPLES}."
+"""The reply when no specific question fits. Only this one may give way to a generated look."""
+
+LLM_INVALID = "LLM plan invalid twice"
 
 NO_TEMPLATE = "no template matched"
 """The clarify reason when no template reads the request and there's no planner LLM."""
@@ -122,17 +132,24 @@ def plan_request(
     llm: LlmPlanner | None = None,
     selection: bool = False,
     history: Sequence[Turn] = (),
+    codegen: bool = False,
 ) -> PlannerResult:
     """``selection``: the user pointed at something with this request (F-66). Then
     ``selected_targets`` is offered, and a plan that doesn't use it is asked about instead of
     quietly ignoring what they pointed at. Without one, "blur this" is asked about.
 
     ``history``: the chat before this request, oldest first. Only the LLM reads it (the last
-    ``HISTORY_TURNS``); the templates read each request on its own."""
+    ``HISTORY_TURNS``); the templates read each request on its own.
+
+    ``codegen``: generated tools are on (F-65, ``VIBE_CODEGEN``). Then a request answered only
+    with the general reply, that asks for a whole-frame look, is planned as ``apply_generated``.
+    Off (the default), nothing changes."""
     history = tuple(history)[-HISTORY_TURNS:]
     if not selection:
-        return _plan(text, registry, llm, selection=False, history=history)
-    result = _plan(text, with_selection(registry), llm, selection=True, history=history)
+        return _plan(text, registry, llm, selection=False, history=history, codegen=codegen)
+    result = _plan(
+        text, with_selection(registry), llm, selection=True, history=history, codegen=codegen
+    )
     if isinstance(result, Plan) and not any(c.tool == "selected_targets" for c in result.calls):
         return Clarify(question=SELECTION_UNUSED_QUESTION, reason=SELECTION_UNUSED)
     return result
@@ -145,6 +162,7 @@ def _plan(
     *,
     selection: bool,
     history: Sequence[Turn],
+    codegen: bool = False,
 ) -> PlannerResult:
     try:
         plan = parse(text, selected=selection)
@@ -167,8 +185,22 @@ def _plan(
     if _MUTE_A_PERSON.search(normalize(text)) and not speakers_named(text):
         return Clarify(question=MUTES_A_PERSON_QUESTION, reason=MUTES_A_PERSON)
     if llm is None:
-        return Clarify(question=_question_for(text), reason=NO_TEMPLATE)
-    return plan_with_llm(text, registry, llm, history=history)
+        result: PlannerResult = Clarify(question=_question_for(text), reason=NO_TEMPLATE)
+    else:
+        result = plan_with_llm(text, registry, llm, history=history)
+    if codegen and _general_reply(result):
+        return generated_fallback(text) or result
+    return result
+
+
+def _general_reply(result: PlannerResult) -> bool:
+    """The planner had nothing specific to say: no template, and no planner LLM (or its plans
+    were invalid twice). A question from the LLM, or a specific one, is an answer."""
+    return (
+        isinstance(result, Clarify)
+        and result.question == GENERIC_QUESTION
+        and (result.reason == NO_TEMPLATE or result.reason.startswith(LLM_INVALID))
+    )
 
 
 def plan_with_llm(
@@ -219,7 +251,7 @@ def plan_with_llm(
     logger.warning("LLM plan for %r invalid twice: %s", text, failures)
     return Clarify(
         question=_question_for(text),
-        reason="LLM plan invalid twice: " + " | ".join(failures),
+        reason=f"{LLM_INVALID}: " + " | ".join(failures),
     )
 
 
@@ -354,4 +386,4 @@ def _question_for(text: str) -> str:
             "Who or what should I hide? Right now I can do faces, people or license plates, "
             "optionally with a time range like 0:10 to 0:20."
         )
-    return f"I couldn't turn that into an edit yet. Try something like {EXAMPLES}."
+    return GENERIC_QUESTION

@@ -12,6 +12,7 @@ from vibe.modules.cache import ModuleError
 from vibe.modules.codegen.generate import generate
 from vibe.modules.codegen.preview import DEFAULT_SECONDS, make_preview
 from vibe.modules.codegen.sandbox import check
+from vibe.render import RenderError
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -34,7 +35,7 @@ def main(argv: list[str] | None = None) -> int:
         result = make_preview(
             args.request, args.video, args.out, args.start, args.seconds, args.backend
         )
-    except ModuleError as e:
+    except (ModuleError, RenderError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
     if result.generated.cannot:

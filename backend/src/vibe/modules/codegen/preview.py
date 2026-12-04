@@ -1,18 +1,32 @@
 """Apply checked generated code to a stretch of a clip and write a silent preview MP4 (F-65).
 
-A preview only: nothing goes into the edit timeline. Wiring a generated tool into the contract,
-the renderer and the app is phase 2 (docs/ROADMAP.md, F-65).
+A preview only: nothing goes into the edit timeline. ``make_preview`` is the phase 1 CLI's
+(no masks: it never sees a project). ``render_masked`` is what the app uses: the project's
+current masks are drawn before the look and again after it, through the renderer's per-frame
+path, as export does, so a preview never shows what a mask hides, even when the look moves
+pixels. Wiring a look into the timeline needs an op (docs/ARCHITECTURE.md,
+"Generated tools").
 """
 
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 import av
 import numpy as np
 
+from vibe.contract import TimelineState, Track
 from vibe.modules.codegen.generate import Generated, generate
 from vibe.modules.codegen.sandbox import CheckedCode, check, run_frames
-from vibe.video import VideoReader, probe
+from vibe.render import FrameRenderer, check_rule_coverage, with_look
+from vibe.render.export import (
+    add_video_stream,
+    encodable_size,
+    masked_first,
+    to_bt709,
+    until_next,
+)
+from vibe.video import Frame, VideoReader, probe
 
 BATCH = 24  # frames per sandbox process: bounds memory and keeps each run short
 DEFAULT_SECONDS = 5.0
@@ -24,6 +38,18 @@ class PreviewResult:
     code: CheckedCode
     path: Path
     frames: int
+
+
+def sandbox_look(code: CheckedCode):  # -> vibe.render.Look
+    """``code`` as a look for the renderer (``export(..., look=)``): each batch of frames runs
+    through ``run_frames`` in its own sandboxed process."""
+    if not isinstance(code, CheckedCode):
+        raise TypeError("only code that passed check() can be a look")
+
+    def look(frames: Sequence[tuple[np.ndarray, float]]) -> list[np.ndarray]:
+        return run_frames(code, list(frames))
+
+    return look
 
 
 def make_preview(
@@ -42,31 +68,77 @@ def make_preview(
 
 
 def render(code: CheckedCode, video: Path, out: Path, start: float, seconds: float) -> int:
+    """``seconds`` of ``video`` from ``start`` with the look only (no timeline, no masks)."""
+    return _render(code, video, out, start, seconds, renderer=None, premask=None, state=None)
+
+
+def render_masked(
+    code: CheckedCode,
+    video: Path,
+    out: Path,
+    state: TimelineState,
+    tracks: Iterable[Track],
+    *,
+    analysed: bool | None,
+    start: float = 0.0,
+    seconds: float = DEFAULT_SECONDS,
+) -> int:
+    """Up to ``seconds`` of ``video`` that isn't cut, from ``start``: the timeline's masks, the
+    look, then the masks again, the way an export draws them. Silent.
+
+    Refuses what export refuses (``UnsupportedEdit``: rules without an analysis or a detection);
+    a look that fails raises ``LookFailed`` and leaves no file. Returns the frames written; with
+    none (the whole stretch is cut), no file is written either.
+    """
+    tracks = list(tracks)
+    renderer = FrameRenderer(state, tracks, analysed=analysed)
+    premask = FrameRenderer(state, tracks, analysed=analysed)  # its own per-frame state
+    check_rule_coverage(state, tracks)
+    return _render(
+        code, video, out, start, seconds, renderer=renderer, premask=premask, state=state
+    )
+
+
+def _render(
+    code: CheckedCode,
+    video: Path,
+    out: Path,
+    start: float,
+    seconds: float,
+    *,
+    renderer: FrameRenderer | None,
+    premask: FrameRenderer | None,
+    state: TimelineState | None,
+) -> int:
     info = probe(video)
-    width, height = info.width // 2 * 2, info.height // 2 * 2  # yuv420p needs even sizes
+    width, height = encodable_size(info.width, info.height)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_name(f".{out.stem}.partial.mp4")
     written = 0
-    with VideoReader(video) as reader, av.open(str(out), "w", format="mp4") as container:
-        stream = container.add_stream("libx264", rate=info.fps)
-        stream.width, stream.height, stream.pix_fmt = width, height, "yuv420p"
-        first = reader.index.frame_at(start)
-        last = reader.index.frame_at(min(start + seconds, reader.index.end))
-        batch: list[tuple[np.ndarray, float]] = []
-
-        def flush() -> int:
-            for image in run_frames(code, batch):
-                frame = av.VideoFrame.from_ndarray(
-                    np.ascontiguousarray(image[:height, :width]), format="rgb24"
-                )
-                container.mux(stream.encode(frame))
-            done = len(batch)
-            batch.clear()
-            return done
-
-        for frame in reader.iter_frames(first, last + 1):
-            batch.append((frame.image, frame.time))
-            if len(batch) == BATCH:
-                written += flush()
-        if batch:
-            written += flush()
-        container.mux(stream.encode())
+    try:
+        with VideoReader(video) as reader, av.open(str(tmp), "w", format="mp4") as container:
+            stream = add_video_stream(container, info.fps, width, height)
+            index = reader.index
+            first = index.frame_at(start)
+            last = index.frame_at(min(start + seconds, index.end))
+            frames: Iterable[Frame] = reader.iter_frames(first, last + 1)
+            if state is not None:
+                frames = (f for f in frames if not state.is_cut(f.time))
+            if renderer is not None:
+                if premask is None:
+                    raise ValueError("masking around a look needs a second renderer")
+                frames = masked_first(frames, premask, index)  # masks before the look...
+            for frame, image in with_look(frames, sandbox_look(code), BATCH):
+                if renderer is not None:  # ...and after it
+                    image = renderer.render(image, frame.time, until_next(index, frame))
+                container.mux(stream.encode(to_bt709(image[:height, :width])))
+                written += 1
+            container.mux(stream.encode())
+        if written == 0:  # all cut: no empty file
+            tmp.unlink(missing_ok=True)
+            return 0
+        tmp.replace(out)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
     return written

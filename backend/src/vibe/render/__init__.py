@@ -19,8 +19,8 @@ from vibe.render.audio import (
 )
 from vibe.render.burn import CaptionBurner
 from vibe.render.captions import CaptionLimits, Cue, cue_at, make_cues, to_srt, to_vtt
-from vibe.render.errors import NothingToRender, RenderError, UnsupportedEdit
-from vibe.render.export import RenderResult, export
+from vibe.render.errors import LookFailed, NothingToRender, RenderError, UnsupportedEdit
+from vibe.render.export import Look, RenderResult, export, with_look
 from vibe.render.frame import (
     FrameRenderer,
     RenderIssue,
@@ -36,6 +36,8 @@ __all__ = [
     "CaptionLimits",
     "Cue",
     "FrameRenderer",
+    "Look",
+    "LookFailed",
     "NothingToRender",
     "MaskAudit",
     "RenderError",
@@ -59,4 +61,5 @@ __all__ = [
     "review_queue",
     "to_srt",
     "to_vtt",
+    "with_look",
 ]
