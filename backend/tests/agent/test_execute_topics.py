@@ -9,6 +9,7 @@ import pytest
 from vibe.agent import Plan, ToolCall, execute_plan, plan_request, validate_plan
 from vibe.agent.describe import describe, explain_failure
 from vibe.contract import Cut, Mute, OpLog
+from vibe.modules.diarize import Diarization
 from vibe.modules.topics import KeywordJudge
 from vibe.modules.transcribe import Segment, Transcript
 from vibe.toolbox import TOOLS
@@ -108,7 +109,13 @@ def test_a_speakers_mute_over_several_ranges_names_the_speaker() -> None:
         ("s2", "mute_ranges", {"time_ranges": {"$ref": "s1"}, "speaker": "S1"}),
     )
 
-    _, done, log = run(found)
+    # S1 talks in both stretches; without speaker turns the mute is refused (#108 review).
+    turns = [
+        {"start": 4.0, "end": 9.0, "speaker": "S1"},
+        {"start": 12.5, "end": 20.0, "speaker": "S1"},
+    ]
+    who = Diarization.model_validate({"model": "test", "speakers": ["S1"], "turns": turns})
+    _, done, log = run(found, diarization=who)
 
     assert done.ok, done.error
     assert [op.speaker for op in log.ops] == ["S1", "S1"]

@@ -114,3 +114,29 @@ def test_unmute_still_lifts_a_speaker_mute_when_the_diarization_is_gone() -> Non
     call_tool("unmute", {"speaker": "S2"}, ctx(log, diarization=None))
 
     assert log.state().mutes == []
+
+
+# --- mute_ranges with a speaker: the same checks as mute (#108 review) ------------------------
+
+
+def test_mute_ranges_for_a_speaker_without_a_diarization_is_refused() -> None:
+    log = OpLog()
+    args = {"speaker": "S3", "time_ranges": [{"start": 1, "end": 2}]}
+    with pytest.raises(ToolError, match="no speaker turns yet"):
+        call_tool("mute_ranges", args, ctx(log, diarization=None))
+    assert len(log.ops) == 0
+
+
+def test_mute_ranges_for_an_unknown_speaker_is_refused() -> None:
+    log = OpLog()
+    args = {"speaker": "S3", "time_ranges": [{"start": 1, "end": 2}]}
+    with pytest.raises(ToolError, match="no speaker 'S3'"):
+        call_tool("mute_ranges", args, ctx(log))
+    assert len(log.ops) == 0
+
+
+def test_mute_ranges_for_a_real_speaker_writes_every_range() -> None:
+    log = OpLog()
+    args = {"speaker": "S2", "time_ranges": [{"start": 4, "end": 5}, {"start": 8.5, "end": 9}]}
+    call_tool("mute_ranges", args, ctx(log))
+    assert [op.speaker for op in log.ops] == ["S2", "S2"]
