@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from vibe import config
-from vibe.contract import AddMask, ContractError, Effect, Keyframe, Track, Undo
+from vibe.contract import AddMask, ApplyLook, ContractError, Effect, Keyframe, Track, Undo
 from vibe.storage import ChatRecord, ClipRef, PendingPreview, Storage, StorageError
 
 
@@ -61,7 +61,7 @@ def test_missing_video_is_an_error(store: Storage, tmp_path: Path) -> None:
 def test_create_and_reopen_a_project(store: Storage, clip: Path) -> None:
     project = store.create_project(clip)
     assert project.info.name == "Street Walk"
-    assert project.timeline_path.read_text(encoding="utf-8") == '{"schema_version": 1}\n'
+    assert project.timeline_path.read_text(encoding="utf-8") == '{"schema_version": 2}\n'
     assert project.exports_dir.is_dir()
 
     again = store.open_project(project.id)
@@ -178,6 +178,77 @@ def test_an_incomplete_last_line_is_dropped(store: Storage, clip: Path) -> None:
         f.write('{"kind": "add_mask", "op_id": "op_cut_off')  # crash mid-append
     assert len(project.log()) == 1
     assert set(project.state().masks) == {"trk_1"}
+
+
+# --- Contract versions (D-035): projects made before schema_version 2 ----------------------
+
+V1_HEADER = '{"schema_version": 1}\n'
+SHA = "0d3c6a7ad11934c65f10e5e6624fa79d7dc32537928c31cc3811b43ee6f2faaf"
+
+
+def old_project(store: Storage, clip: Path):
+    """A project whose timeline was written by schema_version 1 code, with one edit in it."""
+    project = store.create_project(clip)
+    line = blur("r_1").model_dump_json(exclude_none=True)
+    project.timeline_path.write_text(V1_HEADER + line + "\n", encoding="utf-8")
+    return project
+
+
+def a_look(request_id: str) -> ApplyLook:
+    return ApplyLook(request_id=request_id, source="user", code_sha256=SHA, description="sepia")
+
+
+def test_an_old_project_still_opens(store: Storage, clip: Path) -> None:
+    project = old_project(store, clip)
+    again = store.open_project(project.id)
+    assert again.log().version == 1
+    assert set(again.state().masks) == {"trk_1"}
+    assert again.state().looks == []
+
+
+def test_an_old_project_stays_version_1_until_it_gets_a_look(store: Storage, clip: Path) -> None:
+    """So older code still opens it: only an op version 1 can't hold rewrites the header."""
+    project = old_project(store, clip)
+
+    project.append(blur("r_2", "trk_2"))
+    text = project.timeline_path.read_text(encoding="utf-8")
+    assert text.startswith(V1_HEADER) and text.count("\n") == 3
+
+    project.append(a_look("r_3"))
+    text = project.timeline_path.read_text(encoding="utf-8")
+    assert text.splitlines()[0] == '{"schema_version": 2}'
+    reopened = store.open_project(project.id)
+    assert reopened.log().version == 2
+    assert [op.kind for op in reopened.log()] == ["add_mask", "add_mask", "apply_look"]
+    assert [s.request_id for s in reopened.state().looks] == ["r_3"]
+    assert set(reopened.state().masks) == {"trk_1", "trk_2"}
+
+    project.append(Undo(request_id="r_4", source="user", undo_request_id="r_3"))  # appended
+    assert store.open_project(project.id).state().looks == []
+    assert project.timeline_path.read_text(encoding="utf-8").startswith('{"schema_version": 2}')
+
+
+def test_a_refused_look_leaves_an_old_timeline_as_it_was(store: Storage, clip: Path) -> None:
+    project = old_project(store, clip)
+    before = project.timeline_path.read_bytes()
+    with pytest.raises(ContractError):
+        project.append_many(
+            [a_look("r_2"), Undo(request_id="r_2", source="user", undo_request_id="x")]
+        )
+    assert project.timeline_path.read_bytes() == before
+
+
+def test_a_new_project_is_written_as_version_2(store: Storage, clip: Path) -> None:
+    project = store.create_project(clip)
+    project.append(a_look("r_1"))
+    assert project.timeline_path.read_text(encoding="utf-8").startswith('{"schema_version": 2}\n')
+    assert store.open_project(project.id).state().looks[0].code_sha256 == SHA
+
+
+def test_a_waiting_preview_from_before_looks_still_reads() -> None:
+    old = waiting().model_dump(mode="json")
+    old.pop("look_preview")
+    assert PendingPreview.model_validate(old).look_preview is None
 
 
 # --- User tracks --------------------------------------------------------------------------
