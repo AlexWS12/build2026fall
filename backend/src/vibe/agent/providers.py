@@ -20,6 +20,10 @@ from typing import Any, Protocol
 from vibe.agent.planner import LlmError, LlmUnreachable
 
 TIMEOUT_SECONDS = 120.0
+OLLAMA_CONNECT_SECONDS = 1.0
+"""How long to wait for Ollama to accept the connection. It's on this machine (or the LAN), so
+a second is plenty; with it down, Windows tried localhost on IPv6 then IPv4 for ~4 s before the
+"isn't answering" reply (dry run 5). Per address tried, so about 2 s at most there."""
 MAX_RETRIES = 0
 """No silent SDK retries: a backoff would hide inside the measured latency. A transient
 failure shows up as ``LlmError`` instead (the benchmark scores it ``provider_error``)."""
@@ -374,7 +378,9 @@ class OllamaProvider:
         # Nothing listening, or no answer to the connection: the server isn't running.
         self._unreachable = (httpx.ConnectError, httpx.ConnectTimeout)
         self.host = host or os.environ.get("OLLAMA_HOST", "http://localhost:11434")
-        self.http = httpx.Client(base_url=self.host, timeout=TIMEOUT_SECONDS * 3)
+        # A short connect timeout (Ollama down answers fast), the long one for the model's reply.
+        timeout = httpx.Timeout(TIMEOUT_SECONDS * 3, connect=OLLAMA_CONNECT_SECONDS)
+        self.http = httpx.Client(base_url=self.host, timeout=timeout)
         self.model = model
         self.name = f"ollama:{model}"
         self.think = think

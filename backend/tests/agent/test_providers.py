@@ -91,6 +91,18 @@ def test_ollama_not_running_is_unreachable_and_the_reply_says_so(dead_url: str) 
     assert "local model (Ollama) isn't answering" in result.question
 
 
+def test_ollama_gives_up_connecting_quickly_but_waits_long_for_a_reply() -> None:
+    """Dry run 5, bug 4: with Ollama down, Windows tried localhost on IPv6 then IPv4 (~4 s)
+    before the reply came. Connecting is short; a slow model still has minutes to answer."""
+    pytest.importorskip("httpx")
+    from vibe.agent.providers import OLLAMA_CONNECT_SECONDS, TIMEOUT_SECONDS
+
+    timeout = OllamaProvider("model", host="http://localhost:11434").http.timeout
+
+    assert timeout.connect == OLLAMA_CONNECT_SECONDS <= 1.0
+    assert timeout.read == TIMEOUT_SECONDS * 3
+
+
 def test_a_missing_key_is_never_replaced_by_the_openai_key(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
