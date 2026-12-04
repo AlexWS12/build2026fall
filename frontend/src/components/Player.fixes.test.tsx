@@ -86,6 +86,13 @@ describe('changing the effect', () => {
     expect(bar()).toBeInTheDocument() // still selected, to try another
   })
 
+  test('Remove (F-16) is one of the effects, sent like the others', () => {
+    const { onMaskEffect } = setup()
+    const effects = within(bar()).getByRole('group', { name: 'Effect' })
+    fireEvent.click(within(effects).getByRole('button', { name: 'Remove' }))
+    expect(onMaskEffect).toHaveBeenCalledWith(['trk_face'], 'remove', 'face 1')
+  })
+
   test('the effect it already has sends nothing', () => {
     const { onMaskEffect } = setup()
     fireEvent.click(within(bar()).getByRole('button', { name: 'Blur' }))
@@ -220,7 +227,7 @@ describe('box geometry', () => {
 })
 
 describe('dry run 4', () => {
-  const withEffect = (type: 'blur' | 'pixelate' | 'box'): TimelineState => ({
+  const withEffect = (type: 'blur' | 'pixelate' | 'box' | 'remove'): TimelineState => ({
     ...state,
     masks: { trk_face: [{ ...state.masks.trk_face[0], effect: { type, padding: 0, strength: null } }] },
   })
@@ -251,9 +258,19 @@ describe('dry run 4', () => {
     ['blur', 'Remove blur'],
     ['pixelate', 'Remove pixelation'],
     ['box', 'Remove black box'],
+    ['remove', 'Bring back'],
   ] as const)('the remove button names the %s effect (bug 4)', (type, name) => {
     selectIn({ state: withEffect(type) })
     expect(within(bar()).getByRole('button', { name })).toBeEnabled()
+  })
+
+  test('a removed target (F-16) is drawn marked, since only the export fills it', () => {
+    selectIn({ state: withEffect('remove') })
+    const mask = screen.getByRole('button', { name: 'Select the mask on face 1' })
+    expect(mask.className).toMatch(/remove/)
+    expect(within(within(bar()).getByRole('group', { name: 'Effect' })).getByRole('button', {
+      name: 'Remove',
+    })).toHaveAttribute('aria-pressed', 'true')
   })
 
   // Seen at 0 s and 3 s only: lost in between, where the server refuses a correction.

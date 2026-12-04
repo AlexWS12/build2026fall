@@ -63,7 +63,7 @@ router = APIRouter(prefix="/api/projects", tags=["projects"])
 MATCH_IOU = 0.5
 """A drawn box over an already followed target counts as that target from this much overlap."""
 
-_EFFECT_WORDS = {"blur": "Blurred", "pixelate": "Pixelated", "box": "Covered"}
+_EFFECT_WORDS = {"blur": "Blurred", "pixelate": "Pixelated", "box": "Covered", "remove": "Removed"}
 
 _FOLLOW = FollowSettings()
 """How a drawn box is followed. ``max_seconds`` limits how long the project stays busy."""

@@ -15,6 +15,7 @@ export const EFFECTS: { type: EffectType; label: string }[] = [
   { type: 'blur', label: 'Blur' },
   { type: 'pixelate', label: 'Pixelate' },
   { type: 'box', label: 'Black box' },
+  { type: 'remove', label: 'Remove' },
 ]
 
 /** Whether the server counts `track` as on screen at `t`, so a click on its outline is never

@@ -1,0 +1,62 @@
+{
+  "schema_version": 4,
+  "masks": {
+    "trk_2": [
+      {
+        "start": 0.0,
+        "end": 20.0,
+        "op_id": "op_1",
+        "request_id": "r_1",
+        "effect": {
+          "type": "remove",
+          "padding": 0.15,
+          "strength": null
+        }
+      },
+      {
+        "start": 20.0,
+        "end": 25.0,
+        "op_id": "op_3",
+        "request_id": "r_3",
+        "effect": {
+          "type": "box",
+          "padding": 0.15,
+          "strength": null
+        }
+      },
+      {
+        "start": 25.0,
+        "end": null,
+        "op_id": "op_1",
+        "request_id": "r_1",
+        "effect": {
+          "type": "remove",
+          "padding": 0.15,
+          "strength": null
+        }
+      }
+    ],
+    "trk_1": [
+      {
+        "start": 0.0,
+        "end": 5.0,
+        "op_id": "op_2",
+        "request_id": "r_2",
+        "effect": {
+          "type": "blur",
+          "padding": 0.15,
+          "strength": null
+        }
+      }
+    ]
+  },
+  "reviewed": {},
+  "cuts": [],
+  "mutes": [],
+  "audio_filters": [],
+  "rules": [],
+  "rule_provenance": {},
+  "looks": [],
+  "background": [],
+  "clips": []
+}

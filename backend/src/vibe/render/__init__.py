@@ -8,6 +8,7 @@ by box, or by the target's shape where a segmentation mask fits (F-15, ``shape``
 ``audit_masks`` says how far to trust each mask's box, with or without a render.
 ``review_queue`` lists the stretches of it a person should check (F-41).
 ``make_cues`` cuts a transcript into caption cues, ``to_srt`` / ``to_vtt`` write them (F-61).
+``build_plates`` works out the background a removed target's place is filled with (F-16).
 ``CaptionBurner`` draws those cues onto frames (``export(..., captions=cues)`` burns them in).
 """
 
@@ -31,6 +32,7 @@ from vibe.render.frame import (
     render_frame,
 )
 from vibe.render.mask_report import MaskAudit, audit_masks
+from vibe.render.remove import Plates, build_plates
 from vibe.render.review import ReviewItem, ReviewQueue, review_queue
 from vibe.render.shape import MaskLookup
 
@@ -43,6 +45,7 @@ __all__ = [
     "LookFailed",
     "NothingToRender",
     "MaskAudit",
+    "Plates",
     "MaskLookup",
     "RenderError",
     "RenderIssue",
@@ -54,6 +57,7 @@ __all__ = [
     "UnsupportedEdit",
     "apply_audio_edits",
     "audit_masks",
+    "build_plates",
     "check_audio",
     "check_rule_coverage",
     "check_video",

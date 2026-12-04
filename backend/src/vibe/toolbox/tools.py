@@ -35,7 +35,7 @@ from vibe.contract import (
     Undo,
     Unmute,
 )
-from vibe.contract.common import HEX_COLOR, BackgroundEffect, Effect, Model
+from vibe.contract.common import HEX_COLOR, REMOVE_EFFECTS, BackgroundEffect, Effect, Model
 from vibe.contract.state import Span
 from vibe.toolbox.context import DescriberError, IdentityError, ToolContext, TopicJudgeError
 from vibe.toolbox.spec import ToolError
@@ -1462,6 +1462,13 @@ def add_rule(args: AddRuleArgs, ctx: ToolContext) -> EditResult:
     renderer refuses the same (``render.frame.check_rule_coverage``), so nothing is written that
     couldn't be exported.
     """
+    if args.effect.type in REMOVE_EFFECTS:
+        # F-16: the background a removed target's place is filled from is worked out ahead for
+        # the tracks a timeline names; a rule matches whatever the detectors find, frame by frame.
+        raise ToolError(
+            "add_rule: a standing rule can't remove what it finds, only blur, pixelate or box it; "
+            "to remove people, name them ('remove the person in red') or point at them"
+        )
     if ctx.tracks is None:
         raise ToolError(
             "add_rule: this video hasn't been analysed, so nobody can be found to mask; "

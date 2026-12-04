@@ -112,7 +112,8 @@ _TOOLS = (
         name="add_mask",
         kind="edit",
         description="Hide tracks with an effect (blur, pixelate, box) over a time range, or "
-        "each one only while it is tracked.",
+        "each one only while it is tracked. The effect remove erases them instead: the export "
+        "fills their place with the background (still camera; covered where it can't).",
         args=tools.AddMaskArgs,
         result=tools.EditResult,
         returns="none",
@@ -369,7 +370,8 @@ _HAND_TOOLS = (
         name="set_mask_effect",
         kind="edit",
         description=(
-            "Change the effect (blur, pixelate, box) of masks a person picked (F-42); each "
+            "Change the effect (blur, pixelate, box, remove) of masks a person picked (F-42); "
+            "each "
             "mask keeps its padding. Hand edits only: it takes literal track ids."
         ),
         args=tools.SetMaskEffectArgs,

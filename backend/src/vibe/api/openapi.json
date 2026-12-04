@@ -2386,7 +2386,8 @@
             "enum": [
               "blur",
               "pixelate",
-              "box"
+              "box",
+              "remove"
             ],
             "title": "Type"
           },
@@ -2443,7 +2444,7 @@
             },
             "type": "array",
             "title": "Issues",
-            "description": "What the renderer masked more because of (a lost track, a missing one), and where muting a speaker also silenced someone talking over them (F-32)."
+            "description": "What the renderer masked more because of (a lost track, a missing one), where a removed target was covered instead of removed or partly inpainted (F-16), and where muting a speaker also silenced someone talking over them (F-32)."
           }
         },
         "additionalProperties": false,
@@ -2775,10 +2776,11 @@
             "enum": [
               "blur",
               "pixelate",
-              "box"
+              "box",
+              "remove"
             ],
             "title": "Effect",
-            "description": "The new effect: blur, pixelate or box."
+            "description": "The new effect: blur, pixelate, box, or remove (F-16: the export fills the target's place with the background)."
           }
         },
         "additionalProperties": false,
@@ -3914,7 +3916,8 @@
             "enum": [
               "blur",
               "pixelate",
-              "box"
+              "box",
+              "remove"
             ],
             "title": "Effect",
             "default": "blur"
@@ -3971,7 +3974,7 @@
           "schema_version": {
             "type": "integer",
             "title": "Schema Version",
-            "default": 3
+            "default": 4
           },
           "masks": {
             "additionalProperties": {

@@ -5,11 +5,11 @@ first. Appending an edit is appending a line. A multi-clip project's header also
 it was made with, in order (F-62 phase 2): ``{"schema_version": 2, "clips": [{"clip_id": ...,
 "duration": ...}]}``. Readers that only look at ``schema_version`` still read the header.
 
-Versions (D-035, D-037): this code reads 1, 2 and 3 (``READABLE_VERSIONS``). Version 2 adds
-``apply_look`` and version 3 ``set_background``; a file that holds an op its version can't is
-refused, since no writer of that version made it. A log is written as version 2
-(``BASE_VERSION``), or as 3 once it holds a ``set_background``, so older code still opens the
-rest.
+Versions (D-035, D-037, D-038): this code reads 1 to 4 (``READABLE_VERSIONS``). Version 2 adds
+``apply_look``, version 3 ``set_background`` and version 4 the ``remove`` effect (F-16); a file
+that holds an op its version can't is refused, since no writer of that version made it. A log is
+written as version 2 (``BASE_VERSION``), or as the lowest newer one its ops need
+(``ops.op_version``), so older code still opens the rest.
 ``OpLog.version`` is the version a log was read with, so storage can rewrite an old header before
 it appends to the file (``storage.Project.append_many``).
 """
@@ -28,7 +28,15 @@ from vibe.contract.common import (
     Source,
 )
 from vibe.contract.fold import History, fold, history
-from vibe.contract.ops import OP_ADAPTER, Op, Redo, Undo, version_needed
+from vibe.contract.ops import (
+    OP_ADAPTER,
+    Op,
+    Redo,
+    Undo,
+    needs_newer,
+    op_version,
+    ops_version_needed,
+)
 from vibe.contract.state import TimelineState
 
 _CLIPS = TypeAdapter(list[ClipLength])
@@ -75,8 +83,9 @@ class OpLog:
     @property
     def written_version(self) -> int:
         """The ``schema_version`` ``to_jsonl`` writes: ``BASE_VERSION``, or newer when an op
-        needs it (3 once a ``set_background`` is in the log, D-037)."""
-        return max(BASE_VERSION, version_needed(op.kind for op in self._ops))
+        needs it (3 once a ``set_background`` is in the log, D-037; 4 once an op uses the
+        ``remove`` effect, D-038)."""
+        return max(BASE_VERSION, ops_version_needed(self._ops))
 
     @property
     def clips(self) -> tuple[ClipLength, ...]:
@@ -151,11 +160,12 @@ class OpLog:
         if "clips" in header:
             clips = _CLIPS.validate_python(header["clips"])
         ops = [OP_ADAPTER.validate_json(line) for line in lines[1:]]
-        newer = sorted({op.kind for op in ops if version_needed([op.kind]) > version})
+        newer = [op for op in ops if op_version(op) > version]
         if newer:
+            names = ", ".join(sorted({needs_newer(op) for op in newer}))
             raise ContractError(
-                f"op log has schema_version {version} but holds {', '.join(newer)}, "
-                f"which needs schema_version {version_needed(newer)}"
+                f"op log has schema_version {version} but holds {names}, "
+                f"which needs schema_version {ops_version_needed(newer)}"
             )
         return cls(ops, clips=clips, version=version)
 

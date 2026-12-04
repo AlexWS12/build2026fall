@@ -56,6 +56,19 @@ def check_live_rules(state: TimelineState, labels: frozenset[str]) -> None:
 
     An empty state is allowed: frames pass through, and analysis failures still fail closed.
     """
+    removed = sorted(
+        track_id
+        for track_id, spans in state.masks.items()
+        if any(span.effect.type == "remove" for span in spans)
+    )
+    if removed:
+        # F-16 fills a removed target's place from frames before and after it: a stream has no
+        # frames after, and the per-frame path can't wait for them.
+        raise UnsupportedEdit(
+            f"live mode can't remove anyone (the timeline removes {', '.join(removed)}): filling "
+            "their place needs the frames after it, which a stream doesn't have yet; undo it, or "
+            "blur them, for live mode"
+        )
     if state.masks:
         ids = ", ".join(sorted(state.masks))
         raise UnsupportedEdit(

@@ -110,7 +110,9 @@ export interface Span extends TimeRange {
 }
 
 export interface Effect {
-  type: 'blur' | 'pixelate' | 'box'
+  /** `remove` (F-16): the export fills the target's place with the background; the player can't,
+   * so it only marks the spot (see Player.module.css `.remove`). */
+  type: 'blur' | 'pixelate' | 'box' | 'remove'
   padding: number
   strength: number | null
 }

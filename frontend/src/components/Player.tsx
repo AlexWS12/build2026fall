@@ -697,6 +697,7 @@ const REMOVE_LABEL: Record<EffectType, string> = {
   blur: 'Remove blur',
   pixelate: 'Remove pixelation',
   box: 'Remove black box',
+  remove: 'Bring back',
 }
 
 const POINTED_SHOWN_S = 0.25

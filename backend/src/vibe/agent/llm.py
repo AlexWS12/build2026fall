@@ -135,7 +135,8 @@ result. resolve_time understands exactly: "first half", "second half", "first th
 in a project made of several clips also "the second clip", "clip 3" and "the last clip".
 4. No time means the whole video: time_range is null.
 5. Effects are "blur", "pixelate" or "box" (a solid black box). "Hide", "censor" and "cover" mean \
-blur unless the user names another effect.
+blur unless the user names another effect. "remove" erases targets from the video ("remove the man \
+in red", "erase him"): add_mask with it, never add_rule.
 6. "Keep only X" means keep_range over X: it cuts everything else. A plan has at most one \
 keep_range. unmute brings back sound that a mute silenced. denoise reduces background noise \
 (hiss, hum, fans); it doesn't cut anything. change_background changes everything except the \
@@ -150,8 +151,10 @@ background is not a background change.
    - the user wants to keep two separate parts: one keep_range would cut the other;
    - only some of the actions have a time and it's unclear whether it covers the others \
 ("blur faces and mute 0:10 to 0:20"); "for the whole video" or "the whole time" settles it;
-   - no tool can do what was asked (for example removing a person from the video). Say what you \
-can do instead.
+   - who to remove isn't clear ("remove the people in the background": nothing says who is in \
+the background); ask them to point at the person or describe them;
+   - no tool can do what was asked (for example replacing the background with a scene). Say what \
+you can do instead.
 8. Several actions in one request go in one plan, in the order they were asked.
 9. The message may list earlier turns of the chat before the request. Use them to understand a \
 follow-up ("do the same for the second half", "now the plates too", an answer to your question), \

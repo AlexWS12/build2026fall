@@ -28,6 +28,7 @@ from vibe.agent.templates import (
     MixedTimeError,
     SeparateClipChange,
     is_add_clip,
+    is_background_people,
     is_vague_clip_change,
     normalize,
     parse,
@@ -110,6 +111,23 @@ WHICH_CLIP_QUESTION = (
 )
 
 CLIPS_MIXED = "clip change mixed with other edits"
+
+BACKGROUND_PEOPLE = "who is in the background isn't known"
+"""The clarify reason for "remove the people in the background" (F-16): nothing marks the main
+person yet, so who counts as background would be a guess."""
+
+BACKGROUND_PEOPLE_QUESTION = (
+    "I can't tell yet who's in the background and who's the main person. Point at someone (turn "
+    "on Target mode, choose 'Point out', click them) and say 'remove this', or describe them, "
+    "like 'remove the person in red' or 'remove everyone except the person in red'. Each one is "
+    "filled with the background in the export (best with a camera that stands still)."
+)
+
+REMOVE_WHO_QUESTION = (
+    "Who should I remove? Point at them (Target mode, 'Point out') and say 'remove this', or "
+    "describe them, like 'remove the man in red' or 'erase the woman wearing a hat after 0:30'."
+)
+"""The reply to "remove the man" and other removals with nobody picked out (F-16)."""
 
 INVENTED_CUT = "LLM-invented cut range"
 """The clarify reason when an LLM plan cuts at a time the user didn't give (``grounding``)."""
@@ -262,6 +280,9 @@ def _plan(
         # Nothing on screen can stand for "him" without a selection: say how to point, before
         # any model guesses from the words alone.
         return Clarify(question=NEEDS_SELECTION_QUESTION, reason=NEEDS_SELECTION)
+    if is_background_people(text):
+        # Before the LLM too: it can't see who the main person is either.
+        return Clarify(question=BACKGROUND_PEOPLE_QUESTION, reason=BACKGROUND_PEOPLE)
     if _MUTE_A_PERSON.search(normalize(text)) and not speakers_named(text):
         return Clarify(question=MUTES_A_PERSON_QUESTION, reason=MUTES_A_PERSON)
     # Clips (F-62): a file can't come through the chat, and "the clip" could be any of them.
@@ -399,6 +420,13 @@ that's identity (F-52), not a description."""
 
 
 _NOT_NOISE_VERBS = frozenset("blur pixelate hide box mask cover mute silence unmute".split())
+
+_REMOVE_VERBS = frozenset("remove erase delete".split())
+_PEOPLE_WORDS = frozenset(
+    "person people man woman guy girl boy lady kid child someone somebody everyone "
+    "everybody".split()
+)
+"""A removal naming someone the templates couldn't pick out ("remove the man"): asked who."""
 """Verbs that make a sound word mean something else: "blur the ceiling fan" is the object on
 screen, and "mute the typing" gets its own question (muting silences everything)."""
 
@@ -470,6 +498,8 @@ def _question_for(text: str) -> str:
         )
     if _KEEP_ME_VISIBLE.search(" ".join(words)):
         return KEEP_ME_QUESTION
+    if verb in _REMOVE_VERBS and not _PEOPLE_WORDS.isdisjoint(words):
+        return REMOVE_WHO_QUESTION
     if verb in ("blur", "pixelate", "hide"):
         return (
             "Who or what should I hide? Right now I can do faces, people or license plates, "

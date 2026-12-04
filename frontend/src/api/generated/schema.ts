@@ -1058,7 +1058,7 @@ export interface components {
              * Type
              * @enum {string}
              */
-            type: "blur" | "pixelate" | "box";
+            type: "blur" | "pixelate" | "box" | "remove";
             /**
              * Padding
              * @description Grow the box by this fraction of its size.
@@ -1087,7 +1087,7 @@ export interface components {
             duration: number;
             /**
              * Issues
-             * @description What the renderer masked more because of (a lost track, a missing one), and where muting a speaker also silenced someone talking over them (F-32).
+             * @description What the renderer masked more because of (a lost track, a missing one), where a removed target was covered instead of removed or partly inpainted (F-16), and where muting a speaker also silenced someone talking over them (F-32).
              */
             issues: string[];
         };
@@ -1234,10 +1234,10 @@ export interface components {
             targets: string[];
             /**
              * Effect
-             * @description The new effect: blur, pixelate or box.
+             * @description The new effect: blur, pixelate, box, or remove (F-16: the export fills the target's place with the background).
              * @enum {string}
              */
-            effect: "blur" | "pixelate" | "box";
+            effect: "blur" | "pixelate" | "box" | "remove";
         };
         /** MaskSpan */
         MaskSpan: {
@@ -1756,7 +1756,7 @@ export interface components {
              * @default blur
              * @enum {string}
              */
-            effect: "blur" | "pixelate" | "box";
+            effect: "blur" | "pixelate" | "box" | "remove";
             /**
              * Label
              * @description What a newly followed box is called, e.g. "person". Not used otherwise.
@@ -1787,7 +1787,7 @@ export interface components {
         TimelineState: {
             /**
              * Schema Version
-             * @default 3
+             * @default 4
              */
             schema_version: number;
             /**

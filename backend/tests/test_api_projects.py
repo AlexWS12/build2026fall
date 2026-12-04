@@ -347,7 +347,7 @@ def test_new_project_has_an_empty_timeline(client: TestClient, clip: Path) -> No
     response = client.get(f"/api/projects/{project_id}/state")
     assert response.status_code == 200
     state = response.json()
-    assert state["schema_version"] == 3  # the contract this server reads (D-037)
+    assert state["schema_version"] == 4  # the contract this server reads (D-038)
     assert state["masks"] == {} and state["cuts"] == [] and state["mutes"] == []
     assert state["background"] == []
 

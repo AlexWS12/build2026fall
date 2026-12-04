@@ -5,7 +5,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 """Newest version of the contract this code reads and writes. Bump it on any change that breaks a
 reader or writer.
 
@@ -14,14 +14,17 @@ log is still read; its header is rewritten as version 2 the first time storage w
 
 3 (D-037): the ``set_background`` op kind and ``TimelineState.background`` (F-63). A log is only
 written as version 3 once it holds a ``set_background`` (``BASE_VERSION`` otherwise), so older
-code still opens every project that never used one."""
+code still opens every project that never used one.
+
+4 (D-038): the ``remove`` effect (F-16): the target is erased and its place filled with the
+background. A log is only written as version 4 once one of its ops uses it, like 3."""
 
 BASE_VERSION = 2
 """What a log is written as when none of its ops needs a newer version (``ops.version_needed``)."""
 
-READABLE_VERSIONS = (1, 2, 3)
+READABLE_VERSIONS = (1, 2, 3, 4)
 """Op log versions this code reads. Version 1 is version 2 without ``apply_look``; version 2 is
-version 3 without ``set_background``."""
+version 3 without ``set_background``; version 3 is version 4 without the ``remove`` effect."""
 
 
 class ContractError(ValueError):
@@ -60,8 +63,14 @@ class TimeRange(Model):
 
 WHOLE_CLIP = TimeRange(start=0)
 
-EffectType = Literal["blur", "pixelate", "box"]
-"""How a visual target is hidden. ``box`` is a solid black box."""
+EffectType = Literal["blur", "pixelate", "box", "remove"]
+"""How a visual target is hidden. ``box`` is a solid black box. ``remove`` (F-16, schema_version
+4) erases the target: its place is filled with the background, from frames where it isn't there;
+wherever that can't be done the renderer covers it instead (``render.remove``), so a removed
+target is never shown. Explicit masks only: a standing rule can't remove."""
+
+REMOVE_EFFECTS = frozenset({"remove"})
+"""Effect types a log older than version 4 can't hold."""
 
 AudioFilterType = Literal["denoise", "isolate_voice"]
 """``denoise`` turns down steady noise (hiss, hum, fans). ``isolate_voice`` keeps the voices and

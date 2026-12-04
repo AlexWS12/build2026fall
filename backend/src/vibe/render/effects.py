@@ -1,4 +1,6 @@
-"""The three ways to hide a target: blur, pixelate and a solid black box. Pure numpy.
+"""The three ways to hide a target: blur, pixelate and a solid black box. Pure numpy. (The fourth
+effect, ``remove``, fills the target's place with the background, ``render.remove``; wherever it
+can't, ``apply_effect`` covers the target with the strongest blur.)
 
 Sizes scale with the target's shorter side, so a face far away and one close up are hidden
 alike. Every effect has a floor: even strength 0 has to hide what's under it.
@@ -59,6 +61,11 @@ def apply_effect(
             hidden = _pixelate(region, strength)
         case "blur":
             hidden = _blur(region, strength)
+        case "remove":
+            # F-16: filling a removed target's place with the background needs the clip around
+            # the frame (render.remove); here, as anywhere it can't be done, the target is
+            # covered instead, with the strongest blur (privacy fails closed).
+            hidden = _blur(region, 1.0)
         case _:
             raise RenderError(f"unknown effect {effect.type!r}")
     if where is None:
