@@ -130,6 +130,9 @@ function App({ api = defaultClient }: { api?: ApiClient }) {
   // A multi-clip project's length is its clips', which an undo of a clip change moves too.
   const clipsEnd = project.timeline.clips?.at(-1)?.end
   const duration = clipsEnd ?? (video.duration || measuredDuration)
+  // The header too: the project's details are read when it opens or its clips change, not on
+  // undo or redo, so they keep the old length after undoing "+ Add a clip" (dry run 5).
+  const length = clipsEnd ?? video.duration
   const speakers = speakersInPlay(project.speakers ?? null, info, project.timeline)
   const activity = session.status === 'open' ? busyLabel(session) : null
   // A box corrected by hand (F-42) is a copy of its track, not another target.
@@ -158,9 +161,9 @@ function App({ api = defaultClient }: { api?: ApiClient }) {
         </button>
         <span className={styles.rule} aria-hidden="true" />
         <strong className={styles.name}>{shownName(info, project.timeline)}</strong>
-        {video.duration > 0 && (
+        {length > 0 && (
           <span className={styles.meta}>
-            {formatTime(video.duration)} · {video.width}×{video.height}
+            {formatTime(length)} · {video.width}×{video.height}
           </span>
         )}
         <div className={styles.headerRight}>
