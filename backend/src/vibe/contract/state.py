@@ -7,7 +7,14 @@ from and undo the right request.
 
 from pydantic import Field, model_validator
 
-from vibe.contract.common import SCHEMA_VERSION, AudioFilterType, Effect, Model, TimeRange
+from vibe.contract.common import (
+    SCHEMA_VERSION,
+    AudioFilterType,
+    BackgroundEffect,
+    Effect,
+    Model,
+    TimeRange,
+)
 from vibe.contract.ops import Rule
 
 
@@ -45,6 +52,14 @@ class LookSpan(Span):
 
     code_sha256: str
     description: str
+
+
+class BackgroundSpan(Span):
+    """Where the background is changed (F-63, ``set_background``): everything except the
+    detections labelled ``keep`` gets ``effect``."""
+
+    keep: str
+    effect: BackgroundEffect
 
 
 class ClipSpan(Model):
@@ -92,6 +107,13 @@ class TimelineState(Model):
             "order, then by start. Each runs on the result of the ones before it."
         ),
     )
+    background: list[BackgroundSpan] = Field(
+        default_factory=list,
+        description=(
+            "Where the background (everything but the people) is changed (F-63, "
+            "schema_version 3), sorted by start. Spans never overlap: later ops win."
+        ),
+    )
     clips: list[ClipSpan] = Field(
         default_factory=list,
         description=(
@@ -122,6 +144,10 @@ class TimelineState(Model):
     def looks_at(self, t: float) -> list[LookSpan]:
         """The looks in effect at source time ``t``, in the order they run."""
         return [span for span in self.looks if span.contains(t)]
+
+    def background_at(self, t: float) -> BackgroundSpan | None:
+        """The background edit in effect at source time ``t``, if any."""
+        return next((span for span in self.background if span.contains(t)), None)
 
     def is_cut(self, t: float) -> bool:
         return any(_in_range(c, t) for c in self.cuts)

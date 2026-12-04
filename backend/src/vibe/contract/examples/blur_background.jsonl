@@ -1,0 +1,4 @@
+{"schema_version": 3}
+{"kind": "set_background", "op_id": "op_1", "request_id": "r_1", "source": "agent", "keep": "person", "effect": {"type": "blur"}}
+{"kind": "set_background", "op_id": "op_2", "request_id": "r_2", "source": "agent", "keep": "person", "effect": {"type": "color", "color": "#00b140"}, "time_range": {"start": 0, "end": 10}}
+{"kind": "set_background", "op_id": "op_3", "request_id": "r_3", "source": "user", "keep": "person", "time_range": {"start": 20, "end": 25}}

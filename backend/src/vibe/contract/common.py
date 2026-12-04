@@ -5,14 +5,23 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-SCHEMA_VERSION = 2
-"""Version of the contract this code writes. Bump it on any change that breaks a reader or writer.
+SCHEMA_VERSION = 3
+"""Newest version of the contract this code reads and writes. Bump it on any change that breaks a
+reader or writer.
 
 2 (D-035): the ``apply_look`` op kind and ``TimelineState.looks`` (F-65 phase 3). A version-1
-log is still read; its header is rewritten as version 2 the first time storage writes to it."""
+log is still read; its header is rewritten as version 2 the first time storage writes to it.
 
-READABLE_VERSIONS = (1, 2)
-"""Op log versions this code reads. Version 1 is version 2 without ``apply_look``."""
+3 (D-037): the ``set_background`` op kind and ``TimelineState.background`` (F-63). A log is only
+written as version 3 once it holds a ``set_background`` (``BASE_VERSION`` otherwise), so older
+code still opens every project that never used one."""
+
+BASE_VERSION = 2
+"""What a log is written as when none of its ops needs a newer version (``ops.version_needed``)."""
+
+READABLE_VERSIONS = (1, 2, 3)
+"""Op log versions this code reads. Version 1 is version 2 without ``apply_look``; version 2 is
+version 3 without ``set_background``."""
 
 
 class ContractError(ValueError):
@@ -71,6 +80,40 @@ class ClipLength(Model):
 
     clip_id: str = Field(min_length=1)
     duration: float = Field(gt=0, description="Seconds it lasts in project time.")
+
+
+HEX_COLOR = r"^#[0-9a-f]{6}$"
+"""A colour as ``#rrggbb``, lowercase."""
+
+
+class BackgroundEffect(Model):
+    """What happens to the background (everything but the people) in a background edit (F-63).
+
+    ``blur`` softens it, like a camera's portrait mode; ``color`` replaces it with one flat
+    colour (black to black it out, green for a green screen). The renderer owns what each looks
+    like. It is a look, not a privacy mask: the people it keeps stay as they are.
+    """
+
+    type: Literal["blur", "color"]
+    strength: float | None = Field(
+        default=None,
+        ge=0,
+        le=1,
+        description="Blur only: 0 = lightest, 1 = strongest. Null = default.",
+    )
+    color: str | None = Field(
+        default=None, pattern=HEX_COLOR, description='Color only: "#rrggbb", e.g. "#000000".'
+    )
+
+    @model_validator(mode="after")
+    def _fields_match_type(self) -> "BackgroundEffect":
+        if self.type == "color" and self.color is None:
+            raise ValueError('a "color" background needs a color ("#rrggbb")')
+        if self.type == "blur" and self.color is not None:
+            raise ValueError('a "blur" background takes no color')
+        if self.type == "color" and self.strength is not None:
+            raise ValueError('a "color" background takes no strength')
+        return self
 
 
 class Effect(Model):

@@ -1,0 +1,50 @@
+{
+  "schema_version": 3,
+  "masks": {},
+  "reviewed": {},
+  "cuts": [],
+  "mutes": [],
+  "audio_filters": [],
+  "rules": [],
+  "rule_provenance": {},
+  "looks": [],
+  "background": [
+    {
+      "start": 0.0,
+      "end": 10.0,
+      "op_id": "op_2",
+      "request_id": "r_2",
+      "keep": "person",
+      "effect": {
+        "type": "color",
+        "strength": null,
+        "color": "#00b140"
+      }
+    },
+    {
+      "start": 10.0,
+      "end": 20.0,
+      "op_id": "op_1",
+      "request_id": "r_1",
+      "keep": "person",
+      "effect": {
+        "type": "blur",
+        "strength": null,
+        "color": null
+      }
+    },
+    {
+      "start": 25.0,
+      "end": null,
+      "op_id": "op_1",
+      "request_id": "r_1",
+      "keep": "person",
+      "effect": {
+        "type": "blur",
+        "strength": null,
+        "color": null
+      }
+    }
+  ],
+  "clips": []
+}

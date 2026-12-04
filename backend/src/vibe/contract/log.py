@@ -5,8 +5,11 @@ first. Appending an edit is appending a line. A multi-clip project's header also
 it was made with, in order (F-62 phase 2): ``{"schema_version": 2, "clips": [{"clip_id": ...,
 "duration": ...}]}``. Readers that only look at ``schema_version`` still read the header.
 
-Versions (D-035): this code writes 2 and reads 1 and 2 (``READABLE_VERSIONS``). Version 2 adds
-``apply_look``; a version-1 file that holds one is refused, since no version-1 writer made it.
+Versions (D-035, D-037): this code reads 1, 2 and 3 (``READABLE_VERSIONS``). Version 2 adds
+``apply_look`` and version 3 ``set_background``; a file that holds an op its version can't is
+refused, since no writer of that version made it. A log is written as version 2
+(``BASE_VERSION``), or as 3 once it holds a ``set_background``, so older code still opens the
+rest.
 ``OpLog.version`` is the version a log was read with, so storage can rewrite an old header before
 it appends to the file (``storage.Project.append_many``).
 """
@@ -17,6 +20,7 @@ from collections.abc import Iterable, Iterator, Sequence
 from pydantic import TypeAdapter
 
 from vibe.contract.common import (
+    BASE_VERSION,
     READABLE_VERSIONS,
     SCHEMA_VERSION,
     ClipLength,
@@ -24,7 +28,7 @@ from vibe.contract.common import (
     Source,
 )
 from vibe.contract.fold import History, fold, history
-from vibe.contract.ops import OP_ADAPTER, V2_KINDS, Op, Redo, Undo
+from vibe.contract.ops import OP_ADAPTER, Op, Redo, Undo, version_needed
 from vibe.contract.state import TimelineState
 
 _CLIPS = TypeAdapter(list[ClipLength])
@@ -35,7 +39,7 @@ class OpLog:
 
     ``clips``: a multi-clip project's clips as it was made, in order (F-62); empty for a
     project that is one video. ``version``: the ``schema_version`` of the file it was read from
-    (``from_jsonl``); a log made in memory is the current one. Writing always writes the current.
+    (``from_jsonl``); a log made in memory is the current one. Writing writes ``written_version``.
     """
 
     def __init__(
@@ -65,8 +69,14 @@ class OpLog:
 
     @property
     def version(self) -> int:
-        """The ``schema_version`` this log was read with. ``to_jsonl`` writes ``SCHEMA_VERSION``."""
+        """The ``schema_version`` this log was read with (``to_jsonl``: ``written_version``)."""
         return self._version
+
+    @property
+    def written_version(self) -> int:
+        """The ``schema_version`` ``to_jsonl`` writes: ``BASE_VERSION``, or newer when an op
+        needs it (3 once a ``set_background`` is in the log, D-037)."""
+        return max(BASE_VERSION, version_needed(op.kind for op in self._ops))
 
     @property
     def clips(self) -> tuple[ClipLength, ...]:
@@ -117,7 +127,7 @@ class OpLog:
 
     def header(self) -> str:
         """The first line of the file."""
-        header: dict[str, object] = {"schema_version": SCHEMA_VERSION}
+        header: dict[str, object] = {"schema_version": self.written_version}
         if self._clips:
             header["clips"] = _CLIPS.dump_python(list(self._clips), mode="json")
         return json.dumps(header)
@@ -141,13 +151,12 @@ class OpLog:
         if "clips" in header:
             clips = _CLIPS.validate_python(header["clips"])
         ops = [OP_ADAPTER.validate_json(line) for line in lines[1:]]
-        if version < 2:
-            newer = sorted({op.kind for op in ops} & V2_KINDS)
-            if newer:
-                raise ContractError(
-                    f"op log has schema_version {version} but holds {', '.join(newer)}, "
-                    "which needs schema_version 2"
-                )
+        newer = sorted({op.kind for op in ops if version_needed([op.kind]) > version})
+        if newer:
+            raise ContractError(
+                f"op log has schema_version {version} but holds {', '.join(newer)}, "
+                f"which needs schema_version {version_needed(newer)}"
+            )
         return cls(ops, clips=clips, version=version)
 
 

@@ -50,11 +50,13 @@ def look(request_id: str, sha: str = SEPIA, time_range: TimeRange | None = None)
 # --- Versions -------------------------------------------------------------------------------
 
 
-def test_writes_2_and_reads_1_and_2() -> None:
-    assert SCHEMA_VERSION == 2
-    assert READABLE_VERSIONS == (1, 2)
+def test_writes_2_and_reads_1_to_3() -> None:
+    # Version 3 (F-63, D-037) is only written once a set_background is in the log
+    # (test_contract_background.py); every other log is still written as 2.
+    assert SCHEMA_VERSION == 3
+    assert READABLE_VERSIONS == (1, 2, 3)
     assert OpLog().to_jsonl() == '{"schema_version": 2}\n'
-    assert fold([]).schema_version == 2
+    assert fold([]).schema_version == SCHEMA_VERSION
 
 
 def test_a_version_1_log_round_trips_through_version_2() -> None:
@@ -93,7 +95,7 @@ def test_a_version_1_log_holding_a_look_is_refused() -> None:
         OpLog.from_jsonl(text)
 
 
-@pytest.mark.parametrize("version", [0, 3, 99, "2", True, None, 1.5])
+@pytest.mark.parametrize("version", [0, 4, 99, "2", True, None, 1.5])
 def test_other_versions_are_refused(version: object) -> None:
     with pytest.raises(ContractError, match="schema_version"):
         OpLog.from_jsonl(json.dumps({"schema_version": version}) + "\n")

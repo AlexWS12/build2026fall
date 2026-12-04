@@ -18,6 +18,9 @@ Rules (docs/ARCHITECTURE.md, "The contract"):
   they stack, in log order, each running on the result of the ones before. A look over the whole
   video stays over the whole video when clips change (like a rule); a look with a range moves
   with its clips (like a mask). Only undo takes one back.
+- **Background (F-63, schema_version 3).** ``set_background`` paints its range like a mask, over
+  one lane for the whole frame: later ops win, ``effect: null`` erases, and a range moves with
+  its clips.
 """
 
 import math
@@ -42,6 +45,7 @@ from vibe.contract.ops import (
     RemoveClip,
     RemoveMask,
     RemoveRule,
+    SetBackground,
     SetEffect,
     Uncut,
     Undo,
@@ -50,6 +54,7 @@ from vibe.contract.ops import (
 from vibe.contract.ops import Rule as RuleModel
 from vibe.contract.state import (
     AudioFilterSpan,
+    BackgroundSpan,
     ClipSpan,
     LookSpan,
     MaskSpan,
@@ -302,6 +307,7 @@ def fold(ops: Iterable[Op], clips: Iterable[ClipLength] = ()) -> TimelineState:
     rule_sources: dict[str, RuleSource] = {}
     # In log order: (op_id, request_id, code, description, segments; None = the whole video).
     looks: list[tuple[str, str, str, str, list[_Seg] | None]] = []
+    background: list[_Seg] = []  # value: (keep, effect, op_id, request_id)
 
     for op in ops:
         if isinstance(op, Undo | Redo) or op.request_id in undone:
@@ -353,6 +359,9 @@ def fold(ops: Iterable[Op], clips: Iterable[ClipLength] = ()) -> TimelineState:
             case ApplyLook():
                 segs = None if op.time_range is None else _paint([], op.time_range, True)
                 looks.append((*prov, op.code_sha256, op.description, segs))
+            case SetBackground():
+                value = None if op.effect is None else (op.keep, op.effect, *prov)
+                background = _paint(background, op.time_range, value)
             case AddClip() | MoveClip() | RemoveClip():
                 new_layout = _change_layout(layout, op)
                 old, new = _starts(layout), _starts(new_layout)
@@ -361,6 +370,7 @@ def fold(ops: Iterable[Op], clips: Iterable[ClipLength] = ()) -> TimelineState:
                 cuts = _move_segs(cuts, old, new)
                 mutes = {k: _move_segs(v, old, new) for k, v in mutes.items()}
                 filters = {k: _move_segs(v, old, new) for k, v in filters.items()}
+                background = _move_segs(background, old, new)
                 looks = [
                     (*look[:4], None if look[4] is None else _move_segs(look[4], old, new))
                     for look in looks
@@ -442,5 +452,16 @@ def fold(ops: Iterable[Op], clips: Iterable[ClipLength] = ()) -> TimelineState:
             for s in (segs if segs is not None else [_Seg(0.0, math.inf, True)])
         ],
         rule_provenance=rule_sources,
+        background=[
+            BackgroundSpan(
+                start=s.start,
+                end=_end(s.end),
+                keep=s.value[0],
+                effect=s.value[1],
+                op_id=s.value[2],
+                request_id=s.value[3],
+            )
+            for s in background
+        ],
         clips=[ClipSpan(clip_id=c, start=a, end=b) for c, (a, b) in _starts(layout).items()],
     )
