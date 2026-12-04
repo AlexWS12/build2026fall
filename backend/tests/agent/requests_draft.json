@@ -185,6 +185,22 @@
         {"step_id": "s1", "tool": "resolve_time", "args": {"phrase": "first half"}},
         {"step_id": "s2", "tool": "keep_range", "args": {"time_range": {"$ref": "s1"}}}
       ]
+    },
+    {
+      "request": "cut the silences",
+      "expect": "plan",
+      "calls": [
+        {"step_id": "s1", "tool": "find_silences", "args": {}},
+        {"step_id": "s2", "tool": "cut_ranges", "args": {"time_ranges": {"$ref": "s1"}}}
+      ]
+    },
+    {
+      "request": "cut the pauses longer than 2 seconds",
+      "expect": "plan",
+      "calls": [
+        {"step_id": "s1", "tool": "find_silences", "args": {"min_seconds": 2.0}},
+        {"step_id": "s2", "tool": "cut_ranges", "args": {"time_ranges": {"$ref": "s1"}}}
+      ]
     }
   ]
 }

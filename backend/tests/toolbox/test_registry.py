@@ -16,6 +16,7 @@ def test_the_registry_has_the_planners_tools() -> None:
         "find_speech",
         "find_topic",
         "find_on_screen",
+        "find_silences",
         "add_mask",
         "cut_range",
         "cut_ranges",

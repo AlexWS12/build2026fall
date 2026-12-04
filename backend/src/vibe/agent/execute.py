@@ -25,6 +25,7 @@ from vibe.storage import Project, Storage
 from vibe.toolbox import (
     TOOLS,
     Describer,
+    Loudness,
     Returns,
     ToolContext,
     ToolError,
@@ -193,6 +194,7 @@ def execute_plan(
     transcript: "Transcript | None" = None,
     describer: Describer | None = None,
     topics: TopicJudge | None = None,
+    loudness: Loudness | None = None,
     registry: Mapping[str, ToolSpec] = TOOLS,
     screen_time: bool | None = None,
     commit: bool = True,
@@ -207,7 +209,8 @@ def execute_plan(
     tools know about the video (``ToolContext``): ``tracks=None`` means it was never analysed,
     so a step that looks for targets fails and nothing gets masked by guesswork. ``describer``
     looks at the video for ``find_by_description`` (F-13); without one that step fails too.
-    ``topics`` reads the transcript for ``find_topic`` (F-21), the same way. ``selection`` is the
+    ``topics`` reads the transcript for ``find_topic`` (F-21), the same way, and ``loudness``
+    hears the video for ``find_silences`` (F-23). ``selection`` is the
     tracks the user pointed at (F-66): with it, ``selected_targets`` joins ``registry``.
 
     ``screen_time`` (default: for the agent's requests, not for hand edits): the plan's time
@@ -236,6 +239,7 @@ def execute_plan(
         describer=describer,
         topics=topics,
         selection=selection,
+        loudness=loudness,
     )
     screen = (
         ScreenTime(scratch.state(), duration)
@@ -325,6 +329,7 @@ def execute_request(
     can't be used counts as none, and a step that needed it says so.
     """
     from vibe.modules import ModuleError
+    from vibe.modules.loudness import ProjectLoudness
     from vibe.modules.transcribe import project_transcript
     from vibe.modules.vision import CacheError, project_describer, project_tracks
     from vibe.settings import judge_for, topic_judge_for
@@ -369,6 +374,8 @@ def execute_request(
         # (D-031); building it contacts no server.
         topics=topic_judge_for(storage, project),
         selection=pointed,
+        # Measured only if find_silences asks ("cut the silences"), then cached per video.
+        loudness=ProjectLoudness(storage, project, state),
     )
     if not done.ok and unusable:
         failed = done.steps[-1].tool

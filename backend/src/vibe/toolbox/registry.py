@@ -7,7 +7,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from vibe.toolbox import tools
+from vibe.toolbox import silence, tools
 from vibe.toolbox.context import ToolContext
 from vibe.toolbox.spec import ToolError, ToolSpec, describe_errors
 
@@ -80,6 +80,21 @@ _TOOLS = (
         result=tools.FindOnScreenResult,
         returns="time_ranges",
         run=tools.find_on_screen,
+    ),
+    ToolSpec(
+        name="find_silences",
+        kind="query",
+        description=(
+            "Find every pause where nobody is heard ('the silences', 'the dead air'), from the "
+            "video's sound, at least min_seconds long (default 1). Returns time ranges, with a "
+            "little quiet kept beside the words, to chain into cut_ranges. Refused if the video "
+            "has no sound, the sound never drops, or what's left is all silence."
+        ),
+        args=silence.FindSilencesArgs,
+        result=silence.FindSilencesResult,
+        returns="time_ranges",
+        run=silence.find_silences,
+        ref_args={"time_range": "time_range"},
     ),
     ToolSpec(
         name="add_mask",
