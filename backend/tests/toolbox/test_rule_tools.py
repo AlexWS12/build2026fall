@@ -43,9 +43,18 @@ def test_add_rule_writes_a_standing_rule() -> None:
     assert [r.rule_id for r in log.state().rules] == [op.rule.rule_id]
 
 
-def test_add_rule_takes_no_identities_until_enrollment_exists() -> None:
+def test_add_rule_keeps_enrolled_identities_visible() -> None:
+    """F-52 / F-55: a live run with that identity checks them; elsewhere they're masked."""
+    log = OpLog()
+    add(log, except_identities=["id_me"])
+    (op,) = log.ops
+    assert isinstance(op, AddRule)
+    assert op.rule.except_identities == ["id_me"]
+
+
+def test_add_rule_refuses_an_empty_identity() -> None:
     with pytest.raises(ToolError):
-        add(OpLog(), except_identities=["id_me"])
+        add(OpLog(), except_identities=[""])
 
 
 def test_add_rule_on_a_video_that_was_not_analysed_is_refused() -> None:

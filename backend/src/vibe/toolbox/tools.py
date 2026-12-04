@@ -1096,6 +1096,11 @@ def mute(args: MuteArgs, ctx: ToolContext) -> EditResult:
 def mute_ranges(args: MuteRangesArgs, ctx: ToolContext) -> EditResult:
     """Mute several ranges as one request: one ``Mute`` op per range, written together, so undo
     takes them all back (``cut_ranges``' twin)."""
+    if args.speaker is not None:
+        # Same checks as ``mute``: a speaker the diarization can't back is refused here, not
+        # reported as done and refused later at export (#108 review).
+        for r in args.time_ranges:
+            _check_speaker("mute_ranges", args.speaker, r, ctx)
     ops = [
         Mute(request_id=ctx.request_id, source=ctx.source, time_range=r, speaker=args.speaker)
         for r in args.time_ranges
@@ -1186,6 +1191,13 @@ class AddRuleArgs(Model):
     )
     effect: Effect
     time_range: TimeRange | None = Field(default=None, description="Null = the whole clip.")
+    except_identities: list[Annotated[str, Field(min_length=1)]] = Field(
+        default_factory=list,
+        description=(
+            'Enrolled identity ids kept visible, e.g. ["id_me"] (F-52). Only a live run with '
+            "that identity checks them; anywhere else they're masked like everyone. Usually empty."
+        ),
+    )
 
 
 class RemoveRuleArgs(Model):
@@ -1199,7 +1211,8 @@ class RemoveRuleResult(EditResult):
 def add_rule(args: AddRuleArgs, ctx: ToolContext) -> EditResult:
     """A standing rule: mask every track with this label on every frame, from now on.
 
-    Nobody is excepted: keeping someone visible needs identity enrollment (F-52). A rule masks
+    ``except_identities`` keeps enrolled people visible where a live run checks identity (F-52,
+    F-55); a track whose identity is unknown or unsure is still masked. A rule masks
     whatever the detectors found, so it's refused where they can't have looked: on a video that
     wasn't analysed, and for a label no detector found (hand-drawn boxes don't count). The
     renderer refuses the same (``render.frame.check_rule_coverage``), so nothing is written that
@@ -1221,7 +1234,12 @@ def add_rule(args: AddRuleArgs, ctx: ToolContext) -> EditResult:
             check_range(args.time_range, ctx.duration)
         except TimeRangeError as exc:
             raise TimeRangeError(f"add_rule: {exc}") from None
-    rule = Rule(category=args.category, effect=args.effect, time_range=args.time_range)
+    rule = Rule(
+        category=args.category,
+        effect=args.effect,
+        time_range=args.time_range,
+        except_identities=list(args.except_identities),
+    )
     op = AddRule(request_id=ctx.request_id, source=ctx.source, rule=rule)
     return _write("add_rule", [op], ctx)
 
