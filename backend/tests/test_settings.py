@@ -91,8 +91,9 @@ def test_saved_settings_are_used_and_the_file_is_private(storage: Storage) -> No
 
     assert (current.planner.value, current.planner.source) == ("gemma4-e4b", "settings")
     assert current.key("anthropic") == "sk-1234"
-    mode = stat.S_IMODE(settings.path(storage.root).stat().st_mode)
-    assert mode & 0o077 == 0  # the keys are readable by the owner only
+    if os.name != "nt":  # Windows has no POSIX mode bits: it reports 0o666 whatever the ACL
+        mode = stat.S_IMODE(settings.path(storage.root).stat().st_mode)
+        assert mode & 0o077 == 0  # the keys are readable by the owner only
 
 
 def test_the_environment_wins_over_settings(
