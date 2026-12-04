@@ -44,6 +44,7 @@ Status: `idea` → `planned` → `in progress` → `done` (or `dropped`, with a 
 | F-20 | Cut / keep a time range | Must | F-04 | done | Source→output time mapping in the derived state |
 | F-21 | Cut by transcript ("cut where she talks about X") | Should | F-31 | in progress | Words: paul, merged with F-31 (#26): `find_speech`, "cut / mute where he says X". Topics: christopher, `chris/f21-cut-transcript`: `find_topic` + `cut_ranges` / `mute_ranges` (D-030's shape), every stretch unless "the first / last time …"; keyword stub, Gemma judge on `local` (quality not measured). Ready for review |
 | F-22 | Cut by on-screen content ("cut the part with the dog") | Stretch | F-10 | in review | paulallain, `paulallain/f22-cut-by-content`: `find_on_screen` + `cut_ranges` (D-030), always previewed (F-44); detector labels only. Feature freeze: the lead's call |
+| F-23 | Cut the silences ("cut the dead air", "cut the pauses longer than 2 seconds") | Stretch | F-03, F-44 | in review | alex, `claude/cut-silences-e8bc4e`: `find_silences` + `cut_ranges` (D-034, Proposed), from the sound's levels (cached per video), words in the transcript kept; always previewed. A new feature during the freeze: the lead's call |
 
 ### Audio
 | ID | Feature | Priority | Depends on | Status | Notes |
