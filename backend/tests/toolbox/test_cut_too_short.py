@@ -60,11 +60,25 @@ def test_a_cut_shorter_than_one_frame_is_refused(duration: float | None) -> None
     with pytest.raises(ToolError, match="shorter than one frame"):
         call_tool(
             "cut_ranges",
-            {"time_ranges": [{"start": 1, "end": 2}, {"start": 10, "end": 10.005}]},
+            {"time_ranges": [{"start": 10, "end": 10.005}, {"start": 20, "end": 20.001}]},
             ctx(log, duration),
         )
 
     assert not log.ops
+
+
+def test_one_sliver_among_real_ranges_does_not_fail_the_whole_cut() -> None:
+    # Found ranges (e.g. the silences beside an earlier cut) can include a tiny piece; the
+    # request still cuts, as before.
+    log = OpLog()
+
+    call_tool(
+        "cut_ranges",
+        {"time_ranges": [{"start": 1, "end": 2}, {"start": 10, "end": 10.005}]},
+        ctx(log, 60.0),
+    )
+
+    assert len(log.ops) == 2
 
 
 def test_an_open_end_that_reaches_only_a_sliver_of_video_is_refused() -> None:

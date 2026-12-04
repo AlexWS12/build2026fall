@@ -43,3 +43,5 @@ Checked 2026-12-04, Windows 11, no GPU, stub backends: full backend suite **3770
 ## Next steps
 - "Blur everyone except them" with a selection would need a template plus a tool step that subtracts the selected track from `find_objects`; worth it if the editor should cover "except me" before identity comes to the editor.
 - Bug 11 D for whoever owns `TimelineView.tsx`.
+
+**Review change:** `cut_ranges` refuses only when *every* range is shorter than a frame. Found ranges (cut the silences beside an earlier cut, cut by topic) can include one tiny piece, and that mustn't fail the whole request. `cut_range` and `keep_range` are unchanged from the fix above. Toolbox and agent tests: 1759 passed.

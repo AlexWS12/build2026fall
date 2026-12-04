@@ -1072,25 +1072,32 @@ SHORTEST_CUTTABLE_VIDEO_S = 0.06
 two frames at 30 fps are 0.067 s), so there's nothing to cut from it."""
 
 
-def _check_cut_length(tool: str, ranges: Sequence[TimeRange], duration: float | None) -> None:
+def _check_cut_length(
+    tool: str, ranges: Sequence[TimeRange], duration: float | None, *, every: bool = False
+) -> None:
     """Refuse cutting a video too short to cut, or a range shorter than one frame.
 
     The length is what the range covers of the video: an end past the video (or an open end)
     counts only up to the end. Without a duration only closed ranges can be checked. A range
-    starting at or past the end is left to the other checks, as before."""
+    starting at or past the end is left to the other checks, as before. With ``every`` (several
+    ranges found by a query, e.g. the silences beside an earlier cut), only refused when every
+    range is that short: one tiny piece among real ones mustn't fail the whole request."""
     if duration is not None and duration < SHORTEST_CUTTABLE_VIDEO_S:
         raise ToolError(
             f"{tool}: this video is only {duration:.3g}s long (a single frame, like a photo), "
             "so there's nothing to cut"
         )
+    short = []
     for r in ranges:
         end = r.end if duration is None else min(duration, math.inf if r.end is None else r.end)
         if duration is not None and r.start >= duration:
             continue
         if end is not None and end - r.start < FRAME_S:
-            raise ToolError(
-                f"{tool}: {_range(r)} is shorter than one frame, so it would cut nothing"
-            )
+            short.append(r)
+    if short and (not every or len(short) == len(ranges)):
+        raise ToolError(
+            f"{tool}: {_range(short[0])} is shorter than one frame, so it would cut nothing"
+        )
 
 
 def cut_range(args: CutRangeArgs, ctx: ToolContext) -> EditResult:
@@ -1116,7 +1123,7 @@ def cut_ranges(args: CutRangesArgs, ctx: ToolContext) -> EditResult:
     """
     if _covers_whole_video(args.time_ranges, ctx.duration):
         raise ToolError("cut_ranges: together these ranges would cut the whole video")
-    _check_cut_length("cut_ranges", args.time_ranges, ctx.duration)
+    _check_cut_length("cut_ranges", args.time_ranges, ctx.duration, every=True)
     earlier = _earlier_cuts("cut_ranges", ctx)
     if earlier and _covers_whole_video([*earlier, *args.time_ranges], ctx.duration):
         raise ToolError(
