@@ -10,7 +10,7 @@ export interface Lane {
   /** Stable id: the track id for a mask lane, the lane name otherwise. */
   id: string
   name: string
-  kind: 'mask' | 'cut' | 'mute' | 'filter'
+  kind: 'mask' | 'cut' | 'mute' | 'filter' | 'look'
   spans: LaneSpan[]
 }
 
@@ -45,7 +45,8 @@ export function correctedFrom(trackId: string): string {
 }
 
 /**
- * One lane per masked track, then cuts, mutes and audio filters, in that fixed order. Only lanes
+ * One lane per masked track, then cuts, mutes, audio filters and generated looks (F-65), in that
+ * fixed order. Only lanes
  * with at least one edit are returned: the timeline starts empty and a lane appears with the
  * first edit of its kind (and goes away when undo removes the last one).
  */
@@ -88,6 +89,16 @@ export function lanesOf(state: TimelineState, tracks: Track[] = []): Lane[] {
         requestId: s.request_id,
       })),
     },
+    {
+      id: 'Looks',
+      name: 'Look',
+      kind: 'look',
+      spans: (state.looks ?? []).map((s) => ({
+        ...s,
+        label: `look "${s.description}", in the export only (${s.op_id}, ${s.request_id})`,
+        requestId: s.request_id,
+      })),
+    },
   ]
   return [...masks.filter((lane) => lane.spans.length > 0), ...fixed.filter((lane) => lane.spans.length > 0)]
 }
@@ -99,6 +110,7 @@ export function fallbackDuration(state: TimelineState): number {
     ...state.cuts,
     ...state.mutes,
     ...state.audio_filters,
+    ...(state.looks ?? []),
   ]
   const latest = Math.max(0, ...ranges.map((r) => r.end ?? r.start))
   return Math.max(10, Math.ceil(latest * 1.1))

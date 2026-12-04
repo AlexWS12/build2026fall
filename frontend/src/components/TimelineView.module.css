@@ -227,7 +227,8 @@
 .tag.mask,
 .tag.cut,
 .tag.mute,
-.tag.filter {
+.tag.filter,
+.tag.look {
   outline: 0;
   box-shadow: inset 0 0 0 1px var(--tag-line);
   background: var(--tag-fill);
@@ -255,6 +256,12 @@
   --tag-fill: rgb(47 211 186 / 0.12);
   --tag-line: rgb(47 211 186 / 0.35);
   color: #8ff0e0;
+}
+
+.tag.look {
+  --tag-fill: rgb(240 118 196 / 0.12);
+  --tag-line: rgb(240 118 196 / 0.35);
+  color: #ffb8e4;
 }
 
 /* The Mask group's header row: its tag, how many targets, and the fold button. */
@@ -406,6 +413,12 @@
 .filter {
   --glow: rgb(47 211 186 / 0.9);
   background: linear-gradient(180deg, #4fe3cc, #22bfa8);
+}
+
+/* A generated look (F-65): drawn in the export, not in the player. */
+.look {
+  --glow: rgb(240 118 196 / 0.9);
+  background: linear-gradient(180deg, #f78fd0, #e05fb3);
 }
 
 /* --- Trim handles: two range inputs over one track; outside the kept part is shaded --- */

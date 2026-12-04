@@ -53,11 +53,10 @@ test("a generated look's preview path is a real link (dry run 5, bug 3)", () => 
         kind: 'agent',
         id: 'a1',
         requestId: 'r1',
-        status: 'not_applied',
+        status: 'preview',
         text:
           "Here's a preview of a generated look for that (the first 3.7 seconds, silent, with your " +
-          `masks): ${url}. Generated looks can't be added to the timeline yet, so it isn't applied ` +
-          '(code abc, stub). Nothing was changed.',
+          `masks): ${url}. Nothing is changed until you apply it (code abc, stub).`,
         steps: [],
       },
     ],
@@ -65,7 +64,7 @@ test("a generated look's preview path is a real link (dry run 5, bug 3)", () => 
   const link = screen.getByRole('link', { name: 'open the preview' })
   expect(link).toHaveAttribute('href', url)
   expect(link).toHaveAttribute('target', '_blank')
-  expect(link.closest('li')).toHaveTextContent('with your masks): open the preview. Generated looks')
+  expect(link.closest('li')).toHaveTextContent('with your masks): open the preview. Nothing is changed')
 })
 
 test('a reply without a preview path stays plain text', () => {

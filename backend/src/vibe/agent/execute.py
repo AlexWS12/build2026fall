@@ -323,8 +323,12 @@ def execute_request(
     source: Source = "agent",
     commit: bool = True,
     selection: Sequence[str] | None = None,
+    registry: Mapping[str, ToolSpec] = TOOLS,
 ) -> Execution:
     """Run a chat request's plan on a project, with what's known about its video.
+
+    ``registry``: the tools the plan may call (``TOOLS``; a generated look's preview passes
+    ``LOOK_TOOLS``, F-65).
 
     The duration comes from probing the stored video. The tracks are the video's cached
     analysis plus the project's hand-drawn ones, or ``None`` if it was never analysed, so
@@ -387,6 +391,7 @@ def execute_request(
         # (D-031); building it contacts no server.
         topics=topic_judge_for(storage, project),
         selection=pointed,
+        registry=registry,
         # Measured only if find_silences asks ("cut the silences"), then cached per video.
         loudness=ProjectLoudness(storage, project, state),
     )

@@ -129,6 +129,55 @@
       "title": "Effect",
       "type": "object"
     },
+    "LookSpan": {
+      "additionalProperties": false,
+      "description": "Where one ``apply_look`` is in effect (F-65): the generated code to run and what it is.",
+      "properties": {
+        "start": {
+          "minimum": 0,
+          "title": "Start",
+          "type": "number"
+        },
+        "end": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Null means until the end of the video.",
+          "title": "End"
+        },
+        "op_id": {
+          "title": "Op Id",
+          "type": "string"
+        },
+        "request_id": {
+          "title": "Request Id",
+          "type": "string"
+        },
+        "code_sha256": {
+          "title": "Code Sha256",
+          "type": "string"
+        },
+        "description": {
+          "title": "Description",
+          "type": "string"
+        }
+      },
+      "required": [
+        "start",
+        "op_id",
+        "request_id",
+        "code_sha256",
+        "description"
+      ],
+      "title": "LookSpan",
+      "type": "object"
+    },
     "MaskSpan": {
       "additionalProperties": false,
       "properties": {
@@ -357,7 +406,7 @@
   "additionalProperties": false,
   "properties": {
     "schema_version": {
-      "default": 1,
+      "default": 2,
       "title": "Schema Version",
       "type": "integer"
     },
@@ -420,6 +469,14 @@
       "description": "Per active rule id: the op and request that added it.",
       "title": "Rule Provenance",
       "type": "object"
+    },
+    "looks": {
+      "description": "Generated whole-frame looks (F-65, schema_version 2), in the order they run: log order, then by start. Each runs on the result of the ones before it.",
+      "items": {
+        "$ref": "#/$defs/LookSpan"
+      },
+      "title": "Looks",
+      "type": "array"
     },
     "clips": {
       "description": "A multi-clip project's clips in their current order, in project time (F-62). Empty: the project is one video. Every time in this state is project time.",

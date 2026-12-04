@@ -186,6 +186,34 @@ class RemoveClip(OpBase):
     clip_id: str
 
 
+# --- Looks (F-65 phase 3, schema_version 2): generated whole-frame code ---------------------
+
+CODE_SHA256 = r"^[0-9a-f]{64}$"
+
+
+class ApplyLook(OpBase):
+    """Change how every frame looks over a time range (the whole video if null) with generated
+    code (F-65): the checked ``edit_frame`` kept in the project's ``generated/<code_sha256>.py``.
+
+    Looks stack in log order: a later look runs on the result of an earlier one. Masks are drawn
+    before and after every look, so a look can neither move a target's pixels out of its mask nor
+    paint over one. Taken back only by undo. Needs ``schema_version`` 2.
+    """
+
+    kind: Literal["apply_look"] = "apply_look"
+    code_sha256: str = Field(
+        pattern=CODE_SHA256, description="sha256 of the checked source in the project's generated/."
+    )
+    description: str = Field(
+        min_length=1, max_length=500, description="What the look is, in the user's words."
+    )
+    time_range: TimeRange | None = None
+
+
+V2_KINDS = frozenset({"apply_look"})
+"""Op kinds a version-1 log can't hold."""
+
+
 # --- History ------------------------------------------------------------------------------
 
 
@@ -219,6 +247,7 @@ EditOp = (
     | AddClip
     | MoveClip
     | RemoveClip
+    | ApplyLook
 )
 """Ops that change the timeline. Undo and redo act on these, a whole request at a time."""
 

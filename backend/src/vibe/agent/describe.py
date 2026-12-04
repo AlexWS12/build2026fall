@@ -13,6 +13,7 @@ from vibe.agent.plan import Plan, as_ref
 from vibe.agent.speakers import KeepSpeakerPlan, keep_speaker_reply
 from vibe.contract import AddMask, Op
 from vibe.toolbox import UI_TOOLS
+from vibe.toolbox.generated import GENERATED_TOOLS
 
 _NOUNS = {
     "face": ("face", "faces"),
@@ -209,6 +210,8 @@ def _sentence(
             removed = (step.result or {}).get("removed") or [None]
             ranges = "; ".join(_when(r) for r in removed)
             return f"Stopped the standing rule for {many} ({ranges})."
+        case "apply_look":
+            return f"Applied the generated look '{args['description']}' ({when})."
         case "undo" | "redo":
             return _history_sentence(step)
     return f"Ran {step.tool}."
@@ -264,8 +267,9 @@ def explain_failure(plan: Plan, done: Execution) -> str:
 
 
 def _is_edit(tool: str) -> bool:
-    """Query tools offered only with a selection (``selected_targets``) aren't in ``UI_TOOLS``."""
-    spec = UI_TOOLS.get(tool)
+    """Query tools offered only with a selection (``selected_targets``) aren't in ``UI_TOOLS``;
+    generated looks (``apply_look``, F-65) are in ``GENERATED_TOOLS``."""
+    spec = UI_TOOLS.get(tool) or GENERATED_TOOLS.get(tool)
     return spec is not None and spec.kind == "edit"
 
 
