@@ -30,6 +30,19 @@ masked. It needs a face detector among ``--detectors``. ``--embedder`` picks the
 or ``stub`` for the test colours) and must be the one the template was enrolled with. Without
 ``--identity``, a rule's ``except_identities`` spares nobody (a warning says so).
 
+``--watch`` (F-55) changes the rules while the run goes: the run re-reads ``--log`` when the file
+changes and swaps the new rules in between two frames. Change them from chat, in another terminal::
+
+    uv run python -m vibe.live say "always blur faces" --log rules.jsonl
+    uv run python -m vibe.live say "stop blurring faces" --log rules.jsonl
+
+``say`` plans the request (templates, no LLM), runs ``add_rule`` / ``remove_rule`` / ``undo`` /
+``redo`` on a copy of the log, checks it for live mode and replaces the file in one step. A change
+the run can't apply is refused and the old rules stay. Frames already in the delay buffer keep the
+old rules as well as the new ones, so a removed rule never unmasks them. Without ``--watch`` the
+file is read once, at the start, as before. With ``--watch`` the file may not exist yet (no rules
+until ``say`` writes one).
+
 Exit codes: 0 on a finished run, 2 for bad input (an unknown detector, a rule no detector can
 find, an unreadable log, a missing ``-o`` for the file sink, an ``-o`` that is not an ``.mp4``,
 ``--loop`` without ``--max-seconds``, a ``--delay`` too short for ``--every`` and ``--hold``, an
@@ -42,6 +55,7 @@ import argparse
 import contextlib
 import dataclasses
 import json
+import logging
 import sys
 import threading
 from pathlib import Path
@@ -49,6 +63,14 @@ from typing import Any
 
 from vibe.contract import OpLog, TimelineState
 from vibe.live.analyze import LiveAnalyzer
+from vibe.live.control import (
+    LiveRules,
+    RuleChangeRefused,
+    RuleFileWatcher,
+    RuleSet,
+    describe_rules,
+    read_rules,
+)
 from vibe.live.errors import LiveError
 from vibe.live.metrics import LiveMetrics
 from vibe.live.pipeline import LivePipeline, PipelineStats
@@ -128,7 +150,44 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--embedder", choices=EMBEDDERS, default="sface", help="face embedder (default: sface)"
     )
+    parser.add_argument(
+        "--watch",
+        action="store_true",
+        help="re-read --log when it changes and apply its rules mid-stream (F-55; see say)",
+    )
     return parser
+
+
+def _say_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="python -m vibe.live say",
+        description="Change the standing rules of a live run started with --log FILE --watch, "
+        'from a chat request: "always blur faces", "stop blurring faces", "undo" (F-55).',
+    )
+    parser.add_argument("request", help='the chat request, e.g. "always blur faces"')
+    parser.add_argument("--log", type=Path, required=True, help="the rules file the run watches")
+    parser.add_argument(
+        "--detectors",
+        action="append",
+        metavar="SPEC",
+        help="the run's detector specs; only needed when no run is watching --log",
+    )
+    return parser
+
+
+def _load_rules(path: Path, labels: frozenset[str]) -> RuleSet:
+    """``--watch``: the log the run starts with, as the first ``RuleSet``. A file that doesn't
+    exist yet is an empty log, so ``say`` can write the first rule."""
+    if not path.exists():
+        return RuleSet((), TimelineState())
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise CliError(f"can't read timeline {path}: {exc}") from None
+    try:
+        return read_rules(text, labels)
+    except RuleChangeRefused as exc:
+        raise CliError(f"timeline {path}: {exc}") from None
 
 
 def _load_state(path: Path) -> TimelineState:
@@ -157,6 +216,8 @@ def _check_args(args: argparse.Namespace) -> None:
         raise CliError(
             "--loop needs --max-seconds: a looping file never ends, so the run would never stop"
         )
+    if args.watch and args.log is None:
+        raise CliError("--watch needs --log, the rules file to watch")
     if not args.detectors:
         raise CliError(
             "pass at least one detector with --detectors, e.g. --detectors stub:color=red "
@@ -332,7 +393,10 @@ def _check_identity(args: argparse.Namespace, state: TimelineState, labels: froz
 
 def _run(args: argparse.Namespace) -> None:
     _check_args(args)
-    state = _load_state(args.log) if args.log is not None else TimelineState()
+    if args.watch:
+        state = TimelineState()  # read below, once the detectors' labels are known
+    else:
+        state = _load_state(args.log) if args.log is not None else TimelineState()
     analyzer = LiveAnalyzer.from_specs(
         args.detectors,
         tracker=args.tracker,
@@ -340,17 +404,20 @@ def _run(args: argparse.Namespace) -> None:
         keep=args.keep,
         identity=_identity(args),
     )
+    live_rules: LiveRules | None = None
+    if args.watch:
+        live_rules = LiveRules(_load_rules(args.log, analyzer.labels))
+        state = live_rules.current.state
     check_live_rules(state, analyzer.labels)
     _check_identity(args, state, analyzer.labels)
+    masker = live_rules if live_rules is not None else rule_masker(state)
 
     source = _open_source(args)
     sink: Any = None
     try:
         # Built after the source opens, because the delay is checked against its frame rate. Both
         # this and the sink refuse before any output file is created.
-        pipeline = LivePipeline(
-            rule_masker(state), analyzer, delay=args.delay, hold=args.hold, fps=source.fps
-        )
+        pipeline = LivePipeline(masker, analyzer, delay=args.delay, hold=args.hold, fps=source.fps)
         sink = _open_sink(args, source)
         camera = _virtual_camera(sink) if args.sink == "vcam" else None
         destination = _destination(args, camera)
@@ -368,6 +435,27 @@ def _run(args: argparse.Namespace) -> None:
         timer = threading.Timer(args.max_seconds, stop.set)
         timer.daemon = True
         timer.start()
+    watcher = None
+    between_frames = None
+    if live_rules is not None:
+        watcher = RuleFileWatcher(
+            args.log,
+            live_rules,
+            analyzer.labels,
+            identity=args.identity,
+            report=lambda line: print(line, file=sys.stderr, flush=True),
+        )
+        rules = live_rules
+
+        def between_frames() -> None:
+            rules.apply_pending(pipeline.newest_t)
+
+        watcher.start()
+        print(
+            f'watching {args.log} for rule changes: python -m vibe.live say "..." --log {args.log}',
+            file=sys.stderr,
+            flush=True,
+        )
     try:
         run_realtime(
             source,
@@ -377,10 +465,13 @@ def _run(args: argparse.Namespace) -> None:
             queue_size=DEFAULT_QUEUE_SIZE,
             stop=stop,
             drop_when_full=not _is_offline_file(args, source),
+            between_frames=between_frames,
         )  # closes the sink and the source itself
     finally:
         if timer is not None:
             timer.cancel()
+        if watcher is not None:
+            watcher.stop()
 
     stats = pipeline.stats
     hardware = doctor.probe()
@@ -391,6 +482,11 @@ def _run(args: argparse.Namespace) -> None:
         summary += (
             f"\nidentity {analyzer.identity.identity}: {checks.checks} face checks, "
             f"{checks.matches} match, {checks.no_matches} no match, {checks.unsure} unsure"
+        )
+    if watcher is not None and live_rules is not None:
+        summary += (
+            f"\nrule changes: {live_rules.applied} applied, {watcher.refused} refused; "
+            f"rules at the end: {describe_rules(live_rules.current.state)}"
         )
     print(summary)
     if args.metrics_json is not None:
@@ -406,7 +502,36 @@ def _run(args: argparse.Namespace) -> None:
         args.metrics_json.write_text(json.dumps(report, indent=2), encoding="utf-8")
 
 
+def say_main(argv: list[str]) -> int:
+    """``python -m vibe.live say "…" --log FILE``: change a watching run's rules (F-55). Prints
+    the reply; exit 0 when the rules changed, 1 when the request was answered without a change
+    (a question, a refusal), 2 for bad input."""
+    from vibe.live.chat import labels_for, say  # the planner stays out of a live run's imports
+
+    args = _say_parser().parse_args(argv)
+    logging.basicConfig(level=logging.ERROR)
+    try:
+        labels = None
+        if args.detectors:
+            labels = LiveAnalyzer.from_specs(args.detectors).labels
+        labels, watching = labels_for(args.log, labels)
+        result = say(args.request, args.log, labels)
+    except (LiveError, NotInstalled, ValueError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    print(result.reply)
+    if result.changed and not watching:
+        print(
+            f"(no live run is watching {args.log} now; a run started with --log {args.log} "
+            "--watch will use these rules)"
+        )
+    return 0 if result.changed else 1
+
+
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == "say":  # a video file named "say" can still be given as ./say
+        return say_main(argv[1:])
     args = _parser().parse_args(argv)
     try:
         _run(args)
